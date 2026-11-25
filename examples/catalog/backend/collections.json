@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "collections": [{
+    "name": "products",
+    "fields": {
+      "title": {"type": "string", "required": true, "max_length": 200},
+      "slug": {"type": "string", "required": true, "unique": true},
+      "price": {"type": "decimal", "scale": 2},
+      "published": {"type": "boolean", "default": false}
+    },
+    "access": {
+      "public_read": {"fields": ["title", "slug", "price"], "where": {"published": true}, "filterable": ["slug"]},
+      "public_write": false
+    }
+  }]
+}

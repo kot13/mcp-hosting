@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "name": "Vite Static Example",
+  "public_dir": "public",
+  "site": {"language": "ru", "title": "Vite Static"}
+}

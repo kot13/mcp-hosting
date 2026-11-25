@@ -1,0 +1,16 @@
+# Local/stage-001 reverse proxy. HTTP only: public TLS and domains belong to
+# stage 006. Caddy publishes the single loopback port; Core stays internal.
+#
+# The admin API is disabled entirely, so no configuration endpoint exists inside
+# the container (FR-011). Core classifies management vs site origins itself from
+# the Host header, which Caddy preserves.
+
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	encode zstd gzip
+	reverse_proxy core:8080
+}

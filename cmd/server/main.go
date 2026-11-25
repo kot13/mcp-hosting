@@ -1,0 +1,163 @@
+// Command server runs the platform Core: management/site HTTP listener, internal
+// metrics listener and the durable job worker pool.
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"mcp-hosting/internal/platform/app"
+	"mcp-hosting/internal/platform/buildinfo"
+	"mcp-hosting/internal/platform/config"
+)
+
+func main() {
+	os.Exit(run(os.Stdout, os.Stderr))
+}
+
+func run(stdout, stderr io.Writer) int {
+	cfg, err := config.LoadFromEnv()
+	if err != nil {
+		// Logging is not yet configured; print only the validated message.
+		_, _ = io.WriteString(stderr, "startup_failed: "+err.Error()+"\n")
+		return 1
+	}
+
+	logger := newLogger(cfg.LogLevel, stdout)
+	logger.Info("platform_starting",
+		"commit", buildinfo.Commit,
+		"data_dir", cfg.DataDir,
+		"http_addr", cfg.HTTPAddr,
+		"operator_addr", cfg.OperatorAddr,
+		"management_hosts", cfg.ManagementHosts,
+		"site_base_domain", cfg.SiteBaseDomain,
+	)
+	logger.Debug("configuration", "values", cfg.RedactedMap())
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	application, err := app.Open(ctx, cfg, app.Options{Logger: logger})
+	if err != nil {
+		logger.Error("startup_failed", "error", err.Error())
+		return 1
+	}
+	defer func() { _ = application.Close() }()
+
+	if ready, reason := application.Readiness.Get(); !ready {
+		logger.Warn("platform_not_ready", "reason", reason)
+	}
+
+	httpServer := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           application.Handler(),
+		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+		ReadTimeout:       cfg.ReadTimeout,
+		WriteTimeout:      cfg.WriteTimeout,
+		IdleTimeout:       cfg.IdleTimeout,
+		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+	}
+	operatorServer := &http.Server{
+		Addr:              cfg.OperatorAddr,
+		Handler:           application.OperatorHandler(),
+		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+		ReadTimeout:       cfg.ReadTimeout,
+		WriteTimeout:      cfg.WriteTimeout,
+		IdleTimeout:       cfg.IdleTimeout,
+		MaxHeaderBytes:    8 << 10,
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+	}
+
+	jobsCtx, stopJobs := context.WithCancel(context.Background())
+	defer stopJobs()
+	var jobsWG sync.WaitGroup
+	jobsWG.Add(3)
+	go func() {
+		defer jobsWG.Done()
+		application.StartJobs(jobsCtx)
+	}()
+	go func() {
+		defer jobsWG.Done()
+		application.StartNotifications(jobsCtx)
+	}()
+	go func() {
+		defer jobsWG.Done()
+		application.StartBackups(jobsCtx)
+	}()
+
+	listenerErrors := make(chan error, 2)
+	go func() {
+		logger.Info("http_listening", "addr", cfg.HTTPAddr)
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			listenerErrors <- err
+		}
+	}()
+	go func() {
+		logger.Info("operator_listening", "addr", cfg.OperatorAddr)
+		if err := operatorServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			listenerErrors <- err
+		}
+	}()
+
+	exitCode := 0
+	select {
+	case <-ctx.Done():
+		logger.Info("shutdown_requested", "signal", "interrupt_or_terminate")
+	case err := <-listenerErrors:
+		logger.Error("listener_failed", "error", err.Error())
+		exitCode = 1
+	}
+	// Drain HTTP first so no new management operations start while jobs and
+	// storage are shutting down.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		logger.Error("http_shutdown_failed", "error", err.Error())
+		exitCode = 1
+	}
+	if err := operatorServer.Shutdown(shutdownCtx); err != nil {
+		logger.Error("operator_shutdown_failed", "error", err.Error())
+		exitCode = 1
+	}
+
+	// Then stop the job pool and wait for the current handler to finish before
+	// the deferred Close releases SQLite.
+	stopJobs()
+	workersDone := make(chan struct{})
+	go func() {
+		jobsWG.Wait()
+		close(workersDone)
+	}()
+	select {
+	case <-workersDone:
+	case <-time.After(5 * time.Second):
+		logger.Warn("job_workers_shutdown_timeout")
+	}
+	logger.Info("platform_stopped")
+	return exitCode
+}
+
+func newLogger(level string, out io.Writer) *slog.Logger {
+	var slogLevel slog.Level
+	switch level {
+	case "debug":
+		slogLevel = slog.LevelDebug
+	case "warn":
+		slogLevel = slog.LevelWarn
+	case "error":
+		slogLevel = slog.LevelError
+	default:
+		slogLevel = slog.LevelInfo
+	}
+	return slog.New(slog.NewJSONHandler(out, &slog.HandlerOptions{Level: slogLevel})).
+		With("service", "core", "version", buildinfo.Version)
+}

@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcp-hosting.local/schemas/error.schema.json",
+  "title": "Error envelope",
+  "description": "Shared machine-readable error contract of the management API (FR-008). Codes are stable; messages are not.",
+  "type": "object",
+  "required": [
+    "error"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "error": {
+      "type": "object",
+      "required": [
+        "code",
+        "message",
+        "request_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "validation_failed",
+            "unauthorized",
+            "forbidden",
+            "not_found",
+            "conflict",
+            "too_large",
+            "rate_limit",
+            "unavailable",
+            "internal",
+            "invalid_state",
+            "checksum_mismatch",
+            "stale_active_deployment",
+            "integrity_failed",
+            "stale_schema_revision",
+            "plan_invalid",
+            "unsupported_change",
+            "access_change_requires_explicit_apply",
+            "schema_conflict",
+            "media_referenced",
+            "media_quota_exceeded",
+            "unsupported_media_type"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Machine-readable hints only (e.g. field/reason). Never SQL, stack traces or secrets."
+        }
+      }
+    }
+  }
+}

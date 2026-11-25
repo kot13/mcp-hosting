@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcp-hosting.local/schemas/collections/v1.schema.json",
+  "title": "Collections schema v1",
+  "description": "Declarative collections schema carried by a Website Bundle (backend/collections.json) or applied through the management API. Access is closed by default; public_read is an explicit allowlist plus a server predicate.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "collections"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "collections": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/collection"
+      }
+    }
+  },
+  "$defs": {
+    "collection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "fields"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,62}$",
+          "description": "Reserved names (schema, media, journal, revision, system, collections, records, sqlite_sequence) are rejected."
+        },
+        "fields": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 100,
+          "additionalProperties": {
+            "$ref": "#/$defs/field"
+          }
+        },
+        "access": {
+          "$ref": "#/$defs/access"
+        }
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "string",
+            "text",
+            "integer",
+            "decimal",
+            "boolean",
+            "datetime",
+            "json",
+            "file",
+            "relation"
+          ]
+        },
+        "required": {
+          "type": "boolean",
+          "description": "Required on create; cannot be nulled on update."
+        },
+        "default": {
+          "description": "Applied only on create when the field is absent."
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "min": {
+          "description": "Inclusive lower bound for integer/decimal."
+        },
+        "max": {
+          "description": "Inclusive upper bound for integer/decimal."
+        },
+        "scale": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9,
+          "description": "Fractional digits of a decimal; no implicit rounding."
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "index": {
+          "type": "boolean"
+        },
+        "relation": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,62}$",
+          "description": "Target collection of a relation field."
+        }
+      }
+    },
+    "access": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "public_read": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/public_read"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent or null keeps the collection private."
+        },
+        "public_write": {
+          "const": false,
+          "description": "Visitor writes arrive with forms in stage 005."
+        }
+      }
+    },
+    "public_read": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fields"
+      ],
+      "properties": {
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "Allowlisted projection. Fields not listed never reach the public API."
+        },
+        "where": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Server-side equality predicate, always ANDed with visitor filters."
+        },
+        "filterable": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Fields allowed in equality filters."
+        },
+        "sortable": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Fields allowed in sort."
+        },
+        "cors_origins": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uri"
+          },
+          "description": "Explicit cross-origin allowlist; empty means same-origin only."
+        }
+      }
+    }
+  }
+}

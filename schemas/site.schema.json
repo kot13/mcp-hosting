@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcp-hosting.local/schemas/site.schema.json",
+  "title": "Site",
+  "description": "Site registry record returned by the management API. Stage 001 sites are unpublished: potential_url is computed but nothing is served there until stage 002.",
+  "type": "object",
+  "required": [
+    "id",
+    "slug",
+    "name",
+    "owner_account_id",
+    "status",
+    "potential_url",
+    "created_at",
+    "updated_at"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^site_[a-z2-7]{26}$",
+      "description": "Immutable opaque identifier. Never derived from the name, slug or URL."
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "owner_account_id": {
+      "type": "string",
+      "pattern": "^acc_[a-z2-7]{26}$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "unpublished",
+        "published"
+      ],
+      "description": "published when active_deployment_id is set"
+    },
+    "potential_url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "active_deployment_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^dep_[a-z2-7]{26}$",
+      "description": "Active immutable release; absent/null for unpublished sites"
+    }
+  }
+}

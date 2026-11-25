@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "forms": [{
+    "name": "contact",
+    "collection": "leads",
+    "fields": {
+      "name": {"required": true, "max_length": 100},
+      "email": {"required": true, "format": "email", "max_length": 200},
+      "message": {"required": true, "max_length": 2000}
+    },
+    "protection": {"rate_limit_per_minute": 5, "honeypot": "website"},
+    "actions": [{"type": "core.record.create"}, {"type": "core.owner.notify"}],
+    "success_path": "/thanks.html"
+  }]
+}

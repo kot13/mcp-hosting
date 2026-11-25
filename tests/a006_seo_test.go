@@ -1,0 +1,175 @@
+package tests
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+// seoBundle builds a site with good, incomplete, JS-only and broken pages.
+func seoBundle(t *testing.T) []byte {
+	t.Helper()
+	manifest := `{"schema_version":1,"name":"SEO Site","public_dir":"public",
+	  "site":{"language":"ru","title":"SEO Site","description":"Описание из манифеста","business_type":"local_business"}}`
+	return makeZip(t, []zipEntry{
+		{Name: "manifest.json", Body: []byte(manifest)},
+		{Name: "public/index.html", Body: []byte(`<!doctype html><html><head></head><body><h1>Главная</h1><nav><a href="/about.html">О нас</a><a href="/missing">Битая</a></nav></body></html>`)},
+		{Name: "public/about.html", Body: []byte(`<!doctype html><html lang="ru"><head><title>Своё название</title><link rel="canonical" href="https://user.example/about"></head><body>О нас</body></html>`)},
+		{Name: "public/app.html", Body: []byte(`<!doctype html><html><head><title>App</title></head><body><div id="app"></div><script src="/app.js"></script></body></html>`)},
+		{Name: "public/404.html", Body: []byte(`<!doctype html><html><head><title>Не найдено</title></head><body>404</body></html>`)},
+		{Name: "public/noindex.html", Body: []byte(`<!doctype html><html><head><title>Скрыто</title><meta name="robots" content="noindex"></head><body>hidden</body></html>`)},
+	})
+}
+
+func publishSite(t *testing.T, h *harness, admin, slug string, data []byte) string {
+	t.Helper()
+	siteID := h.newSite(admin, "SEO Site", slug)
+	depID := h.prepareAndUpload(admin, siteID, data)
+	if response := h.validateDeployment(admin, siteID, depID); response.Status != http.StatusOK {
+		t.Fatalf("validate: %s", response)
+	}
+	if response := h.publishDeployment(admin, siteID, depID, ""); response.Status != http.StatusOK {
+		t.Fatalf("publish: %s", response)
+	}
+	return siteID
+}
+
+// TestA006_06_SEOProcessing proves conservative metadata completion, justified
+// JSON-LD, sitemap/robots generation and preservation of valid user tags.
+func TestA006_06_SEOProcessing(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := publishSite(t, h, admin, "seo-site", seoBundle(t))
+
+	index := h.request(http.MethodGet, "seo-site.localhost", "/", nil)
+	if index.Status != http.StatusOK {
+		t.Fatalf("index: %d", index.Status)
+	}
+	page := string(index.Body)
+	if !strings.Contains(page, `name="description"`) || !strings.Contains(page, `content="Описание из манифеста"`) {
+		t.Fatalf("description was not added: %s", page)
+	}
+	if !strings.Contains(page, `application/ld+json`) || !strings.Contains(page, `"@type":"LocalBusiness"`) {
+		t.Fatalf("justified JSON-LD is missing: %s", page)
+	}
+	if !strings.Contains(page, `rel="canonical"`) {
+		t.Fatal("canonical was not added")
+	}
+	// A valid user-provided title and canonical are never overwritten.
+	about := h.request(http.MethodGet, "seo-site.localhost", "/about.html", nil)
+	if !strings.Contains(string(about.Body), "<title>Своё название</title>") {
+		t.Fatalf("user title was overwritten: %s", about.Body)
+	}
+	if !strings.Contains(string(about.Body), "https://user.example/about") {
+		t.Fatalf("user canonical was overwritten: %s", about.Body)
+	}
+
+	sitemap := h.request(http.MethodGet, "seo-site.localhost", "/sitemap.xml", nil)
+	if sitemap.Status != http.StatusOK {
+		t.Fatalf("sitemap: %d", sitemap.Status)
+	}
+	body := string(sitemap.Body)
+	for _, want := range []string{"<loc>http://seo-site.localhost/</loc>", "<loc>http://seo-site.localhost/about.html</loc>"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("sitemap misses %s: %s", want, body)
+		}
+	}
+	for _, unwanted := range []string{"/404", "/noindex"} {
+		if strings.Contains(body, unwanted) {
+			t.Fatalf("sitemap contains %s: %s", unwanted, body)
+		}
+	}
+	robots := h.request(http.MethodGet, "seo-site.localhost", "/robots.txt", nil)
+	if robots.Status != http.StatusOK || !strings.Contains(string(robots.Body), "Sitemap: http://seo-site.localhost/sitemap.xml") {
+		t.Fatalf("robots: %d %s", robots.Status, robots.Body)
+	}
+
+	report := h.request(http.MethodGet, managementHost, "/management/v1/sites/"+siteID+"/seo", nil, withToken(admin))
+	if report.Status != http.StatusOK {
+		t.Fatalf("seo report: %s", report)
+	}
+	if !strings.Contains(string(report.Body), "broken internal link") || !strings.Contains(string(report.Body), "JavaScript-only") {
+		t.Fatalf("report missed issues: %s", report.Body)
+	}
+
+	session := h.mcpConnect(t, admin)
+	audit := callToolOK(t, session, "audit_seo", map[string]any{"site_id": siteID})
+	auditReport, _ := audit["report"].(map[string]any)
+	if auditReport["valid"] != false {
+		t.Fatalf("audit_seo did not report the broken link: %+v", auditReport)
+	}
+}
+
+// TestA006_07_PrimaryDomainUpdatesCanonical proves canonical/sitemap follow the
+// primary domain and that preview stays out of the index.
+func TestA006_07_PrimaryDomainUpdatesCanonical(t *testing.T) {
+	h, resolver, probe := newDomainHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := publishSite(t, h, admin, "seo-domain", seoBundle(t))
+
+	add := h.request(http.MethodPost, managementHost, "/management/v1/sites/"+siteID+"/domains",
+		map[string]string{"hostname": "shop.example.com"}, withToken(admin))
+	if add.Status != http.StatusCreated {
+		t.Fatalf("add domain: %s", add)
+	}
+	var added struct {
+		DNS struct {
+			TXTValue string `json:"txt_value"`
+		} `json:"dns"`
+	}
+	add.decode(t, &added)
+	resolver.set("_mch.shop.example.com", added.DNS.TXTValue)
+	probe.enable("shop.example.com")
+	verified := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/domains/shop.example.com/verify", nil, withToken(admin))
+	if verified.Status != http.StatusOK {
+		t.Fatalf("verify: %s", verified)
+	}
+	if !strings.Contains(string(verified.Body), `"status":"active"`) {
+		t.Fatalf("domain is not active: %s", verified)
+	}
+	if response := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/domains/shop.example.com/primary", nil, withToken(admin)); response.Status != http.StatusOK {
+		t.Fatalf("primary: %s", response)
+	}
+
+	sitemap := h.request(http.MethodGet, "shop.example.com", "/sitemap.xml", nil)
+	if sitemap.Status != http.StatusOK {
+		t.Fatalf("sitemap on custom domain: %d", sitemap.Status)
+	}
+	if !strings.Contains(string(sitemap.Body), "https://shop.example.com/about.html") {
+		t.Fatalf("sitemap was not regenerated for the primary domain: %s", sitemap.Body)
+	}
+	index := h.request(http.MethodGet, "shop.example.com", "/", nil)
+	if !strings.Contains(string(index.Body), `https://shop.example.com/`) {
+		t.Fatalf("canonical was not regenerated: %s", index.Body)
+	}
+
+	// Preview is explicitly excluded from indexing.
+	active := h.activeDeployment(admin, siteID)
+	if active == "" {
+		t.Fatal("site has no active deployment")
+	}
+	preview := h.request(http.MethodGet, managementHost,
+		"/management/v1/sites/"+siteID+"/deployments/"+active+"/preview", nil, withToken(admin))
+	if preview.Status != http.StatusOK {
+		t.Fatalf("preview issue: %s", preview)
+	}
+	var link previewEnvelope
+	preview.decode(t, &link)
+	if !strings.Contains(link.PreviewURL, "/_platform/preview/") {
+		t.Fatalf("preview link is empty: %s", preview)
+	}
+	parsed, err := url.Parse(link.PreviewURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previewPage := h.request(http.MethodGet, "seo-domain.localhost", parsed.Path, nil)
+	if previewPage.Status != http.StatusOK {
+		t.Fatalf("preview page: %d", previewPage.Status)
+	}
+	if robots := previewPage.Header.Get("X-Robots-Tag"); !strings.Contains(robots, "noindex") {
+		t.Fatalf("preview X-Robots-Tag = %q", robots)
+	}
+}

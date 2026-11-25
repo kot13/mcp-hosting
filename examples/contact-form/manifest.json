@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "name": "Contact Form Example",
+  "public_dir": "public",
+  "backend": {"collections": "backend/collections.json", "forms": "backend/forms.json"},
+  "site": {"language": "ru", "title": "Контакты", "description": "Форма заявки"}
+}

@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcp-hosting.local/schemas/media.schema.json",
+  "title": "Media object",
+  "description": "Immutable media blob metadata. Objects are private until explicitly published; SVG and active content are never accepted.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "mime",
+    "size",
+    "sha256",
+    "public"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^med_[a-z2-7]{26}$"
+    },
+    "mime": {
+      "type": "string",
+      "enum": [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/avif",
+        "application/pdf",
+        "video/mp4",
+        "video/webm",
+        "audio/mpeg",
+        "audio/ogg",
+        "font/woff",
+        "font/woff2",
+        "font/ttf",
+        "font/otf"
+      ]
+    },
+    "size": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "public": {
+      "type": "boolean"
+    },
+    "ref_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "published_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "url": {
+      "type": "string"
+    }
+  }
+}

@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcp-hosting.local/schemas/deployment.schema.json",
+  "title": "Deployment",
+  "description": "One immutable release attempt of a site (stage 002).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "site_id",
+    "state",
+    "requested_size_bytes",
+    "requested_sha256",
+    "file_count",
+    "total_bytes",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^dep_[a-z2-7]{26}$"
+    },
+    "site_id": {
+      "type": "string",
+      "pattern": "^site_[a-z2-7]{26}$"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "pending_upload",
+        "uploaded",
+        "validating",
+        "ready",
+        "publishing",
+        "active",
+        "superseded",
+        "failed",
+        "expired"
+      ]
+    },
+    "requested_size_bytes": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "requested_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "uploaded_size_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "uploaded_sha256": {
+      "type": "string"
+    },
+    "manifest_name": {
+      "type": "string"
+    },
+    "file_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "total_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "validated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "published_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "validation": {
+      "$ref": "validation-report.schema.json"
+    }
+  }
+}

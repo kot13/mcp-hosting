@@ -1,0 +1,41 @@
+{
+  "client_errors": {},
+  "dataset": {
+    "asset_bytes": 102400,
+    "html_bytes": 20480,
+    "records_per_site": 100,
+    "seed_seconds": 2.005632958,
+    "sites": 50
+  },
+  "environment": {
+    "cpus": 8,
+    "go": "go1.26.11",
+    "rss_mb": 95
+  },
+  "results": {
+    "failures": 0,
+    "http_429": 0,
+    "http_5xx": 0,
+    "p50_ms": 1.231,
+    "p95_ms": 3.532,
+    "p99_ms": 7.843,
+    "requests": 68661,
+    "rps": 8562.663157721949
+  },
+  "sqlite": {
+    "busy": 0,
+    "evicted": 0,
+    "max_open": 128,
+    "open": 50
+  },
+  "status_codes": {
+    "200": 91291,
+    "201": 877
+  },
+  "workload": {
+    "concurrency": 16,
+    "duration_seconds": 8,
+    "mix": "60% html, 25% asset, 14% public api, 1% form submissions",
+    "warmup_seconds": 2
+  }
+}

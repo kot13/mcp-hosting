@@ -1,0 +1,33 @@
+# Production profile (stage 006A): Caddy publishes 80/443, obtains certificates
+# on demand only for domains the platform explicitly allows. The ask endpoint is
+# fail-closed: an unknown Host or an unverified domain never triggers ACME.
+#
+# Core stays on the internal compose network and is not published. Management,
+# OAuth and the Account Portal are served from the same HTTPS listener but only
+# on the configured management host; site origins are separate hostnames.
+
+{
+	admin off
+	# ACME account email is optional; set ACME_EMAIL only if your CA requires it.
+	on_demand_tls {
+		ask http://core:8080/internal/tls/ask?token={$TLS_ASK_TOKEN}
+	}
+}
+
+:80 {
+	redir https://{host}{uri} permanent
+}
+
+:443 {
+	tls {
+		on_demand
+	}
+	encode zstd gzip
+	reverse_proxy core:8080
+}
+
+# Internal healthcheck listener (not published). The public 80/443 listeners only
+# redirect/serve sites, so the container healthcheck probes this block.
+:8080 {
+	respond /healthz 200
+}

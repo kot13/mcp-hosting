@@ -1,0 +1,180 @@
+package tests
+
+import (
+	"net/http"
+	"testing"
+)
+
+// TestA003_02_PublicDataIsDynamic proves that records are visible without a new
+// release and that hidden records and fields never leak (A003-02).
+func TestA003_02_PublicDataIsDynamic(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Catalog", "catalog")
+	h.deployBundle(admin, siteID, zipFixture(t, "plain"))
+	h.applySchema(admin, siteID, collectionSchema(""))
+
+	created := h.upsert(admin, siteID, "products", []map[string]any{
+		product("City Bike", "city-bike", true),
+		product("Hidden Bike", "hidden-bike", false),
+		func() map[string]any {
+			item := product("Trail Bike", "trail-bike", true)
+			item["price"] = "999.00"
+			item["body"] = "secret internal notes"
+			return item
+		}(),
+	})
+	if created.Status != http.StatusOK {
+		t.Fatalf("create records: %s", created)
+	}
+
+	var page struct {
+		Items      []map[string]any `json:"items"`
+		Pagination struct {
+			Limit   int  `json:"limit"`
+			Offset  int  `json:"offset"`
+			HasMore bool `json:"has_more"`
+		} `json:"pagination"`
+	}
+	if status := h.publicJSON(t, "catalog", "/_api/v1/collections/products", &page); status != http.StatusOK {
+		t.Fatalf("public list status = %d", status)
+	}
+	if len(page.Items) != 2 {
+		t.Fatalf("hidden record leaked or published record missing: %+v", page.Items)
+	}
+	for _, item := range page.Items {
+		if item["slug"] == "hidden-bike" {
+			t.Fatalf("unpublished record returned: %+v", item)
+		}
+		for _, forbidden := range []string{"body", "price_minor", "created_at", "updated_at"} {
+			if _, present := item[forbidden]; present {
+				t.Fatalf("field %q leaked in public projection: %+v", forbidden, item)
+			}
+		}
+		if item["title"] == nil || item["price"] == nil {
+			t.Fatalf("allowlisted field missing: %+v", item)
+		}
+		if _, ok := item["price"].(string); !ok {
+			t.Fatalf("decimal must be a canonical string, got %T", item["price"])
+		}
+	}
+
+	// Stable pagination with tie-breaker.
+	var firstPage struct {
+		Items      []map[string]any `json:"items"`
+		Pagination struct {
+			HasMore bool `json:"has_more"`
+		} `json:"pagination"`
+	}
+	if status := h.publicJSON(t, "catalog", "/_api/v1/collections/products?limit=1&sort=title", &firstPage); status != http.StatusOK {
+		t.Fatalf("paged list: %d", status)
+	}
+	if len(firstPage.Items) != 1 || !firstPage.Pagination.HasMore {
+		t.Fatalf("pagination = %+v", firstPage)
+	}
+	if firstPage.Items[0]["slug"] != "city-bike" {
+		t.Fatalf("sort order = %+v", firstPage.Items[0])
+	}
+
+	// Update is visible immediately, without a deployment.
+	var existing struct {
+		Items []map[string]any `json:"items"`
+	}
+	h.listRecords(admin, siteID, "products", "?slug=city-bike").decode(t, &existing)
+	recordID, _ := existing.Items[0]["id"].(string)
+	updated := h.upsert(admin, siteID, "products", []map[string]any{
+		{"id": recordID, "price": "77.00"},
+	})
+	if updated.Status != http.StatusOK {
+		t.Fatalf("update record: %s", updated)
+	}
+	if body, _ := h.publicGet("catalog", "/_api/v1/collections/products/"+recordID).String(), ""; body == "" {
+		_ = body
+	}
+	var single struct {
+		Item map[string]any `json:"item"`
+	}
+	if status := h.publicJSON(t, "catalog", "/_api/v1/collections/products/"+recordID, &single); status != http.StatusOK {
+		t.Fatalf("public get: %d", status)
+	}
+	if single.Item["price"] != "77.00" {
+		t.Fatalf("update not visible without release: %+v", single.Item)
+	}
+
+	// Hidden record by ID is indistinguishable from a missing one.
+	var hiddenID string
+	if varList := h.listRecords(admin, siteID, "products", "?slug=hidden-bike"); varList.Status == http.StatusOK {
+		var body struct {
+			Items []map[string]any `json:"items"`
+		}
+		varList.decode(t, &body)
+		if len(body.Items) > 0 {
+			hiddenID, _ = body.Items[0]["id"].(string)
+		}
+	}
+	if hiddenID == "" {
+		t.Fatal("hidden record not found in management list")
+	}
+	hidden := h.publicGet("catalog", "/_api/v1/collections/products/"+hiddenID)
+	if hidden.Status != http.StatusNotFound {
+		t.Fatalf("hidden record status = %d body=%s", hidden.Status, hidden)
+	}
+	if h.publicGet("catalog", "/_api/v1/collections/products/rec_missing").Status != http.StatusNotFound {
+		t.Fatal("missing record must be 404")
+	}
+
+	// Filters and sorts outside the allowlist are rejected, never silently
+	// interpreted.
+	for _, path := range []string{
+		"/_api/v1/collections/products?body=secret",
+		"/_api/v1/collections/products?published=false",
+		"/_api/v1/collections/products?sort=body",
+		"/_api/v1/collections/products?sort=price_minor",
+		"/_api/v1/collections/products?slug=a&slug=b",
+	} {
+		response := h.publicGet("catalog", path)
+		if response.Status != http.StatusBadRequest {
+			t.Fatalf("%s accepted: %d %s", path, response.Status, response)
+		}
+	}
+
+	// Allowed filter narrows the result and never bypasses the predicate.
+	var filtered struct {
+		Items []map[string]any `json:"items"`
+	}
+	if status := h.publicJSON(t, "catalog", "/_api/v1/collections/products?slug=trail-bike", &filtered); status != http.StatusOK {
+		t.Fatalf("filtered read: %d", status)
+	}
+	if len(filtered.Items) != 1 || filtered.Items[0]["slug"] != "trail-bike" {
+		t.Fatalf("filtered items = %+v", filtered.Items)
+	}
+	if filtered.Items[0]["body"] != nil {
+		t.Fatal("private field leaked through filter")
+	}
+}
+
+// TestA003_02_PrivateCollectionIsInvisible covers collections without access.
+func TestA003_02_PrivateCollectionIsInvisible(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Private", "private-site")
+
+	privateSchema := `{"schema_version":1,"collections":[{
+		"name":"leads",
+		"fields":{"email":{"type":"string","required":true}},
+		"access":{"public_write":false}
+	}]}`
+	h.applySchema(admin, siteID, privateSchema)
+	if response := h.upsert(admin, siteID, "leads", []map[string]any{{"email": "a@example.com"}}); response.Status != http.StatusOK {
+		t.Fatalf("create lead: %s", response)
+	}
+
+	response := h.publicGet("private-site", "/_api/v1/collections/leads")
+	if response.Status != http.StatusNotFound || response.errorCode() != "not_found" {
+		t.Fatalf("private collection exposed: %d %s", response.Status, response)
+	}
+	// Management still sees it.
+	if list := h.listRecords(admin, siteID, "leads", ""); list.Status != http.StatusOK {
+		t.Fatalf("management list failed: %s", list)
+	}
+}

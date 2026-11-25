@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcp-hosting.local/schemas/site-create.schema.json",
+  "title": "Site create request",
+  "description": "Body of POST /management/v1/sites. Unknown fields are rejected; the slug is a DNS label and a site ID is never supplied by the client.",
+  "type": "object",
+  "required": ["name", "slug"],
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "description": "Display name. Control characters are rejected."
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "description": "Lowercase DNS label forming <slug>.<site_base_domain>. Reserved platform labels are rejected."
+    }
+  }
+}

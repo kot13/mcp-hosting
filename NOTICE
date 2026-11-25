@@ -1,0 +1,53 @@
+MCP-native Hosting
+Copyright (C) 2026 The MCP-native Hosting contributors
+
+This repository uses two licenses, split by component. The split is recorded in
+docs/adr/0001-license.md and enforced by tests/delivery_test.go.
+
+1. Platform core — GNU Affero General Public License v3.0 only (AGPL-3.0-only)
+--------------------------------------------------------------------------------
+Files: cmd/, internal/, migrations/, deploy/, tests/, scripts/, Dockerfile,
+.github/, go.mod, go.sum, Makefile-like tooling, and any other source code not
+listed in section 2. See the root LICENSE file.
+
+The core includes the platform runtime, management HTTP API, CLI, storage
+layer, migrations, MCP adapter (from stage 004), deployment and operational
+tooling. Network use of a modified core triggers the source-offer obligation of
+AGPL-3.0 section 13.
+
+2. Open specifications and schemas — Apache License 2.0
+--------------------------------------------------------------------------------
+Files: SPECIFICATION.md, specs/, schemas/ (OpenAPI 3.1 and JSON Schema).
+See the root LICENSE-APACHE-2.0 file and the copies in specs/LICENSE and
+schemas/LICENSE.
+
+Standalone client SDKs and examples, when published (for example sdk/ or
+examples/), are distributed under Apache-2.0 as well, separately from the core,
+so they can be embedded in applications without copyleft obligations.
+
+3. Project documentation — AGPL-3.0-only
+--------------------------------------------------------------------------------
+Files: README.md, CONSTITUTION.md, docs/. They are part of the project
+distribution and use the root LICENSE, except where a directory carries its own
+LICENSE file (specs/, schemas/).
+
+4. Third-party runtime dependencies
+--------------------------------------------------------------------------------
+All runtime dependencies are OSI-approved and compatible with AGPL-3.0-only:
+
+  modernc.org/sqlite v1.63.0                     BSD-3-Clause
+  modernc.org/libc v1.80.1                        BSD-3-Clause
+  modernc.org/mathutil v1.7.1                     BSD-3-Clause
+  modernc.org/memory v1.12.1                      BSD-3-Clause
+  golang.org/x/sys v0.49.0                        BSD-3-Clause
+  github.com/google/uuid v1.6.0                   BSD-3-Clause
+  github.com/remyoudompheng/bigfft                BSD-3-Clause
+  github.com/dustin/go-humanize v1.1.0            MIT
+  github.com/mattn/go-isatty v0.0.24              MIT
+  github.com/ncruces/go-strftime v1.1.0           MIT
+
+Exact versions are pinned in go.mod/go.sum. A complete SBOM and license report
+are produced with public release artifacts (stage 007).
+
+Contributions are accepted only after the contributor policy (CLA or DCO) is
+approved; see ADR-0001.

@@ -1,0 +1,21 @@
+// Package assets embeds the contract documents exposed as MCP resources so the
+// server works from a scratch container without a source checkout. A delivery
+// test keeps these copies byte-identical to schemas/ (no drift).
+package assets
+
+import _ "embed"
+
+// BundleSchema is schemas/website-bundle/manifest-v1.schema.json.
+//
+//go:embed bundle-v1.json
+var BundleSchema string
+
+// CollectionsSchema is schemas/collections/v1.schema.json.
+//
+//go:embed collections-v1.json
+var CollectionsSchema string
+
+// OpenAPI is schemas/openapi/management-v1.json.
+//
+//go:embed openapi-management-v1.json
+var OpenAPI string

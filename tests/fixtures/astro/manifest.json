@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "name": "Astro Static Site",
+  "public_dir": "public",
+  "routing": {"clean_urls": true, "not_found": "404.html"},
+  "site": {"language": "en", "title": "Astro Static"},
+  "features": {"analytics": false, "seo": true}
+}

@@ -1,0 +1,212 @@
+{
+  "bomFormat": "mch-sbom-1",
+  "specVersion": "1.0",
+  "metadata": {
+    "component": {
+      "name": "mcp-hosting",
+      "version": "dev"
+    }
+  },
+  "components": [
+    {
+      "name": "cloud.google.com/go/compute/metadata",
+      "version": "v0.3.0",
+      "indirect": true
+    },
+    {
+      "name": "github.com/dustin/go-humanize",
+      "version": "v1.1.0",
+      "indirect": true
+    },
+    {
+      "name": "github.com/golang-jwt/jwt/v5",
+      "version": "v5.3.1",
+      "indirect": true
+    },
+    {
+      "name": "github.com/google/go-cmp",
+      "version": "v0.7.0",
+      "indirect": true
+    },
+    {
+      "name": "github.com/google/jsonschema-go",
+      "version": "v0.4.3",
+      "indirect": true
+    },
+    {
+      "name": "github.com/google/pprof",
+      "version": "v0.0.0-20261016150608-1facf8f91b50",
+      "indirect": true
+    },
+    {
+      "name": "github.com/google/uuid",
+      "version": "v1.6.0",
+      "indirect": true
+    },
+    {
+      "name": "github.com/hashicorp/golang-lru/v2",
+      "version": "v2.0.7",
+      "indirect": true
+    },
+    {
+      "name": "github.com/mattn/go-isatty",
+      "version": "v0.0.24",
+      "indirect": true
+    },
+    {
+      "name": "github.com/modelcontextprotocol/go-sdk",
+      "version": "v1.8.0",
+      "indirect": false
+    },
+    {
+      "name": "github.com/ncruces/go-strftime",
+      "version": "v1.1.0",
+      "indirect": true
+    },
+    {
+      "name": "github.com/remyoudompheng/bigfft",
+      "version": "v0.0.0-20230129092748-24d4a6f8daec",
+      "indirect": true
+    },
+    {
+      "name": "github.com/segmentio/asm",
+      "version": "v1.1.3",
+      "indirect": true
+    },
+    {
+      "name": "github.com/segmentio/encoding",
+      "version": "v0.5.4",
+      "indirect": true
+    },
+    {
+      "name": "github.com/yosida95/uritemplate/v3",
+      "version": "v3.0.2",
+      "indirect": true
+    },
+    {
+      "name": "golang.org/x/crypto",
+      "version": "v0.58.0",
+      "indirect": false
+    },
+    {
+      "name": "golang.org/x/mod",
+      "version": "v0.42.0",
+      "indirect": true
+    },
+    {
+      "name": "golang.org/x/net",
+      "version": "v0.62.0",
+      "indirect": false
+    },
+    {
+      "name": "golang.org/x/oauth2",
+      "version": "v0.35.0",
+      "indirect": true
+    },
+    {
+      "name": "golang.org/x/sync",
+      "version": "v0.24.0",
+      "indirect": true
+    },
+    {
+      "name": "golang.org/x/sys",
+      "version": "v0.49.0",
+      "indirect": true
+    },
+    {
+      "name": "golang.org/x/term",
+      "version": "v0.47.0",
+      "indirect": true
+    },
+    {
+      "name": "golang.org/x/text",
+      "version": "v0.43.0",
+      "indirect": true
+    },
+    {
+      "name": "golang.org/x/time",
+      "version": "v0.15.0",
+      "indirect": true
+    },
+    {
+      "name": "golang.org/x/tools",
+      "version": "v0.52.0",
+      "indirect": true
+    },
+    {
+      "name": "mcp-hosting",
+      "version": "devel",
+      "indirect": false
+    },
+    {
+      "name": "modernc.org/cc/v4",
+      "version": "v4.30.6-0.20261101114202-1b9d1a076f6b",
+      "indirect": true
+    },
+    {
+      "name": "modernc.org/ccgo/v4",
+      "version": "v4.38.1",
+      "indirect": true
+    },
+    {
+      "name": "modernc.org/fileutil",
+      "version": "v1.4.0",
+      "indirect": true
+    },
+    {
+      "name": "modernc.org/gc/v2",
+      "version": "v2.6.5",
+      "indirect": true
+    },
+    {
+      "name": "modernc.org/gc/v3",
+      "version": "v3.2.0",
+      "indirect": true
+    },
+    {
+      "name": "modernc.org/goabi0",
+      "version": "v0.2.0",
+      "indirect": true
+    },
+    {
+      "name": "modernc.org/libc",
+      "version": "v1.80.1",
+      "indirect": true
+    },
+    {
+      "name": "modernc.org/mathutil",
+      "version": "v1.7.1",
+      "indirect": true
+    },
+    {
+      "name": "modernc.org/memory",
+      "version": "v1.12.1",
+      "indirect": true
+    },
+    {
+      "name": "modernc.org/opt",
+      "version": "v0.2.0",
+      "indirect": true
+    },
+    {
+      "name": "modernc.org/sortutil",
+      "version": "v1.2.1",
+      "indirect": true
+    },
+    {
+      "name": "modernc.org/sqlite",
+      "version": "v1.63.0",
+      "indirect": false
+    },
+    {
+      "name": "modernc.org/strutil",
+      "version": "v1.2.1",
+      "indirect": true
+    },
+    {
+      "name": "modernc.org/token",
+      "version": "v1.1.0",
+      "indirect": true
+    }
+  ]
+}

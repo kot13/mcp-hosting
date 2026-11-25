@@ -1,0 +1,56 @@
+# Production overlay for stage 006A. Usage:
+#   TLS_ASK_TOKEN=... ACME_EMAIL=... docker compose \
+#     -f compose.yaml -f compose.production.yaml up -d
+#
+# It removes the loopback-only publish of the local profile, publishes 80/443 on
+# Caddy, enables on-demand TLS with the platform ask endpoint and keeps Core on
+# internal networks with no published ports.
+#
+# Networks:
+#   internal — Caddy ↔ Core only; `internal: true` (no egress, no host gateway).
+#   egress    — Caddy reaches the ACME CA, Core reaches public DNS for TXT
+#               verification. Both services join it, but only Caddy publishes
+#               ports; Core remains unreachable from outside the compose project.
+services:
+  core:
+    environment:
+      TLS_ASK_TOKEN: ${TLS_ASK_TOKEN:?set TLS_ASK_TOKEN}
+      TLS_ASK_REQUIRE_PROXY: "false"
+      # Caddy's go-sdk ask client reaches Core as Host "core:8080"; classify it as
+      # the internal origin so the fail-closed ask endpoint can answer it.
+      TLS_ASK_HOSTS: ${TLS_ASK_HOSTS:-core}
+      SITE_BASE_DOMAIN: ${SITE_BASE_DOMAIN:?set SITE_BASE_DOMAIN}
+      MANAGEMENT_HOSTS: ${MANAGEMENT_HOSTS:?set MANAGEMENT_HOSTS}
+      PUBLIC_SCHEME: https
+      PUBLIC_PORT: "443"
+      OAUTH_ISSUER: https://${MANAGEMENT_HOSTS:?set MANAGEMENT_HOSTS}
+      OAUTH_RESOURCE: https://${MANAGEMENT_HOSTS:?set MANAGEMENT_HOSTS}/mcp
+    networks:
+      - internal
+      - egress
+
+  caddy:
+    # Override the base profile's loopback publish entirely: production exposes
+    # only 80/443. The base compose's "127.0.0.1:8080:8080" would otherwise leak
+    # the internal healthcheck listener onto the host.
+    ports: !override
+      - "80:80"
+      - "443:443"
+    environment:
+      TLS_ASK_TOKEN: ${TLS_ASK_TOKEN:?set TLS_ASK_TOKEN}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.production", "--adapter", "caddyfile"]
+    volumes:
+      - ./Caddyfile.production:/etc/caddy/Caddyfile.production:ro
+    networks:
+      - internal
+      - egress
+
+networks:
+  internal:
+    internal: true
+  egress:
+    # Not `internal`: the only route these containers have to the internet (ACME
+    # and public DNS). Core publishes no ports, so joining it here does not expose
+    # Core; it only grants outbound access for DNS TXT verification.
+    internal: false

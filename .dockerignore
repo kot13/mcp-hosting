@@ -1,0 +1,16 @@
+# Build inputs that must not enter the Docker build context.
+.git
+.gitignore
+.cache
+bin
+dist
+data
+tests
+docs
+specs
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+Dockerfile
+.dockerignore
+README.md

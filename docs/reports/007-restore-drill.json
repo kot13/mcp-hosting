@@ -1,0 +1,22 @@
+{
+  "backup": {
+    "encrypted": true,
+    "external_state": "verified",
+    "id": "bak_wg6pcer3p5z3fqxs6z6wrfhlaq",
+    "size_bytes": 12353,
+    "snapshot_seconds": 0.013416083
+  },
+  "drill": "installation restore to an independent data directory",
+  "host": "local (same machine)",
+  "restore": {
+    "files": 8,
+    "open_seconds": 0.00446475,
+    "restore_seconds": 0.005170916,
+    "rto_seconds": 0.023051749
+  },
+  "verified": {
+    "records": 1,
+    "schema": "products",
+    "site_id": "site_4ed3mi7kwjtrvo54szh3jxkviq"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "name": "Astro Static Example",
+  "public_dir": "public",
+  "routing": {"clean_urls": true},
+  "site": {"language": "ru", "title": "Astro Static", "business_type": "website"}
+}

@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "name": "Catalog Example",
+  "public_dir": "public",
+  "backend": {"collections": "backend/collections.json"},
+  "site": {"language": "ru", "title": "Каталог", "description": "Каталог с публичным Data API"}
+}

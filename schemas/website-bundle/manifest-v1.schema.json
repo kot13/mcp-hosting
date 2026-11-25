@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcp-hosting.local/schemas/website-bundle/manifest-v1.schema.json",
+  "title": "Website Bundle manifest v1",
+  "description": "Manifest of an immutable Website Bundle v1. The platform never builds the frontend: the archive already contains browser-ready files under public/. Unknown fields, including build_command/runtime/server_entrypoint, are rejected. Backend sections are reserved for stages 003/005 and are rejected in stage 002 with capability_unavailable.",
+  "type": "object",
+  "required": ["schema_version", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Bundle format version. Unknown versions are rejected before publication."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "description": "Human-readable site name."
+    },
+    "public_dir": {
+      "type": "string",
+      "enum": ["public"],
+      "default": "public",
+      "description": "Directory with browser-ready files. Fixed to public in v1."
+    },
+    "backend": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "collections": { "type": "string" },
+        "forms": { "type": "string" }
+      },
+      "description": "Reserved for collections (003) and forms (005). Non-empty references are rejected with capability_unavailable in 002."
+    },
+    "routing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "clean_urls": {
+          "type": "boolean",
+          "default": true,
+          "description": "Serve /path/ as path/index.html and redirect /path to /path/."
+        },
+        "not_found": {
+          "type": "string",
+          "description": "Relative path inside public/ of the custom 404 page."
+        }
+      }
+    },
+    "site": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "language": { "type": "string" },
+        "title": { "type": "string" },
+        "business_type": { "type": "string" }
+      }
+    },
+    "features": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "analytics": { "type": "boolean" },
+        "seo": { "type": "boolean" },
+        "sitemap": { "type": "boolean" }
+      },
+      "description": "Declared intent; in stage 002 these are reported as planned warnings and do not change serving."
+    }
+  }
+}

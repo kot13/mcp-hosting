@@ -1,0 +1,288 @@
+package tests
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"mcp-hosting/internal/platform/app"
+)
+
+// TestA003_05_CrashBetweenSchemaAndPublish proves that a crash after schema
+// application but before release activation neither loses data nor widens
+// public access (A003-05, ADR-0018 §8).
+func TestA003_05_CrashBetweenSchemaAndPublish(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Crash Data", "crash-data")
+	h.deployBundle(admin, siteID, zipFixture(t, "plain"))
+
+	// Stage the schema and a record through the management API: this is the
+	// normal path and must become visible immediately.
+	h.applySchema(admin, siteID, collectionSchema(""))
+	if response := h.upsert(admin, siteID, "products", []map[string]any{
+		product("Before crash", "before-crash", true),
+	}); response.Status != http.StatusOK {
+		t.Fatalf("seed: %s", response)
+	}
+	var page struct {
+		Items []map[string]any `json:"items"`
+	}
+	if status := h.publicJSON(t, "crash-data", "/_api/v1/collections/products", &page); status != http.StatusOK {
+		t.Fatalf("baseline public read: %d", status)
+	}
+
+	// Simulate a bundle that applied schema but never activated: a pending
+	// journal row with the previous snapshot must hide the new collection.
+	handle, err := h.app.SiteDB.Acquire(context.Background(), siteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseSchema := `{"schema_version":1,"collections":[]}`
+	steps, _ := json.Marshal(map[string]any{
+		"base_schema":     json.RawMessage(baseSchema),
+		"target_schema":   json.RawMessage(collectionSchema("")),
+		"base_revision":   1,
+		"target_revision": 2,
+	})
+	if _, err := handle.DB.ExecContext(context.Background(),
+		`INSERT INTO _journal (id, release_id, base_revision, target_revision, state, steps, updated_at)
+		 VALUES ('jnl_crash', 'dep_crash', 1, 2, 'schema_applied', ?, ?)`,
+		string(steps), "2026-11-25T00:00:00.000Z"); err != nil {
+		t.Fatal(err)
+	}
+	handle.Release()
+
+	// The public API must serve the pre-transition snapshot: the collection is
+	// invisible while the transition is unfinished.
+	if hidden := h.publicGet("crash-data", "/_api/v1/collections/products"); hidden.Status != http.StatusNotFound {
+		t.Fatalf("pending transition widened access: %d %s", hidden.Status, hidden)
+	}
+
+	// Restart: recovery keeps the data and does not publish the incomplete
+	// transition.
+	beforeRevision := h.schemaRevision(admin, siteID)
+	h.restart()
+	if hidden := h.publicGet("crash-data", "/_api/v1/collections/products"); hidden.Status != http.StatusNotFound {
+		t.Fatalf("after restart the incomplete transition is public: %d", hidden.Status)
+	}
+	// Management still sees the data: nothing was deleted.
+	if list := h.listRecords(admin, siteID, "products", ""); list.Status != http.StatusOK {
+		t.Fatalf("data lost after crash: %s", list)
+	}
+	if afterRevision := h.schemaRevision(admin, siteID); afterRevision != beforeRevision {
+		t.Fatalf("revision changed by recovery: %d -> %d", beforeRevision, afterRevision)
+	}
+}
+
+// TestA003_05_AbandonRestoresPublicView proves that abandoning a transition
+// returns the effective schema to the previous snapshot without losing rows.
+func TestA003_05_AbandonRestoresPublicView(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Abandon", "abandon-site")
+
+	before := collectionSchema("")
+	h.applySchema(admin, siteID, before)
+	if response := h.upsert(admin, siteID, "products", []map[string]any{
+		product("Kept", "kept", true),
+	}); response.Status != http.StatusOK {
+		t.Fatalf("seed: %s", response)
+	}
+
+	if err := h.app.Content.ApplyBundleSchema(context.Background(), siteID, "dep_interrupted",
+		[]byte(collectionSchema(`,
+			{"name":"reviews","fields":{"rating":{"type":"integer","required":true}},"access":{
+				"public_read":{"fields":["rating"],"sortable":["rating"]}}}`))); err != nil {
+		t.Fatalf("apply bundle schema: %v", err)
+	}
+	// New collection is hidden until release activation.
+	if status := h.publicGet("abandon-site", "/_api/v1/collections/reviews").Status; status != http.StatusNotFound {
+		t.Fatalf("unactivated collection visible: %d", status)
+	}
+
+	if err := h.app.Content.AbandonSchemaTransition(context.Background(), siteID, "dep_interrupted"); err != nil {
+		t.Fatalf("abandon: %v", err)
+	}
+	var schema struct {
+		Revision    int `json:"revision"`
+		Collections []struct {
+			Name string `json:"name"`
+		} `json:"collections"`
+	}
+	if response := h.request(http.MethodGet, managementHost, "/management/v1/sites/"+siteID+"/schema", nil, withToken(admin)); response.Status != http.StatusOK {
+		t.Fatalf("read schema: %s", response)
+	} else {
+		response.decode(t, &schema)
+	}
+	if schema.Revision != 2 {
+		t.Fatalf("revision after abandon = %d", schema.Revision)
+	}
+	for _, collection := range schema.Collections {
+		if collection.Name == "reviews" {
+			t.Fatal("abandoned collection is still effective")
+		}
+	}
+	// Original data intact.
+	var page struct {
+		Items []map[string]any `json:"items"`
+	}
+	if status := h.publicJSON(t, "abandon-site", "/_api/v1/collections/products", &page); status != http.StatusOK || len(page.Items) != 1 {
+		t.Fatalf("data after abandon: status=%d items=%+v", status, page.Items)
+	}
+}
+
+// TestA003_05_RollbackKeepsDataAndAccess proves that a frontend rollback does
+// not delete records or change the access policy (FR-047).
+func TestA003_05_RollbackKeepsDataAndAccess(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Rollback Data", "rollback-data")
+	firstDeployment, _ := h.deployBundle(admin, siteID, zipFixture(t, "plain"))
+	secondDeployment, _ := h.deployBundle(admin, siteID, zipFixture(t, "vite"))
+	first := firstDeployment.ID
+	second := secondDeployment.ID
+	h.applySchema(admin, siteID, collectionSchema(""))
+	if response := h.upsert(admin, siteID, "products", []map[string]any{
+		product("Survives rollback", "survives", true),
+	}); response.Status != http.StatusOK {
+		t.Fatalf("seed: %s", response)
+	}
+	revisionBefore := h.schemaRevision(admin, siteID)
+
+	rollback := h.rollbackDeployment(admin, siteID, first, second)
+	if rollback.Status != http.StatusOK {
+		t.Fatalf("rollback release: %s", rollback)
+	}
+	if revision := h.schemaRevision(admin, siteID); revision != revisionBefore {
+		t.Fatalf("rollback changed the schema revision: %d -> %d", revisionBefore, revision)
+	}
+	var page struct {
+		Items []map[string]any `json:"items"`
+	}
+	if status := h.publicJSON(t, "rollback-data", "/_api/v1/collections/products", &page); status != http.StatusOK || len(page.Items) != 1 {
+		t.Fatalf("data after release rollback: status=%d items=%+v", status, page.Items)
+	}
+}
+
+// TestA003_05_BundleSchemaConflictRejectsPublication proves the validate step
+// refuses an incompatible declaration (ADR-0021 §2).
+func TestA003_05_BundleSchemaConflictRejectsPublication(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Conflict", "conflict-site")
+	h.applySchema(admin, siteID, collectionSchema(""))
+
+	// A bundle whose declaration drops a field is destructive.
+	conflicting := bundleWithSchema(t, collectionSchema(""), `{"schema_version":1,"collections":[
+		{"name":"products","fields":{"title":{"type":"string","required":true}},"access":{}}
+	]}`)
+	prepared := h.prepareAndUpload(admin, siteID, conflicting)
+	validated := h.validateDeployment(admin, siteID, prepared)
+	if validated.Status == http.StatusOK {
+		var body struct {
+			Validation struct {
+				Valid bool `json:"valid"`
+			} `json:"validation"`
+		}
+		validated.decode(t, &body)
+		if body.Validation.Valid {
+			t.Fatalf("conflicting bundle validated: %s", validated)
+		}
+	}
+	if state := h.getDeployment(admin, siteID, prepared).State; state == "ready" || state == "active" {
+		t.Fatalf("conflicting deployment state = %s (validate=%s)", state, validated)
+	}
+}
+
+// TestA003_05_SiteDBOpenFailureKeepsSiteServing proves a data-plane outage does
+// not break static serving.
+func TestA003_05_SiteDBOpenFailureKeepsSiteServing(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Data Outage", "data-outage")
+	h.deployBundle(admin, siteID, zipFixture(t, "plain"))
+	h.applySchema(admin, siteID, collectionSchema(""))
+
+	// Point the manager at a directory that cannot be created.
+	h.app.SiteDB.Close()
+	if status := h.publicGet("data-outage", "/_api/v1/collections/products").Status; status == http.StatusOK {
+		t.Fatal("data API served after the site database manager was closed")
+	}
+	// Static serving is unaffected.
+	if response := h.publicGet("data-outage", "/"); response.Status != http.StatusOK {
+		t.Fatalf("static site broke with the data plane down: %d", response.Status)
+	}
+}
+
+// TestA003_05_CLIStartupDoesNotTouchSiteData proves offline commands skip data
+// recovery as well.
+func TestA003_05_CLIStartupDoesNotTouchSiteData(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "CLI Data", "cli-data")
+	h.applySchema(admin, siteID, collectionSchema(""))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cliApp, err := app.Open(ctx, h.cfg, app.Options{SkipRecovery: true, Now: time.Now, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("open CLI app: %v", err)
+	}
+	if err := cliApp.Close(); err != nil {
+		t.Fatalf("close CLI app: %v", err)
+	}
+	if revision := h.schemaRevision(admin, siteID); revision != 2 {
+		t.Fatalf("offline start changed the revision: %d", revision)
+	}
+}
+
+// TestA003_05_BundleCarriesSchema proves the normal bundle path: a declaration
+// travels in the archive, is applied on validate and becomes public on publish.
+func TestA003_05_BundleCarriesSchema(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Bundle Schema", "bundle-schema")
+	data := bundleWithSchema(t, "", collectionSchema(""))
+
+	if response := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/collections/products/records", nil, withToken(admin)); response.Status != http.StatusNotFound {
+		t.Fatalf("collection exists before any bundle: %d", response.Status)
+	}
+	deploymentID := h.prepareAndUpload(admin, siteID, data)
+	validated := h.validateDeployment(admin, siteID, deploymentID)
+	if validated.Status != http.StatusOK {
+		t.Fatalf("validate bundle with schema: %s", validated)
+	}
+	// Schema is applied but hidden until the release is active.
+	if status := h.publicGet("bundle-schema", "/_api/v1/collections/products").Status; status != http.StatusNotFound {
+		t.Fatalf("schema became public before publish: %d", status)
+	}
+
+	published := h.publishDeployment(admin, siteID, deploymentID, "")
+	if published.Status != http.StatusOK {
+		t.Fatalf("publish: %s", published)
+	}
+	if status := h.publicGet("bundle-schema", "/_api/v1/collections/products").Status; status != http.StatusOK {
+		t.Fatalf("published schema not public: %d", status)
+	}
+	if response := h.upsert(admin, siteID, "products", []map[string]any{
+		product("From bundle", "from-bundle", true),
+	}); response.Status != http.StatusOK {
+		t.Fatalf("write to bundle collection: %s", response)
+	}
+
+	// A later bundle without backend keeps the schema and the data.
+	plain := bundleWithSchema(t, "", `{"schema_version":1,"collections":[]}`)
+	_ = plain
+	second, _ := h.deployBundle(admin, siteID, zipFixture(t, "vite"))
+	_ = second
+	if revision := h.schemaRevision(admin, siteID); revision == 0 {
+		t.Fatal("schema revision lost")
+	}
+	if list := h.listRecords(admin, siteID, "products", ""); list.Status != http.StatusOK {
+		t.Fatalf("records lost: %s", list)
+	}
+}

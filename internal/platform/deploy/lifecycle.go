@@ -1,0 +1,218 @@
+package deploy
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+
+	"mcp-hosting/internal/platform/model"
+)
+
+// RecoveryReport summarizes startup repair work.
+type RecoveryReport struct {
+	Expired             int
+	Failed              int
+	Repaired            int
+	SitesWithoutRelease int
+}
+
+// CleanupReport summarizes garbage collection.
+type CleanupReport struct {
+	Deleted int
+}
+
+// Recover repairs interrupted deployments and verifies active releases on
+// startup. It never leaves sites.active pointing at a missing or corrupt release
+// (A002-05, ADR-0010).
+func (s *Service) Recover(ctx context.Context) (RecoveryReport, error) {
+	var report RecoveryReport
+	now := s.now().UTC()
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	expiredIDs, err := s.store.ExpireStaleDeployments(ctx, now, s.cfg.UploadTTL)
+	if err != nil {
+		return report, err
+	}
+	for _, id := range expiredIDs {
+		if dep, err := s.store.GetDeploymentByID(ctx, id); err == nil {
+			s.removeDeploymentFiles(dep, true)
+		}
+		report.Expired++
+	}
+
+	unfinished, err := s.store.ListUnfinishedDeployments(ctx)
+	if err != nil {
+		return report, err
+	}
+	for _, dep := range unfinished {
+		if dep.State == model.DeploymentStatePublishing {
+			site, siteErr := s.store.GetSite(ctx, dep.SiteID)
+			if siteErr == nil && site.ActiveDeploymentID == dep.ID {
+				if err := s.store.ConfirmPublishing(ctx, dep.ID, now); err == nil {
+					if s.integrator != nil {
+						_ = s.integrator.CompleteSchemaTransition(ctx, dep.SiteID, dep.ID)
+					}
+					report.Repaired++
+					continue
+				}
+			}
+			if s.integrator != nil {
+				_ = s.integrator.AbandonSchemaTransition(ctx, dep.SiteID, dep.ID)
+			}
+			_ = s.store.MarkFailed(ctx, dep.ID, model.DeploymentStatePublishing,
+				"interrupted_publish", "publishing was interrupted before the active switch", "", now)
+			s.removeDeploymentFiles(dep, true)
+			report.Failed++
+			continue
+		}
+		if s.integrator != nil {
+			_ = s.integrator.AbandonSchemaTransition(ctx, dep.SiteID, dep.ID)
+		}
+		_ = s.store.MarkFailed(ctx, dep.ID, dep.State, "stale_after_restart",
+			"deployment was interrupted by a restart", "", now)
+		s.removeDeploymentFiles(dep, true)
+		report.Failed++
+	}
+
+	sites, err := s.store.ListSites(ctx, "", true)
+	if err != nil {
+		return report, err
+	}
+	// A crash between activating a deployment and completing its schema journal
+	// must not hide the new schema forever: heal the active release on startup.
+	if s.integrator != nil {
+		for _, site := range sites {
+			if site.ActiveDeploymentID == "" {
+				continue
+			}
+			if err := s.integrator.CompleteSchemaTransition(ctx, site.ID, site.ActiveDeploymentID); err != nil {
+				s.logger.Warn("schema_transition_recovery_failed", "site_id", site.ID,
+					"deployment_id", site.ActiveDeploymentID, "error", err.Error())
+			}
+		}
+	}
+	for _, site := range sites {
+		// A validated (ready) deployment carries no schema journal: validation is
+		// plan-only and publish applies the migration atomically. Abandon any
+		// journal left behind by an older version so it cannot linger forever.
+		if deployments, listErr := s.store.ListDeployments(ctx, site.ID, 25); listErr == nil && s.integrator != nil {
+			for _, candidate := range deployments {
+				if candidate.State == model.DeploymentStateReady {
+					_ = s.integrator.AbandonSchemaTransition(ctx, site.ID, candidate.ID)
+				}
+			}
+		}
+		if site.ActiveDeploymentID == "" {
+			continue
+		}
+		dep, depErr := s.store.GetDeploymentByID(ctx, site.ActiveDeploymentID)
+		broken := depErr != nil || dep.SiteID != site.ID || dep.State != model.DeploymentStateActive
+		if !broken {
+			broken = s.verifyRelease(dep) != nil
+		}
+		if !broken {
+			continue
+		}
+		s.logger.Error("active_release_broken", "site_id", site.ID, "deployment_id", site.ActiveDeploymentID)
+
+		if site.PreviousDeploymentID != "" {
+			previous, previousErr := s.store.GetDeploymentByID(ctx, site.PreviousDeploymentID)
+			if previousErr == nil && previous.SiteID == site.ID && materialized(previous.State) && s.verifyRelease(previous) == nil {
+				if err := s.store.PatchSiteReleasePointers(ctx, site.ID, previous.ID, "", now); err == nil {
+					if depErr == nil {
+						_ = s.store.MarkFailed(ctx, dep.ID, dep.State, "release_corrupted",
+							"active release failed integrity check and was replaced by the previous release", "", now)
+					}
+					report.Repaired++
+					continue
+				}
+			}
+		}
+		if err := s.store.PatchSiteReleasePointers(ctx, site.ID, "", "", now); err == nil {
+			if depErr == nil {
+				_ = s.store.MarkFailed(ctx, dep.ID, dep.State, "release_corrupted",
+					"active release failed integrity check; no valid previous release", "", now)
+			}
+			report.SitesWithoutRelease++
+		}
+	}
+	return report, nil
+}
+
+// Cleanup removes expired/failed/superseded releases beyond retention and grace,
+// never touching the active or previous release (FR-028, A002-07).
+func (s *Service) Cleanup(ctx context.Context) (CleanupReport, error) {
+	var report CleanupReport
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	now := s.now().UTC()
+	cutoff := now.Add(-s.cfg.CleanupGrace)
+	sites, err := s.store.ListSites(ctx, "", true)
+	if err != nil {
+		return report, err
+	}
+	// A crash between activating a deployment and completing its schema journal
+	// must not hide the new schema forever: heal the active release on startup.
+	if s.integrator != nil {
+		for _, site := range sites {
+			if site.ActiveDeploymentID == "" {
+				continue
+			}
+			if err := s.integrator.CompleteSchemaTransition(ctx, site.ID, site.ActiveDeploymentID); err != nil {
+				s.logger.Warn("schema_transition_recovery_failed", "site_id", site.ID,
+					"deployment_id", site.ActiveDeploymentID, "error", err.Error())
+			}
+		}
+	}
+	for _, site := range sites {
+		deployments, err := s.store.ListDeployments(ctx, site.ID, 200)
+		if err != nil {
+			return report, err
+		}
+		protected := map[string]struct{}{}
+		if site.ActiveDeploymentID != "" {
+			protected[site.ActiveDeploymentID] = struct{}{}
+		}
+		if site.PreviousDeploymentID != "" {
+			protected[site.PreviousDeploymentID] = struct{}{}
+		}
+		for index, dep := range deployments {
+			if _, keep := protected[dep.ID]; keep {
+				continue
+			}
+			if index < s.cfg.Retention {
+				continue
+			}
+			switch dep.State {
+			case model.DeploymentStateFailed, model.DeploymentStateExpired, model.DeploymentStateSuperseded:
+			default:
+				continue
+			}
+			if dep.CreatedAt.After(cutoff) {
+				continue
+			}
+			if err := s.store.DeleteDeploymentRow(ctx, dep.ID); err != nil {
+				return report, err
+			}
+			s.removeDeploymentFiles(dep, true)
+			report.Deleted++
+		}
+	}
+	return report, nil
+}
+
+// removeDeploymentFiles deletes upload/staging/release files. The caller must
+// guarantee the deployment is not active.
+func (s *Service) removeDeploymentFiles(dep model.Deployment, includeRelease bool) {
+	siteDir := s.siteDir(dep.SiteID)
+	_ = os.Remove(filepath.Join(siteDir, "uploads", dep.ID+".zip"))
+	_ = os.RemoveAll(filepath.Join(siteDir, "staging", dep.ID))
+	if includeRelease {
+		_ = os.RemoveAll(filepath.Join(siteDir, "deployments", dep.ID))
+	}
+	s.releasesMu.Lock()
+	delete(s.releases, dep.ID)
+	s.releasesMu.Unlock()
+}

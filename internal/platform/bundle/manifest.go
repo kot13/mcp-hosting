@@ -1,0 +1,180 @@
+// Package bundle implements Website Bundle v1: manifest parsing, path and MIME
+// policy, safe ZIP inspection and extraction. It has no HTTP or database
+// dependencies and never executes anything from the archive (FR-022, ADR-0011,
+// ADR-0012).
+package bundle
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"unicode/utf8"
+
+	"mcp-hosting/internal/platform/model"
+)
+
+// ManifestSchemaVersion is the only accepted manifest version in stage 002.
+const ManifestSchemaVersion = 1
+
+// MaxNameLength bounds the site name in the manifest.
+const MaxNameLength = 120
+
+// Manifest is the strict v1 manifest. Unknown fields are rejected by the decoder,
+// so fields such as build_command or runtime cannot be smuggled in.
+type Manifest struct {
+	SchemaVersion int       `json:"schema_version"`
+	Name          string    `json:"name"`
+	PublicDir     string    `json:"public_dir,omitempty"`
+	Backend       *Backend  `json:"backend,omitempty"`
+	Routing       *Routing  `json:"routing,omitempty"`
+	Site          *SiteMeta `json:"site,omitempty"`
+	Features      *Features `json:"features,omitempty"`
+}
+
+// Backend references backend configuration. Stage 003 supports collections;
+// forms remain reserved for stage 005 and are rejected with
+// capability_unavailable (FR-021, FR-046).
+type Backend struct {
+	Collections string `json:"collections,omitempty"`
+	Forms       string `json:"forms,omitempty"`
+}
+
+// Routing controls clean URL handling and the site 404 page.
+type Routing struct {
+	CleanURLs *bool  `json:"clean_urls,omitempty"`
+	NotFound  string `json:"not_found,omitempty"`
+}
+
+// SiteMeta is declarative metadata used by later SEO stages.
+type SiteMeta struct {
+	Language     string `json:"language,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Description  string `json:"description,omitempty"`
+	BusinessType string `json:"business_type,omitempty"`
+}
+
+// Features declares desired behaviour. Stage 002 reports them as planned.
+type Features struct {
+	Analytics bool `json:"analytics,omitempty"`
+	SEO       bool `json:"seo,omitempty"`
+	Sitemap   bool `json:"sitemap,omitempty"`
+}
+
+// CleanURLsEnabled reports the effective clean_urls value (default true).
+func (m Manifest) CleanURLsEnabled() bool {
+	if m.Routing == nil || m.Routing.CleanURLs == nil {
+		return true
+	}
+	return *m.Routing.CleanURLs
+}
+
+// NotFoundPath returns the configured 404 path relative to public/.
+func (m Manifest) NotFoundPath() string {
+	if m.Routing == nil {
+		return ""
+	}
+	return m.Routing.NotFound
+}
+
+// ParseManifest strictly validates a manifest document. Errors are returned as
+// validation issues with stable codes; warnings do not block publication.
+func ParseManifest(body []byte, maxBytes int64) (Manifest, []model.ValidationIssue) {
+	var issues []model.ValidationIssue
+	fail := func(code, message string) (Manifest, []model.ValidationIssue) {
+		issues = append(issues, model.ValidationIssue{Code: code, Path: "manifest.json", Message: message, Severity: "error"})
+		return Manifest{}, issues
+	}
+
+	if int64(len(body)) > maxBytes {
+		return fail("quota_exceeded", fmt.Sprintf("manifest.json exceeds %d bytes", maxBytes))
+	}
+	if !utf8.Valid(body) {
+		return fail("manifest_invalid", "manifest.json is not valid UTF-8")
+	}
+
+	var manifest Manifest
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&manifest); err != nil {
+		return fail("unsupported_field", "manifest.json is invalid or contains unsupported fields: "+safeJSONError(err))
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return fail("manifest_invalid", "manifest.json must contain exactly one JSON object")
+	}
+
+	if manifest.SchemaVersion != ManifestSchemaVersion {
+		return fail("unsupported_schema_version", fmt.Sprintf("schema_version %d is not supported; expected %d", manifest.SchemaVersion, ManifestSchemaVersion))
+	}
+	name := strings.TrimSpace(manifest.Name)
+	if name == "" {
+		return fail("manifest_invalid", "name must not be empty")
+	}
+	if utf8.RuneCountInString(name) > MaxNameLength {
+		return fail("manifest_invalid", fmt.Sprintf("name must be at most %d characters", MaxNameLength))
+	}
+
+	publicDir := strings.TrimSpace(manifest.PublicDir)
+	if publicDir == "" {
+		publicDir = "public"
+	}
+	if publicDir != "public" {
+		return fail("unsupported_field", `public_dir must be "public" in manifest v1`)
+	}
+	manifest.PublicDir = publicDir
+
+	if manifest.Backend != nil && strings.TrimSpace(manifest.Backend.Forms) != "" {
+		if manifest.Backend.Forms != "backend/forms.json" {
+			return fail("unsupported_field", `backend.forms must reference "backend/forms.json"`)
+		}
+	}
+
+	if manifest.Routing != nil && manifest.Routing.NotFound != "" {
+		cleaned, ok := NormalizePublicPath(manifest.Routing.NotFound)
+		if !ok {
+			return fail("manifest_invalid", "routing.not_found must be a safe relative path inside public/")
+		}
+		manifest.Routing.NotFound = cleaned
+	}
+
+	if manifest.Features != nil {
+		if manifest.Features.Analytics {
+			issues = append(issues, model.ValidationIssue{Code: "capability_planned", Path: "manifest.json",
+				Message: "features.analytics is accepted but analytics is implemented in stage 006", Severity: "warning"})
+		}
+		if manifest.Features.SEO {
+			issues = append(issues, model.ValidationIssue{Code: "capability_planned", Path: "manifest.json",
+				Message: "features.seo is accepted but SEO generation is implemented in stage 006", Severity: "warning"})
+		}
+		if manifest.Features.Sitemap {
+			issues = append(issues, model.ValidationIssue{Code: "capability_planned", Path: "manifest.json",
+				Message: "features.sitemap is accepted but sitemap generation is implemented in stage 006", Severity: "warning"})
+		}
+	}
+	return manifest, issues
+}
+
+// safeJSONError strips decoder output to a stable, non-echoing message. Field
+// names are useful for agents; values and HTML are not echoed.
+func safeJSONError(err error) string {
+	message := err.Error()
+	switch {
+	case strings.Contains(message, "unknown field"):
+		quoted := ""
+		if parts := strings.Split(message, "\""); len(parts) >= 2 {
+			quoted = parts[1]
+		}
+		if quoted != "" {
+			return "unknown field " + quoted
+		}
+		return "unknown field"
+	case strings.Contains(message, "unexpected end"):
+		return "unexpected end of JSON"
+	case strings.Contains(message, "cannot unmarshal"):
+		return "field has the wrong type"
+	default:
+		return "invalid JSON"
+	}
+}

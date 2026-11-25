@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "name": "Plain HTML Site",
+  "public_dir": "public",
+  "routing": {"clean_urls": true, "not_found": "404.html"},
+  "site": {"language": "en", "title": "Plain HTML Site"},
+  "features": {"seo": true, "sitemap": true}
+}

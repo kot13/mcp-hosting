@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "collections": [{
+    "name": "leads",
+    "fields": {
+      "name": {"type": "string", "required": true, "max_length": 100},
+      "email": {"type": "string", "required": true, "max_length": 200},
+      "message": {"type": "text", "required": true, "max_length": 2000}
+    },
+    "access": {"public_write": false}
+  }]
+}

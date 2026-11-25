@@ -1,0 +1,261 @@
+package httpapi
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"mcp-hosting/internal/platform/bundle"
+	"mcp-hosting/internal/platform/deploy"
+)
+
+var hashedAssetPattern = regexp.MustCompile(`[.-][0-9a-f]{8,}\.`)
+
+// handleSiteRequest serves the active release of a site origin.
+func (s *Server) handleSiteRequest(w http.ResponseWriter, r *http.Request) {
+	// Identifies responses from this installation; the TLS probe requires it so
+	// an arbitrary listener on :443 cannot fake a healthy custom domain.
+	w.Header().Set("X-MCP-Hosting", "1")
+	info := hostInfoFrom(r.Context())
+	if info.Origin != OriginSite {
+		s.writeError(w, r, errNotFound("resource not found"))
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		s.writeError(w, r, errNotFound("resource not found"))
+		return
+	}
+	if bundle.IsReservedRootPath(r.URL.Path) {
+		s.writeError(w, r, errNotFound("resource not found"))
+		return
+	}
+	release, err := s.deps.Deployments.ResolveActive(r.Context(), info.Slug)
+	if err != nil {
+		if errors.Is(err, deploy.ErrNotPublished) || errors.Is(err, deploy.ErrNotFound) {
+			s.writeError(w, r, errNotFound("site is not published"))
+			return
+		}
+		s.deps.Logger.Error("site_release_unavailable", "request_id", requestIDFrom(r.Context()),
+			"slug", info.Slug, "error", err.Error())
+		s.writeError(w, r, errUnavailable("release_unavailable"))
+		return
+	}
+	s.serveRelease(w, r, release, r.URL.Path, false)
+}
+
+// previewHandler serves a signed preview release under the reserved platform
+// prefix (ADR-0014).
+func (s *Server) previewHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		info := hostInfoFrom(r.Context())
+		if info.Origin != OriginSite {
+			s.writeError(w, r, errNotFound("resource not found"))
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			s.writeError(w, r, errNotFound("resource not found"))
+			return
+		}
+		rest := strings.TrimPrefix(r.URL.Path, deploy.PreviewPathPrefix)
+		token, tail, _ := strings.Cut(rest, "/")
+		if token == "" {
+			s.writeError(w, r, deploy.ErrPreviewInvalid)
+			return
+		}
+		release, err := s.deps.Deployments.ResolvePreview(r.Context(), token, info.Slug)
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		s.serveRelease(w, r, release, "/"+tail, true)
+	})
+}
+
+func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *deploy.Release, virtualPath string, preview bool) {
+	cleaned, trailing, ok := parseSitePath(virtualPath)
+	if !ok {
+		s.writeError(w, r, errNotFound("resource not found"))
+		return
+	}
+	if bundle.IsReservedRootPath(cleaned) {
+		s.writeError(w, r, errNotFound("resource not found"))
+		return
+	}
+	rel := strings.TrimPrefix(cleaned, "/")
+
+	if rel == "" {
+		s.serveReleaseFile(w, r, release, "index.html", http.StatusOK, preview)
+		return
+	}
+	if !trailing {
+		if _, exists := release.Index[rel]; exists {
+			s.serveReleaseFile(w, r, release, rel, http.StatusOK, preview)
+			return
+		}
+		// Derived files (sitemap.xml, robots.txt) are generated after upload and
+		// therefore are not part of the original file index.
+		if rel == "sitemap.xml" || rel == "robots.txt" {
+			for _, root := range []string{release.OverlayDir, release.PublicDir} {
+				if root == "" {
+					continue
+				}
+				if candidate, ok := siteSafeJoin(root, rel); ok {
+					if info, statErr := os.Stat(candidate); statErr == nil && info.Mode().IsRegular() {
+						s.serveReleaseFile(w, r, release, rel, http.StatusOK, preview)
+						return
+					}
+				}
+			}
+		}
+	}
+	if release.Manifest.CleanURLsEnabled() {
+		if _, exists := release.Index[rel+"/index.html"]; exists {
+			if trailing {
+				s.serveReleaseFile(w, r, release, rel+"/index.html", http.StatusOK, preview)
+				return
+			}
+			target := cleaned + "/"
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			http.Redirect(w, r, target, http.StatusMovedPermanently)
+			return
+		}
+	}
+	s.serveNotFound(w, r, release, preview)
+}
+
+func (s *Server) serveNotFound(w http.ResponseWriter, r *http.Request, release *deploy.Release, preview bool) {
+	if notFound := release.Manifest.NotFoundPath(); notFound != "" {
+		if _, exists := release.Index[notFound]; exists {
+			s.serveReleaseFile(w, r, release, notFound, http.StatusNotFound, preview)
+			return
+		}
+	}
+	s.writeError(w, r, errNotFound("page not found"))
+}
+
+func (s *Server) serveReleaseFile(w http.ResponseWriter, r *http.Request, release *deploy.Release, rel string, status int, preview bool) {
+	if !preview && s.deps.Analytics != nil && r.Method == http.MethodGet && status == http.StatusOK &&
+		(strings.HasSuffix(rel, ".html") || rel == "") {
+		s.deps.Analytics.RecordNavigation(release.SiteID, r.URL.Path, r.Referer())
+	}
+	destination, ok := siteSafeJoin(release.PublicDir, rel)
+	// Derived SEO output overlays the original release without modifying it.
+	if release.OverlayDir != "" {
+		if overlay, overlayOK := siteSafeJoin(release.OverlayDir, rel); overlayOK {
+			if info, err := os.Stat(overlay); err == nil && info.Mode().IsRegular() {
+				destination = overlay
+			}
+		}
+	}
+	if !ok {
+		s.writeError(w, r, errNotFound("resource not found"))
+		return
+	}
+	entry := release.Index[rel]
+	file, err := os.Open(destination)
+	if err != nil {
+		s.deps.Logger.Error("release_file_missing", "deployment_id", release.DeploymentID,
+			"path", rel, "error", err.Error())
+		s.writeError(w, r, errUnavailable("release_unavailable"))
+		return
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		s.writeError(w, r, errNotFound("resource not found"))
+		return
+	}
+
+	mediaType := entry.MIME
+	if mediaType == "" {
+		mediaType, _ = bundle.MIMEType(rel)
+	}
+	if bundle.IsTextMediaType(mediaType) {
+		mediaType += "; charset=utf-8"
+	}
+	header := w.Header()
+	header.Set("Content-Type", mediaType)
+	header.Set("X-Content-Type-Options", "nosniff")
+	if entry.SHA256 != "" {
+		header.Set("ETag", `"sha256-`+entry.SHA256+`"`)
+	}
+	if preview {
+		header.Set("Cache-Control", "no-store")
+		header.Set("X-Robots-Tag", "noindex, nofollow")
+		header.Set("Referrer-Policy", "no-referrer")
+	} else {
+		header.Set("Cache-Control", cacheControl(rel, mediaType))
+	}
+
+	if status == http.StatusOK {
+		http.ServeContent(w, r, path.Base(rel), info.ModTime(), file)
+		return
+	}
+	header.Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	w.WriteHeader(status)
+	if r.Method != http.MethodHead {
+		_, _ = io.Copy(w, file)
+	}
+}
+
+// parseSitePath validates a decoded URL path and returns its canonical form and
+// whether it had a trailing slash.
+func parseSitePath(raw string) (string, bool, bool) {
+	if raw == "" || raw[0] != '/' {
+		return "", false, false
+	}
+	if strings.ContainsAny(raw, "\x00\\") {
+		return "", false, false
+	}
+	trailing := strings.HasSuffix(raw, "/") && raw != "/"
+	segments := strings.Split(raw, "/")
+	for index := 1; index < len(segments); index++ {
+		segment := segments[index]
+		if index == len(segments)-1 && segment == "" {
+			continue
+		}
+		if segment == "" || segment == "." || segment == ".." || len(segment) > 255 {
+			return "", false, false
+		}
+	}
+	cleaned := path.Clean(raw)
+	if cleaned == "." {
+		cleaned = "/"
+	}
+	if !strings.HasPrefix(cleaned, "/") {
+		return "", false, false
+	}
+	return cleaned, trailing, true
+}
+
+func siteSafeJoin(root, relative string) (string, bool) {
+	if relative == "" || strings.Contains(relative, "\\") {
+		return "", false
+	}
+	destination := filepath.Join(root, filepath.FromSlash(relative))
+	checked, err := filepath.Rel(root, destination)
+	if err != nil || checked == "." || strings.HasPrefix(checked, ".."+string(os.PathSeparator)) || checked == ".." {
+		return "", false
+	}
+	return destination, true
+}
+
+func cacheControl(rel, mediaType string) string {
+	if strings.HasPrefix(mediaType, "text/html") {
+		return "no-cache"
+	}
+	if hashedAssetPattern.MatchString(path.Base(rel)) {
+		return "public, max-age=31536000, immutable"
+	}
+	return "public, max-age=3600"
+}
