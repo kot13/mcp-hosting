@@ -1,5 +1,10 @@
 # MCP-native Hosting — локальная среда этапа 001.
 #
+# DEPRECATED (ADR-0030): рекомендуемый способ запуска — bare-metal «два бинарника»
+# (hosting-server + hosting) без Docker/Compose/Caddy; см. docs/runbooks/bare-metal.md.
+# Этот Compose-профиль сохранён рабочим для совместимости, но больше не развивается
+# и будет удалён в следующем major-релизе.
+#
 # Только Caddy публикует порт, и только на loopback. Core не имеет публичного
 # bind, работает non-root и без docker.sock. Metrics/admin endpoints наружу не
 # выставляются.
@@ -49,7 +54,7 @@ services:
     cap_drop:
       - ALL
     healthcheck:
-      test: ["CMD", "/hosting", "healthcheck", "--url", "http://127.0.0.1:8080/readyz", "--host", "localhost"]
+      test: ["CMD", "/hosting", "healthcheck", "--url", "http://127.0.0.1:8080/readyz", "--host", "${HEALTHCHECK_HOST:-localhost}"]
       interval: 5s
       timeout: 3s
       retries: 20

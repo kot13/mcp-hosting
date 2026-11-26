@@ -15,16 +15,37 @@
 | 005 Forms | [specs/005-forms/spec.md](./specs/005-forms/spec.md) | **реализован**, A005-01…A005-07 покрыты тестами |
 | 006 Operations | [specs/006-operations/spec.md](./specs/006-operations/spec.md) | **реализован**, A006-01…A006-09 покрыты тестами |
 | 007 Release | [specs/007-release/spec.md](./specs/007-release/spec.md) | **release candidate**: installer, bundle, SBOM, gates, нагрузка, restore drill; ограничения — в [отчёте](docs/reports/007-release-readiness.md) |
+| 008 Self-contained | [specs/008-self-contained/spec.md](./specs/008-self-contained/spec.md) | **частично реализован**: CertMagic в Core, TLS без Caddy, bare-metal «два бинарника»; A008-01/04/05/07 (реальный выпуск CA, HTTP-01, HTTPS для management/slug, restore сертификатов) не приняты — см. [отчёт](docs/reports/008-self-contained-report.md) |
+| 009 Agent knowledge | [specs/009-agent-knowledge/spec.md](./specs/009-agent-knowledge/spec.md) | **реализован**: self-describing MCP, versioned knowledge, локальная материализация `AGENTS.md`, protocol/packaged/real-agent acceptance — см. [отчёт](docs/reports/009-agent-knowledge-report.md) |
 
-Работает: Core (Go, один процесс), auth/RBAC и scoped credentials, реестр сайтов, Website Bundle v1 с безопасной валидацией ZIP, pipeline `prepare → upload → validate → publish → rollback`, неизменяемые релизы с CAS и crash recovery, статическая раздача с clean URLs/ETag/304/404-страницей, preview с подписанным URL, **SQLite на сайт с Database Manager (LRU), типизированные коллекции, безопасные additive-миграции схемы, management CRUD, публичный Data API, медиа**, **MCP-сервер (23 tool'а, resources, development contract, stdio bridge)**, CLI, Compose (Core + Caddy), аудит, метрики, CI.
+Работает: Core (Go, один процесс), auth/RBAC и scoped credentials, реестр сайтов, Website Bundle v1 с безопасной валидацией ZIP, pipeline `prepare → upload → validate → publish → rollback`, неизменяемые релизы с CAS и crash recovery, статическая раздача с clean URLs/ETag/304/404-страницей, preview с подписанным URL, **SQLite на сайт с Database Manager (LRU), типизированные коллекции, безопасные additive-миграции схемы, management CRUD, публичный Data API, медиа**, **MCP-сервер (23 tool'а, resources, development contract, stdio bridge)**, CLI, **self-contained TLS (CertMagic в Core, без Caddy)** и deprecated Compose-профиль, аудит, метрики, CI.
 
 Не реализовано: SPA fallback, SSR, произвольный SQL/JOIN, полнотекстовый поиск, wildcard TLS и автоматический DNS, S3-адаптер бэкапов, онлайн-замена production при restore.
 
 Документы: [план 001](docs/plans/001-foundation-technical-plan.md), [план 002](docs/plans/002-hosting-technical-plan.md), [задачи 002](docs/plans/002-hosting-tasks.md), [план 003](docs/plans/003-data-technical-plan.md), [задачи 003](docs/plans/003-data-tasks.md), [план 004](docs/plans/004-mcp-technical-plan.md), [задачи 004](docs/plans/004-mcp-tasks.md), [ADR](docs/adr/README.md), отчёты [001](docs/reports/001-acceptance-report.md), [002](docs/reports/002-acceptance-report.md), [003](docs/reports/003-acceptance-report.md), [004](docs/reports/004-acceptance-report.md).
 
-## Быстрый старт: Docker Compose
+## Быстрый старт: bare-metal (рекомендуется)
 
-Нужны Docker Engine и Compose v2. Внешние БД, DNS, S3, SMTP и AI-ключи не требуются; публикуется только loopback-порт Caddy.
+Два бинарника (`hosting-server` + `hosting`) без Docker/Compose/Caddy. См.
+[runbook bare-metal](docs/runbooks/bare-metal.md):
+
+```bash
+export DATA_DIR=/var/lib/mcp-hosting HTTP_ADDR=127.0.0.1:8080
+hosting init --data-dir "$DATA_DIR"
+hosting-server &
+hosting bootstrap --json          # печатает admin-токен один раз
+```
+
+Публичный HTTPS добавляется флагами `TLS_ENABLE=1`, `ACME_EMAIL`, `ACME_CA` и
+портами 80/443 (см. runbook, раздел «Порты и привилегии»). Smokes без Docker:
+`scripts/smoke-bare-metal.sh`.
+
+## Быстрый старт: Docker Compose (deprecated)
+
+> Compose/Caddy-профиль сохранён рабочим, но больше не развивается и будет удалён
+> в следующем major; рекомендуемый путь — bare-metal выше.
+
+Нужны Docker Engine и Compose v2. Это local-профиль (loopback-HTTP через Caddy, только для разработки); для публичного HTTPS используйте bare-metal выше — production-профиль теперь тоже терминирует TLS внутри Core (без Caddy).
 
 ```bash
 docker compose -f deploy/compose.yaml up -d --build --wait
@@ -205,14 +226,18 @@ docker compose --project-name mcp-hosting exec -T core /hosting bootstrap --json
 - Лицензия: AGPL-3.0-only для Core, Apache-2.0 для спецификаций/схем/примеров ([решение](docs/LICENSE-DECISION.md)).
 - Отчёт готовности и ограничения: [007-release-readiness.md](docs/reports/007-release-readiness.md), производительность: [007-performance.md](docs/reports/007-performance.md).
 
-## Домены и HTTPS (006A)
+## Домены и HTTPS (006A / 008)
 
 ```bash
 # Local-профиль работает без DNS/TLS: http://<slug>.localhost:8080
-# Production: только 80/443 у Caddy, Core во внутренней сети.
-TLS_ASK_TOKEN=$(openssl rand -hex 24) ACME_EMAIL=ops@example.com \
+# Production: TLS терминируется внутри hosting-server (CertMagic, ADR-0030),
+# публичные листенеры 80/443; Caddy не нужен. Запуск — копированием двух
+# бинарников, см. docs/runbooks/bare-metal.md.
+TLS_ENABLE=1 ACME_EMAIL=ops@example.com \
 SITE_BASE_DOMAIN=example.com MANAGEMENT_HOSTS=admin.example.com \
-  docker compose -f deploy/compose.yaml -f deploy/compose.production.yaml up -d
+PUBLIC_SCHEME=https PUBLIC_PORT=443 \
+OAUTH_ISSUER=https://admin.example.com OAUTH_RESOURCE=https://admin.example.com/mcp \
+  ./hosting-server
 ```
 
 Добавление домена:
@@ -227,7 +252,7 @@ curl -X POST https://admin.example.com/management/v1/sites/$SITE/domains/shop.ex
   -H "Authorization: Bearer $TOKEN"
 ```
 
-Статусы: `pending_verification → verified → provisioning_tls → active` (или `failed`). Caddy получает сертификат только после `verified`; ask-эндпоинт fail-closed и не публикуется наружу. `Host` без записи в реестре не раскрывает сайт. MCP tools: `add_domain`, `verify_domain`, `list_domains`, `remove_domain`, `set_primary_domain`.
+Статусы: `pending_verification → verified → provisioning_tls → active` (или `failed`). Сертификат (CertMagic) выпускается только после `verified`; fail-closed gate встроен в Core и не публикуется наружу. `Host` без записи в реестре не раскрывает сайт. MCP tools: `add_domain`, `verify_domain`, `list_domains`, `remove_domain`, `set_primary_domain`.
 
 ## SEO, аналитика и эксплуатация (006C–006D)
 
@@ -322,7 +347,7 @@ AI-клиент → /.well-known/oauth-protected-resource
 
 ## MCP (управление агентом)
 
-Endpoint: `POST /mcp` на management origin, Streamable HTTP (stateless), ревизии `2025-06-18` / `2025-11-25` / `2026-07-28`. Каждый запрос аутентифицируется bearer-токеном; MCP-сессия не является credential. OAuth не поддерживается и не заявляется.
+Endpoint: `POST /mcp` на management origin, Streamable HTTP (stateless), ревизии `2025-06-18` / `2025-11-25` / `2026-07-28`. Каждый запрос аутентифицируется bearer-токеном; MCP-сессия не является credential. Для coding clients сервер публикует OAuth 2.1 discovery и использует authorization code + PKCE S256, как описано выше.
 
 ```bash
 # Пример: discovery и вызов tool через curl (JSON-RPC)
@@ -359,7 +384,19 @@ export HOSTING_API_TOKEN='mch_...'
 
 Tools (23): `get_capabilities`, `get_development_contract`; `create_site`, `list_sites`, `get_site`, `update_site`; `prepare_deployment`, `validate_deployment`, `get_deployment`, `list_deployments`, `publish_deployment`, `rollback_deployment`; `list_collections`, `get_collection_schema`, `plan_schema_change`, `apply_schema_change`; `list_records`, `get_record`, `upsert_records`, `delete_records`; `prepare_media_upload`, `list_media`, `delete_media`.
 
-Resources: `platform://instructions`, `platform://schema/bundle/v1`, `platform://schema/collections/v1`, `platform://openapi/management-v1`, `platform://examples/{plain-html,astro,vite}`.
+Resources: `platform://instructions`, `platform://schema/bundle/v1`, `platform://schema/collections/v1`, `platform://openapi/management-v1`, `platform://examples/{plain-html,astro,vite}`; база знаний агента: `platform://knowledge/v1/index`, `platform://knowledge/v1/<topic>`, `platform://templates/agents-md/v1`, `platform://schema/development-contract/v1`.
+
+База знаний (ADR-0031) — единый источник инструкций для coding agents. `get_development_contract` принимает необязательные `profile`, `topics` (≤10), `response_mode` (`manifest`/`inline`/`agents_md`), `known_knowledge_digest` и `locale` (v1 — `en`); вызов с `{}` остаётся рабочим. Ответ дополнительно возвращает `contract_version`/`knowledge_revision`/`knowledge_digest`, `runtime` (capabilities/limits/tools/origins из фактической установки) и `project_instructions` — готовый managed block для локальной материализации `AGENTS.md` (алгоритм `managed-block-v1`; сервер не пишет в файловую систему клиента).
+
+Рабочий сценарий coding agent:
+
+1. Подключить MCP URL и пройти OAuth.
+2. В начале сессии вызвать `get_development_contract`; при наличии Resources загрузить только нужные темы.
+3. До изменения исходников создать или обновить локальный `AGENTS.md` из `project_instructions`, сохраняя пользовательский текст вне managed block.
+4. Локально собрать Website Bundle, затем выполнить `prepare → upload → validate → publish`.
+5. Проверить опубликованный URL реальным HTTP-запросом и вернуть пользователю URL и deployment ID.
+
+Клиент без MCP Resources запрашивает темы inline через `response_mode=inline|agents_md`. Клиент без доступа к файловой системе получает `status=materialization_required` и готовый payload, но не должен сообщать, что `AGENTS.md` создан. Сервер никогда не записывает файлы в workspace клиента. Автоматизированная приёмка реальным coding agent запускается командой `scripts/acceptance-agent.sh`; результат последнего прогона зафиксирован в [отчёте этапа 009](docs/reports/009-agent-knowledge-report.md).
 
 - Ошибки tools структурированы: `code`, `message`, `request_id`, `details`, `retryable`; текст ответа — тот же JSON.
 - Мутации принимают `idempotency_key`; `delete_records` требует dry-run и подписанный `confirm_token` (TTL 5 минут, привязка к principal/site/collection/ids/revision).
@@ -376,7 +413,9 @@ Precedence: **defaults < `CONFIG_FILE` (JSON) < env**. Валидация при
 | `HTTP_ADDR` / `OPERATOR_ADDR` | `127.0.0.1:8080` / `127.0.0.1:9090` | публичный / внутренний (metrics) listener |
 | `MANAGEMENT_HOSTS` / `SITE_BASE_DOMAIN` | `localhost,127.0.0.1` / `localhost` | origins |
 | `TRUSTED_PROXY_CIDRS` | пусто | доверенные proxy для `X-Forwarded-*` |
-| `TLS_ASK_TOKEN` / `TLS_ASK_HOSTS` | — / `core` | shared-secret ask-эндпоинта ACME и хосты, классифицируемые как internal origin |
+| `TLS_ENABLE` / `TLS_LISTEN_ADDR` / `HTTP_LISTEN_ADDR` | false / `0.0.0.0:443` / `0.0.0.0:80` | встроенный TLS (CertMagic) и публичные листенеры 443/80 |
+| `ACME_EMAIL` / `ACME_CA` / `ACME_STORAGE_DIR` | пусто / Let's Encrypt / `<DATA_DIR>/certs` | ACME-аккаунт, CA, хранилище сертификатов |
+| `ALLOW_EXTERNAL_PROXY` | false | opt-in на терминирование TLS внешним proxy при `PUBLIC_SCHEME=https` |
 | `BUNDLE_MAX_BYTES` / `BUNDLE_MAX_EXTRACTED_BYTES` | 100 MiB / 500 MiB | квоты архива |
 | `BUNDLE_MAX_FILES` / `BUNDLE_MAX_FILE_BYTES` | 20000 / 100 MiB | квоты файлов |
 | `BUNDLE_MAX_COMPRESSION_RATIO` | 100 | защита от zip bomb |

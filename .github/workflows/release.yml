@@ -1,0 +1,149 @@
+name: release
+
+# Build and publish a GitHub Release on version tags (v*).
+# Produces public download links for static Linux binaries (Ubuntu 22.04+,
+# amd64 and arm64), a combined checksums file, and the full release bundle.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write # create/update the GitHub Release and upload assets
+
+jobs:
+  test:
+    name: vet and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+
+  build:
+    name: build (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve version and commit
+        id: meta
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"   # v1.2.3 -> 1.2.3
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # Static, fully static binaries; no cgo, so they run on any glibc/musl
+      # (Ubuntu 22.04+, Debian, Alpine) without a libc match. Cross-compiled from
+      # the same ubuntu runner for both architectures.
+      - name: Build binaries (linux/${{ matrix.arch }})
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          BUNDLE="dist/mcp-hosting-${VERSION}-linux-${{ matrix.arch }}"
+          mkdir -p "$BUNDLE/bin" "$BUNDLE/docs/runbooks"
+          for cmd in server cli; do
+            name=hosting
+            [[ "$cmd" == "server" ]] && name=hosting-server
+            GOOS=linux GOARCH="${{ matrix.arch }}" go build \
+              -trimpath -buildvcs=false \
+              -ldflags "-s -w \
+                -X mcp-hosting/internal/platform/buildinfo.Version=${VERSION} \
+                -X mcp-hosting/internal/platform/buildinfo.Commit=${COMMIT}" \
+              -o "$BUNDLE/bin/${name}" "./cmd/${cmd}"
+          done
+          # License + runbooks so the downloaded bundle is self-describing.
+          cp LICENSE LICENSE-APACHE-2.0 NOTICE "$BUNDLE/"
+          cp docs/runbooks/bare-metal.md docs/runbooks/upgrade.md docs/runbooks/restore.md "$BUNDLE/docs/runbooks/" 2>/dev/null || true
+
+      - name: Archive and checksum
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          tar -czf "mcp-hosting-${VERSION}-linux-${{ matrix.arch }}.tar.gz" \
+            "mcp-hosting-${VERSION}-linux-${{ matrix.arch }}"
+          sha256sum "mcp-hosting-${VERSION}-linux-${{ matrix.arch }}.tar.gz" \
+            > "mcp-hosting-${VERSION}-linux-${{ matrix.arch }}.tar.gz.sha256"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.arch }}
+          path: |
+            dist/mcp-hosting-*-linux-${{ matrix.arch }}.tar.gz
+            dist/mcp-hosting-*-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+
+  bundle:
+    name: full release bundle
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build full bundle (compose + install + SBOM + checksums)
+        env:
+          GIT_COMMIT: ${{ github.sha }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ./scripts/package-release.sh "$VERSION" dist
+
+      - name: Upload bundle artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: |
+            dist/mcp-hosting-*.tar.gz
+            dist/mcp-hosting-*.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    name: publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build, bundle]
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish release with public download links
+        uses: softprops/action-gh-release@v2
+        with:
+          name: mcp-hosting ${{ github.ref_name }}
+          files: artifacts/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

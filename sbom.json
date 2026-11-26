@@ -14,8 +14,33 @@
       "indirect": true
     },
     {
+      "name": "code.pfad.fr/check",
+      "version": "v1.1.0",
+      "indirect": true
+    },
+    {
+      "name": "github.com/caddyserver/certmagic",
+      "version": "v0.25.6",
+      "indirect": false
+    },
+    {
+      "name": "github.com/caddyserver/zerossl",
+      "version": "v0.1.6",
+      "indirect": true
+    },
+    {
+      "name": "github.com/davecgh/go-spew",
+      "version": "v1.1.1",
+      "indirect": true
+    },
+    {
       "name": "github.com/dustin/go-humanize",
       "version": "v1.1.0",
+      "indirect": true
+    },
+    {
+      "name": "github.com/go-jose/go-jose/v4",
+      "version": "v4.1.4",
       "indirect": true
     },
     {
@@ -49,8 +74,43 @@
       "indirect": true
     },
     {
+      "name": "github.com/klauspost/cpuid/v2",
+      "version": "v2.4.0",
+      "indirect": true
+    },
+    {
+      "name": "github.com/kr/text",
+      "version": "v0.2.0",
+      "indirect": true
+    },
+    {
+      "name": "github.com/letsencrypt/challtestsrv",
+      "version": "v1.4.2",
+      "indirect": true
+    },
+    {
+      "name": "github.com/letsencrypt/pebble/v2",
+      "version": "v2.10.1",
+      "indirect": true
+    },
+    {
+      "name": "github.com/libdns/libdns",
+      "version": "v1.1.1",
+      "indirect": true
+    },
+    {
       "name": "github.com/mattn/go-isatty",
       "version": "v0.0.24",
+      "indirect": true
+    },
+    {
+      "name": "github.com/mholt/acmez/v3",
+      "version": "v3.1.7",
+      "indirect": true
+    },
+    {
+      "name": "github.com/miekg/dns",
+      "version": "v1.1.73",
       "indirect": true
     },
     {
@@ -61,6 +121,11 @@
     {
       "name": "github.com/ncruces/go-strftime",
       "version": "v1.1.0",
+      "indirect": true
+    },
+    {
+      "name": "github.com/pmezard/go-difflib",
+      "version": "v1.0.0",
       "indirect": true
     },
     {
@@ -79,8 +144,53 @@
       "indirect": true
     },
     {
+      "name": "github.com/stretchr/testify",
+      "version": "v1.8.1",
+      "indirect": true
+    },
+    {
       "name": "github.com/yosida95/uritemplate/v3",
       "version": "v3.0.2",
+      "indirect": true
+    },
+    {
+      "name": "github.com/zeebo/assert",
+      "version": "v1.1.0",
+      "indirect": true
+    },
+    {
+      "name": "github.com/zeebo/blake3",
+      "version": "v0.2.4",
+      "indirect": true
+    },
+    {
+      "name": "github.com/zeebo/pcg",
+      "version": "v1.0.1",
+      "indirect": true
+    },
+    {
+      "name": "go.uber.org/goleak",
+      "version": "v1.3.0",
+      "indirect": true
+    },
+    {
+      "name": "go.uber.org/multierr",
+      "version": "v1.11.0",
+      "indirect": true
+    },
+    {
+      "name": "go.uber.org/zap",
+      "version": "v1.28.0",
+      "indirect": true
+    },
+    {
+      "name": "go.uber.org/zap/exp",
+      "version": "v0.3.0",
+      "indirect": true
+    },
+    {
+      "name": "go.yaml.in/yaml/v3",
+      "version": "v3.0.4",
       "indirect": true
     },
     {
@@ -131,6 +241,11 @@
     {
       "name": "golang.org/x/tools",
       "version": "v0.52.0",
+      "indirect": true
+    },
+    {
+      "name": "gopkg.in/yaml.v3",
+      "version": "v3.0.1",
       "indirect": true
     },
     {

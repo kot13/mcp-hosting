@@ -19,26 +19,22 @@ var (
 // origin. It must never be answered with a management route.
 var ErrUnknownHost = errors.New("httpapi: unknown host")
 
-// HostPolicy classifies requests into management, site, internal or unknown
-// origins and decides whether X-Forwarded-* headers may be trusted (ADR-0004).
+// HostPolicy classifies requests into management, site or unknown origins and
+// decides whether X-Forwarded-* headers may be trusted (ADR-0004).
 type HostPolicy struct {
 	management     map[string]struct{}
-	internal       map[string]struct{}
 	baseDomain     string
 	trustedProxies []*net.IPNet
 }
 
 // NewHostPolicy validates and builds the policy. Management hosts must already
-// be lowercase bare hostnames (config.Validate enforces this). internalHosts are
-// bare single-label service hostnames (port-insensitive) that reach the internal
-// origin (ADR-0026 on-demand TLS ask).
-func NewHostPolicy(managementHosts []string, baseDomain string, trustedProxyCIDRs []string, internalHosts ...[]string) (*HostPolicy, error) {
+// be lowercase bare hostnames (config.Validate enforces this).
+func NewHostPolicy(managementHosts []string, baseDomain string, trustedProxyCIDRs []string) (*HostPolicy, error) {
 	if len(managementHosts) == 0 {
 		return nil, errors.New("httpapi: at least one management host is required")
 	}
 	policy := &HostPolicy{
 		management: make(map[string]struct{}, len(managementHosts)),
-		internal:   make(map[string]struct{}),
 		baseDomain: strings.ToLower(strings.TrimSpace(baseDomain)),
 	}
 	for _, host := range managementHosts {
@@ -47,15 +43,6 @@ func NewHostPolicy(managementHosts []string, baseDomain string, trustedProxyCIDR
 			return nil, fmt.Errorf("httpapi: invalid management host %q", host)
 		}
 		policy.management[normalized] = struct{}{}
-	}
-	if len(internalHosts) > 0 {
-		for _, host := range internalHosts[0] {
-			normalized, ok := normalizeHost(host)
-			if !ok || strings.Contains(normalized, ".") {
-				return nil, fmt.Errorf("httpapi: invalid internal host %q", host)
-			}
-			policy.internal[normalized] = struct{}{}
-		}
 	}
 	if !dnsNamePattern.MatchString(policy.baseDomain) {
 		return nil, fmt.Errorf("httpapi: invalid site base domain %q", baseDomain)
@@ -138,9 +125,6 @@ func (p *HostPolicy) Classify(r *http.Request) (HostInfo, error) {
 	if _, isManagement := p.management[host]; isManagement {
 		return HostInfo{Origin: OriginManagement, Host: host}, nil
 	}
-	if _, isInternal := p.internal[host]; isInternal {
-		return HostInfo{Origin: OriginInternal, Host: host}, nil
-	}
 
 	suffix := "." + p.baseDomain
 	if strings.HasSuffix(host, suffix) {
@@ -156,9 +140,6 @@ func (p *HostPolicy) Classify(r *http.Request) (HostInfo, error) {
 	}
 	return HostInfo{}, ErrUnknownHost
 }
-
-// PeerTrusted reports whether the direct peer is a configured proxy.
-func (p *HostPolicy) PeerTrusted(r *http.Request) bool { return p.peerTrusted(r.RemoteAddr) }
 
 // peerTrusted reports whether the direct peer is a configured proxy.
 func (p *HostPolicy) peerTrusted(remoteAddr string) bool {

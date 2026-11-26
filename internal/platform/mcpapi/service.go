@@ -13,10 +13,12 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcp-hosting/internal/platform/agentknowledge"
 	"mcp-hosting/internal/platform/analytics"
 	"mcp-hosting/internal/platform/backup"
 	"mcp-hosting/internal/platform/capabilities"
@@ -46,12 +48,21 @@ type Deps struct {
 	Analytics   *analytics.Service
 	Ops         *ops.Service
 	Catalog     capabilities.Catalog
+	// Knowledge is the single owner of agent-facing instruction text (ADR-0031).
+	Knowledge *agentknowledge.Package
 	// SigningKey authenticates confirmation tokens.
 	SigningKey []byte
 	Logger     *slog.Logger
+	Metrics    ContractMetrics
 	Now        func() time.Time
 	Version    string
 	Commit     string
+}
+
+// ContractMetrics is the narrow observability seam used by the MCP adapter.
+// httpapi.Metrics implements it without making mcpapi depend on the HTTP layer.
+type ContractMetrics interface {
+	ObserveMCPContract(status string, responseBytes int, unchanged bool)
 }
 
 // supportedProtocolVersions is the advertised and enforced protocol set.
@@ -61,6 +72,12 @@ var supportedProtocolVersions = []string{"2025-06-18", "2025-11-25", "2026-07-28
 type Service struct {
 	deps      Deps
 	sdkLogger *slog.Logger
+
+	// tool registry: the set of tool names actually registered, guarded to be
+	// safe across concurrent ServerFor invocations. It is the single source of
+	// the contract's runtime tools list (FR-216).
+	toolMu          sync.Mutex
+	registeredTools map[string]struct{}
 }
 
 // New validates dependencies.
@@ -80,9 +97,13 @@ func New(deps Deps) (*Service, error) {
 	if deps.Version == "" {
 		deps.Version = "dev"
 	}
+	if deps.Knowledge == nil {
+		deps.Knowledge = agentknowledge.New()
+	}
 	return &Service{
-		deps:      deps,
-		sdkLogger: slog.New(newLevelFilter(deps.Logger.Handler(), slog.LevelInfo)),
+		deps:            deps,
+		sdkLogger:       slog.New(newLevelFilter(deps.Logger.Handler(), slog.LevelInfo)),
+		registeredTools: make(map[string]struct{}),
 	}, nil
 }
 
@@ -90,7 +111,7 @@ func New(deps Deps) (*Service, error) {
 func (s *Service) Enabled() bool { return s.deps.Config.MCPEnabled }
 
 // Instructions is the optional server-level instruction string.
-func (s *Service) Instructions() string { return instructionsText }
+func (s *Service) Instructions() string { return s.deps.Knowledge.Bootstrap() }
 
 // ServerFor builds an MCP server bound to one authenticated principal.
 func (s *Service) ServerFor(principal security.Principal) *mcp.Server {
@@ -99,7 +120,7 @@ func (s *Service) ServerFor(principal security.Principal) *mcp.Server {
 		Title:   "MCP-native Hosting",
 		Version: s.deps.Version,
 	}, &mcp.ServerOptions{
-		Instructions: instructionsText,
+		Instructions: s.deps.Knowledge.Bootstrap(),
 		Logger:       s.sdkLogger,
 		// Only modern revisions: the 2024-11 x versions are too old to be useful
 		// and would silently negotiate a smaller feature set.
@@ -131,6 +152,7 @@ func (s *Service) ServerFor(principal security.Principal) *mcp.Server {
 // failures become structured tool errors so the agent can self-correct.
 func addTool[In any](s *Service, server *mcp.Server, principal security.Principal, scope security.Scope, tool *mcp.Tool,
 	handler func(ctx context.Context, in In) (map[string]any, error)) {
+	s.recordToolName(tool.Name)
 	mcp.AddTool(server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, map[string]any, error) {
 		if timeout := s.deps.Config.MCPToolTimeout; timeout > 0 {
 			var cancel context.CancelFunc
@@ -139,34 +161,69 @@ func addTool[In any](s *Service, server *mcp.Server, principal security.Principa
 		}
 		started := s.deps.Now()
 		requestID := requestIDFromContext(ctx)
+		contractIn, isContract := any(in).(contractInput)
+		var requestAttrs []any
+		if isContract {
+			requestAttrs = s.contractRequestLogAttrs(contractIn)
+		}
 		if scope != "" {
 			if scopeErr := principal.Require(scope); scopeErr != nil {
 				apiErr := toAPIError(scopeErr, requestID)
-				s.logCall(tool.Name, principal.ID, "", requestID, "error", started, scopeErr)
+				s.observeContract(isContract, "error", 0, false)
+				s.logCall(tool.Name, principal.ID, "", requestID, "error", started, scopeErr, requestAttrs...)
 				return errorResult(apiErr), map[string]any{"error": apiErr}, nil
 			}
 		}
 		payload, err := handler(ctx, in)
 		if err != nil {
 			apiErr := toAPIError(err, requestID)
-			s.logCall(tool.Name, principal.ID, "", requestID, "error", started, err)
+			s.observeContract(isContract, "error", 0, false)
+			s.logCall(tool.Name, principal.ID, "", requestID, "error", started, err, requestAttrs...)
 			return errorResult(apiErr), map[string]any{"error": apiErr}, nil
 		}
 		encoded, marshalErr := json.Marshal(payload)
 		if marshalErr != nil {
 			apiErr := apiError{Code: "internal", Message: "result could not be encoded", RequestID: requestID}
+			s.observeContract(isContract, "error", 0, false)
+			s.logCall(tool.Name, principal.ID, "", requestID, "error", started, marshalErr, requestAttrs...)
 			return errorResult(apiErr), map[string]any{"error": apiErr}, nil
 		}
 		if len(encoded) > s.deps.Config.MCPMaxResponseBytes {
-			apiErr := apiError{Code: "too_large", Message: "result exceeds the response limit; request a smaller page", RequestID: requestID}
+			apiErr := apiError{Code: "response_too_large", Message: "result exceeds the response limit; request a smaller topic selection", RequestID: requestID}
+			s.observeContract(isContract, "error", 0, false)
+			s.logCall(tool.Name, principal.ID, "", requestID, "error", started, apiErr, requestAttrs...)
 			return errorResult(apiErr), map[string]any{"error": apiErr}, nil
 		}
-		s.logCall(tool.Name, principal.ID, siteIDOf(payload), requestID, "ok", started, nil)
+		var extra []any
+		if isContract {
+			extra = s.contractLogAttrs(payload, len(encoded))
+			unchanged, _ := payload["unchanged"].(bool)
+			s.observeContract(true, "ok", len(encoded), unchanged)
+		}
+		s.logCall(tool.Name, principal.ID, siteIDOf(payload), requestID, "ok", started, nil, extra...)
 		// Returning the payload as the typed output lets the SDK populate both
 		// structuredContent and the JSON text content consistently.
 		_ = encoded
 		return nil, payload, nil
 	})
+}
+
+func (s *Service) observeContract(isContract bool, status string, responseBytes int, unchanged bool) {
+	if isContract && s.deps.Metrics != nil {
+		s.deps.Metrics.ObserveMCPContract(status, responseBytes, unchanged)
+	}
+}
+
+// recordToolName adds a tool name to the registry. The set is identical across
+// principals (scopes are enforced per call, not per registration), so it fills
+// to a finite, stable set on the first ServerFor and stays there.
+func (s *Service) recordToolName(name string) {
+	s.toolMu.Lock()
+	defer s.toolMu.Unlock()
+	if s.registeredTools == nil {
+		s.registeredTools = make(map[string]struct{})
+	}
+	s.registeredTools[name] = struct{}{}
 }
 
 // siteIDOf reads the site id from a tool payload for audit logging.
@@ -182,7 +239,7 @@ func siteIDOf(payload map[string]any) string {
 	return ""
 }
 
-func (s *Service) logCall(tool, principalID, siteID, requestID, status string, started time.Time, err error) {
+func (s *Service) logCall(tool, principalID, siteID, requestID, status string, started time.Time, err error, extra ...any) {
 	attrs := []any{
 		"tool", tool,
 		"principal_id", principalID,
@@ -193,6 +250,7 @@ func (s *Service) logCall(tool, principalID, siteID, requestID, status string, s
 	if siteID != "" {
 		attrs = append(attrs, "site_id", siteID)
 	}
+	attrs = append(attrs, extra...)
 	if err != nil {
 		var apiErr apiError
 		if errors.As(err, &apiErr) {
@@ -202,6 +260,68 @@ func (s *Service) logCall(tool, principalID, siteID, requestID, status string, s
 		return
 	}
 	s.deps.Logger.Info("mcp_tool_call", attrs...)
+}
+
+// contractLogAttrs returns the knowledge-scoped audit fields required by
+// FR-242 (topics, response mode, knowledge revision, unchanged and response
+// bytes) for the get_development_contract tool. No topic/AGENTS.md bodies or
+// project content are logged.
+func (s *Service) contractLogAttrs(payload map[string]any, responseBytes int) []any {
+	kg := s.deps.Knowledge
+	attrs := []any{
+		"knowledge_revision", kg.Manifest().KnowledgeRevision,
+		"response_bytes", responseBytes,
+	}
+	if mode, ok := payload["response_mode"].(string); ok && mode != "" {
+		attrs = append(attrs, "response_mode", mode)
+	}
+	attrs = append(attrs, "topics", strings.Join(topicIDsOf(payload["topics"]), ","))
+	if unchanged, ok := payload["unchanged"].(bool); ok && unchanged {
+		attrs = append(attrs, "unchanged", true)
+	}
+	return attrs
+}
+
+func (s *Service) contractRequestLogAttrs(in contractInput) []any {
+	mode := in.ResponseMode
+	if mode == "" {
+		mode = "manifest"
+	}
+	ids := append([]string(nil), in.Topics...)
+	if len(ids) == 0 {
+		selection := s.deps.Knowledge.Select(agentknowledge.SelectRequest{})
+		ids = make([]string, 0, len(selection.Topics))
+		for _, topic := range selection.Topics {
+			ids = append(ids, topic.ID)
+		}
+	}
+	return []any{
+		"knowledge_revision", s.deps.Knowledge.Manifest().KnowledgeRevision,
+		"response_mode", mode,
+		"topics", strings.Join(ids, ","),
+		"response_bytes", 0,
+	}
+}
+
+func topicIDsOf(value any) []string {
+	var ids []string
+	switch topics := value.(type) {
+	case []map[string]any:
+		for _, topic := range topics {
+			if id, ok := topic["id"].(string); ok {
+				ids = append(ids, id)
+			}
+		}
+	case []any:
+		for _, raw := range topics {
+			if topic, ok := raw.(map[string]any); ok {
+				if id, ok := topic["id"].(string); ok {
+					ids = append(ids, id)
+				}
+			}
+		}
+	}
+	return ids
 }
 
 // --- request/response helpers ---------------------------------------------

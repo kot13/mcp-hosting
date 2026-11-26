@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # MCP-native Hosting — one-command installer (stage 007).
 #
+# DEPRECATED (ADR-0030): рекомендуемый способ установки — bare-metal «два
+# бинарника» без Docker/Compose; см. docs/runbooks/bare-metal.md. Этот инсталлер
+# (Compose + Caddy) сохранён рабочим, но больше не развивается и будет удалён
+# в следующем major-релизе.
+#
 # Safe by default: it never edits firewall rules, DNS, system packages or
 # other containers. It creates .env with fresh secrets once, starts only the
 # pinned compose project and waits for readiness.
@@ -110,6 +115,10 @@ preflight() {
     done
   fi
   if [[ -n "$DOMAIN" ]]; then
+    if [[ -z "${ACME_EMAIL:-}" ]]; then
+      warn "public mode requires ACME_EMAIL (Let's Encrypt account/abuse contact); set ACME_EMAIL=ops@example.org"
+      failures=$((failures + 1))
+    fi
     if have getent && getent hosts "$DOMAIN" >/dev/null 2>&1; then
       log "DNS: $DOMAIN resolves"
     else
@@ -157,6 +166,7 @@ write_env() {
     echo "MCP_HOSTING_SITE_BASE_DOMAIN=$site_base"
     echo "# Production overlay variable names (kept in sync with compose)."
     echo "MANAGEMENT_HOSTS=$management_hosts"
+    echo "HEALTHCHECK_HOST=$management_hosts"
     echo "SITE_BASE_DOMAIN=$site_base"
     echo "PUBLIC_SCHEME=$public_scheme"
     echo "MCP_HOSTING_HTTP_PORT=$port"
@@ -175,11 +185,24 @@ compose() {
   docker compose "${COMPOSE_FILES[@]}" --project-name "$COMPOSE_PROJECT" --env-file "$ENV_FILE" "$@"
 }
 
+# management_host resolves the management origin host used for the internal
+# healthcheck. Production uses the configured admin host (MANAGEMENT host), never
+# "localhost", because /readyz is management-origin-only (ADR-0004) and the
+# production profile's MANAGEMENT_HOSTS contains only the admin domain.
+management_host() {
+  if [[ -n "$DOMAIN" ]]; then
+    echo "${MANAGEMENT:-admin.$DOMAIN}"
+  else
+    echo "localhost"
+  fi
+}
+
 wait_ready() {
-  local attempts=60
-  log "waiting for readiness (max ${attempts}x2s)"
+  local attempts=60 host
+  host="$(management_host)"
+  log "waiting for readiness (max ${attempts}x2s, host ${host})"
   for ((i = 1; i <= attempts; i++)); do
-    if compose exec -T core /hosting healthcheck --url http://127.0.0.1:8080/readyz --host localhost >/dev/null 2>&1; then
+    if compose exec -T core /hosting healthcheck --url http://127.0.0.1:8080/readyz --host "$host" >/dev/null 2>&1; then
       log "Core is ready"
       return 0
     fi
@@ -228,7 +251,7 @@ do_install() {
   write_env
   if [[ -n "$DOMAIN" ]]; then
     COMPOSE_FILES=("-f" "${COMPOSE_DIR}/compose.yaml" "-f" "${COMPOSE_DIR}/compose.production.yaml")
-    log "public mode: Caddy requests certificates on demand for verified domains"
+    log "public mode: Core issues certificates on demand (in-core CertMagic) for verified domains"
   fi
   log "starting pinned compose project"
   compose pull --quiet 2>/dev/null || true

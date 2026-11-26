@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -100,13 +101,38 @@ type Config struct {
 	// may reach the on-demand TLS ask endpoint. Caddy's go-sdk ask client sends
 	// Host "<service>:8080" (e.g. "core:8080"), which is neither a management nor
 	// a site origin; these hosts are classified as the internal origin instead.
+	//
+	// Deprecated (ADR-0030): the ask endpoint is gone; TLS is terminated in-core
+	// by certmagic. The fields are retained only so existing .env files keep
+	// loading; they are ignored at runtime.
 	TLSAskHosts        []string
-	BackupKey          string
-	BackupExternalDir  string
-	BackupRetention    int
-	BackupInterval     time.Duration
 	TLSAskRequireProxy bool
-	PublicAddresses    []string
+	// TLSEnable turns on the self-contained public 80/443 listeners driven by
+	// certmagic. When false (local profile), no public listener is opened and no
+	// ACME/CA contact is attempted.
+	TLSEnable bool
+	// AllowExternalProxy opts into terminating TLS at an external reverse proxy
+	// (e.g. nginx/haproxy/CDN) instead of in-core. It is the only supported way to
+	// keep public_scheme=https with tls_enable=false; X-Forwarded-* is then only
+	// honored from trusted_proxy_cidrs.
+	AllowExternalProxy bool
+	// TLSListenAddr binds the public HTTPS listener (certmagic TLS).
+	TLSListenAddr string
+	// HTTPListenAddr binds the public HTTP listener (ACME http-01 + HTTPS redirect).
+	HTTPListenAddr string
+	// ACMEEmail is the ACME account contact email.
+	ACMEEmail string
+	// ACMECA is the ACME directory URL. Defaults to Let's Encrypt production;
+	// tests and private installations point it at staging/local CA.
+	ACMECA string
+	// ACMEStorageDir holds certmagic FileStorage (certificates, keys, ACME
+	// account). Defaults to <DataDir>/certs.
+	ACMEStorageDir    string
+	BackupKey         string
+	BackupExternalDir string
+	BackupRetention   int
+	BackupInterval    time.Duration
+	PublicAddresses   []string
 
 	JobsWorkers      int
 	JobsLease        time.Duration
@@ -177,6 +203,10 @@ func Default() Config {
 		BackupRetention:           7,
 		BackupInterval:            24 * time.Hour,
 		TLSAskHosts:               []string{"core"},
+		TLSEnable:                 false,
+		TLSListenAddr:             "0.0.0.0:443",
+		HTTPListenAddr:            "0.0.0.0:80",
+		ACMECA:                    "https://acme-v02.api.letsencrypt.org/directory",
 		JobsWorkers:               2,
 		JobsLease:                 60 * time.Second,
 		JobsPollInterval:          time.Second,
@@ -262,6 +292,13 @@ type fileConfig struct {
 	SMTPInsecure              *bool     `json:"smtp_insecure"`
 	TLSAskRequireProxy        *bool     `json:"tls_ask_require_proxy"`
 	TLSAskHosts               *[]string `json:"tls_ask_hosts"`
+	TLSEnable                 *bool     `json:"tls_enable"`
+	AllowExternalProxy        *bool     `json:"allow_external_proxy"`
+	TLSListenAddr             *string   `json:"tls_listen_addr"`
+	HTTPListenAddr            *string   `json:"http_listen_addr"`
+	ACMEEmail                 *string   `json:"acme_email"`
+	ACMECA                    *string   `json:"acme_ca"`
+	ACMEStorageDir            *string   `json:"acme_storage_dir"`
 	PublicAddresses           *[]string `json:"public_addresses"`
 	BackupExternalDir         *string   `json:"backup_external_dir"`
 	BackupRetention           *int      `json:"backup_retention"`
@@ -435,6 +472,27 @@ func applyFile(cfg *Config) error {
 	if fc.TLSAskHosts != nil {
 		cfg.TLSAskHosts = *fc.TLSAskHosts
 	}
+	if fc.TLSEnable != nil {
+		cfg.TLSEnable = *fc.TLSEnable
+	}
+	if fc.AllowExternalProxy != nil {
+		cfg.AllowExternalProxy = *fc.AllowExternalProxy
+	}
+	if fc.TLSListenAddr != nil {
+		cfg.TLSListenAddr = *fc.TLSListenAddr
+	}
+	if fc.HTTPListenAddr != nil {
+		cfg.HTTPListenAddr = *fc.HTTPListenAddr
+	}
+	if fc.ACMEEmail != nil {
+		cfg.ACMEEmail = *fc.ACMEEmail
+	}
+	if fc.ACMECA != nil {
+		cfg.ACMECA = *fc.ACMECA
+	}
+	if fc.ACMEStorageDir != nil {
+		cfg.ACMEStorageDir = *fc.ACMEStorageDir
+	}
 	if fc.BackupExternalDir != nil {
 		cfg.BackupExternalDir = *fc.BackupExternalDir
 	}
@@ -542,6 +600,11 @@ func applyEnv(cfg *Config, getenv func(string) (string, bool)) error {
 	str("SMTP_PASSWORD", &cfg.SMTPPassword)
 	str("TLS_ASK_TOKEN", &cfg.TLSAskToken)
 	list("TLS_ASK_HOSTS", &cfg.TLSAskHosts)
+	str("TLS_LISTEN_ADDR", &cfg.TLSListenAddr)
+	str("HTTP_LISTEN_ADDR", &cfg.HTTPListenAddr)
+	str("ACME_EMAIL", &cfg.ACMEEmail)
+	str("ACME_CA", &cfg.ACMECA)
+	str("ACME_STORAGE_DIR", &cfg.ACMEStorageDir)
 	list("PUBLIC_ADDRESSES", &cfg.PublicAddresses)
 	str("BACKUP_KEY", &cfg.BackupKey)
 	str("BACKUP_EXTERNAL_DIR", &cfg.BackupExternalDir)
@@ -587,6 +650,8 @@ func applyEnv(cfg *Config, getenv func(string) (string, bool)) error {
 		durationVal("BACKUP_INTERVAL", &cfg.BackupInterval),
 		boolVal("SMTP_INSECURE", &cfg.SMTPInsecure),
 		boolVal("TLS_ASK_REQUIRE_PROXY", &cfg.TLSAskRequireProxy),
+		boolVal("TLS_ENABLE", &cfg.TLSEnable),
+		boolVal("ALLOW_EXTERNAL_PROXY", &cfg.AllowExternalProxy),
 		// str is applied below, before the step list is evaluated.
 		intVal("SITEDB_MAX_OPEN", &cfg.SiteDBMaxOpen),
 		intVal("DATA_MAX_LIMIT", &cfg.DataMaxLimit),
@@ -652,6 +717,55 @@ func (c Config) Validate() error {
 		add("%v", err)
 	}
 
+	// Self-contained TLS (ADR-0030). The addresses are always well-formed so a
+	// misconfigured public listener never binds a surprising address.
+	if err := validateHostPort("tls_listen_addr", c.TLSListenAddr); err != nil {
+		add("%v", err)
+	}
+	if err := validateHostPort("http_listen_addr", c.HTTPListenAddr); err != nil {
+		add("%v", err)
+	}
+	// Listener ports must be unique (FR-205). The always-bound listeners
+	// (http_addr, operator_addr) are checked in every mode; the public TLS
+	// listeners are included only when TLS is enabled. Ports are compared
+	// numerically, so :8080 and :08080 collide.
+	active := []struct{ name, addr string }{
+		{"http_addr", c.HTTPAddr},
+		{"operator_addr", c.OperatorAddr},
+	}
+	if c.TLSEnable {
+		active = append(active,
+			struct{ name, addr string }{"tls_listen_addr", c.TLSListenAddr},
+			struct{ name, addr string }{"http_listen_addr", c.HTTPListenAddr},
+		)
+	}
+	for i := 0; i < len(active); i++ {
+		for j := i + 1; j < len(active); j++ {
+			if listenersConflict(active[i].addr, active[j].addr) {
+				add("%s and %s conflict on port: %s vs %s", active[i].name, active[j].name, active[i].addr, active[j].addr)
+			}
+		}
+	}
+	if c.TLSEnable {
+		if err := validateACMEDirectory("acme_ca", c.ACMECA); err != nil {
+			add("%v", err)
+		}
+		if isPublicCA(c.ACMECA) && strings.TrimSpace(c.ACMEEmail) == "" {
+			// A public CA requires an account email for expiry notices and abuse
+			// contact; a local/staging CA does not.
+			add("tls_enable with a public ACME CA requires acme_email")
+		}
+	} else if c.PublicScheme == "https" && !c.AllowExternalProxy {
+		// HTTPS URLs without in-core TLS and without an explicit external
+		// reverse-proxy opt-in would advertise endpoints that never listen.
+		add("public_scheme=https requires tls_enable=true (or allow_external_proxy=true for an external TLS terminator)")
+	}
+	if c.ACMEStorageDir != "" {
+		if !filepath.IsAbs(c.ACMEStorageDir) {
+			add("acme_storage_dir must be an absolute path")
+		}
+	}
+
 	if len(c.ManagementHosts) == 0 {
 		add("management_hosts must not be empty")
 	}
@@ -690,13 +804,6 @@ func (c Config) Validate() error {
 	for _, raw := range c.TrustedProxyCIDRs {
 		if _, _, err := net.ParseCIDR(strings.TrimSpace(raw)); err != nil {
 			add("trusted_proxy_cidrs entry %q is not a CIDR", raw)
-		}
-	}
-
-	for _, raw := range c.TLSAskHosts {
-		host := strings.ToLower(strings.TrimSpace(raw))
-		if host == "" || !dnsNamePattern.MatchString(host) || strings.Contains(host, ".") {
-			add("tls_ask_hosts entry %q must be a bare single-label hostname", raw)
 		}
 	}
 
@@ -815,19 +922,10 @@ func (c Config) Validate() error {
 }
 
 func validateAddr(name, addr string, nonLoopbackAllowed *bool) error {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return fmt.Errorf("%s %q must be host:port", name, addr)
+	if err := validateHostPort(name, addr); err != nil {
+		return err
 	}
-	if port == "" || port == "0" {
-		return fmt.Errorf("%s %q must have a non-zero port", name, addr)
-	}
-	if _, err := strconv.Atoi(port); err != nil {
-		return fmt.Errorf("%s %q has an invalid port", name, addr)
-	}
-	if host == "" {
-		return fmt.Errorf("%s %q must name a host", name, addr)
-	}
+	host, _, _ := net.SplitHostPort(addr)
 	ip := net.ParseIP(host)
 	loopback := strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())
 	if loopback {
@@ -837,6 +935,105 @@ func validateAddr(name, addr string, nonLoopbackAllowed *bool) error {
 		return nil
 	}
 	return fmt.Errorf("%s %q is not loopback; set allow_non_loopback_bind (ALLOW_NON_LOOPBACK_BIND=1) explicitly", name, addr)
+}
+
+// validateHostPort checks addr is a host:port with a numeric port in the valid
+// range 1-65535 and a non-empty host. It does not enforce loopback: public
+// listeners (TLS 443) may legitimately bind 0.0.0.0.
+func validateHostPort(name, addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("%s %q must be host:port", name, addr)
+	}
+	if host == "" {
+		return fmt.Errorf("%s %q must name a host", name, addr)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		return fmt.Errorf("%s %q has an invalid port", name, addr)
+	}
+	if n < 1 || n > 65535 {
+		return fmt.Errorf("%s %q port must be between 1 and 65535", name, addr)
+	}
+	return nil
+}
+
+// validateACMEDirectory ensures the ACME CA directory is a well-formed absolute
+// http(s) URL. It runs at startup so a malformed acme_ca surfaces before any
+// ACME contact is attempted.
+func validateACMEDirectory(name, directory string) error {
+	if strings.TrimSpace(directory) == "" {
+		return fmt.Errorf("%s must not be empty", name)
+	}
+	u, err := url.Parse(directory)
+	if err != nil {
+		return fmt.Errorf("%s %q is not a valid URL", name, directory)
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return fmt.Errorf("%s %q must use an http or https scheme", name, directory)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("%s %q must include a host", name, directory)
+	}
+	return nil
+}
+
+// listenersConflict reports whether two listen addresses share a numeric port.
+// FR-205 requires unique ports: the comparison is numeric, so :8080 and :08080
+// collide, and the host form (localhost vs 127.0.0.1 vs 0.0.0.0) is ignored
+// because any of them can bind the same port number at runtime.
+func listenersConflict(a, b string) bool {
+	na, oka := portNumber(a)
+	nb, okb := portNumber(b)
+	if !oka || !okb {
+		return false
+	}
+	return na == nb
+}
+
+// portNumber parses the numeric port of a listen address, normalizing leading
+// zeros (e.g. :08080 == 8080).
+func portNumber(addr string) (int, bool) {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// isPublicCA reports whether the ACME directory URL is a public CA endpoint that
+// requires an account email. Local/staging CAs (pebble, Let's Encrypt staging and
+// other non-production hosts) are not public.
+func isPublicCA(directory string) bool {
+	u, err := url.Parse(directory)
+	if err != nil {
+		// Unparseable directory is treated as non-public to avoid spurious
+		// email-requirement rejections; URL validity is checked elsewhere.
+		return false
+	}
+	switch {
+	case u.Scheme != "https":
+		return false
+	case u.Hostname() == "acme-v02.api.letsencrypt.org":
+		return true
+	case u.Hostname() == "acme-v02.api.pki.goog":
+		return true
+	}
+	// Hosts containing the staging marker are staging, not public production.
+	return !strings.Contains(u.Hostname(), "staging")
+}
+
+// ACMEStoragePath resolves the certmagic FileStorage directory. An explicitly
+// configured acme_storage_dir wins; otherwise it defaults to <data_dir>/certs.
+func (c Config) ACMEStoragePath() string {
+	if strings.TrimSpace(c.ACMEStorageDir) != "" {
+		return c.ACMEStorageDir
+	}
+	return filepath.Join(c.DataDir, "certs")
 }
 
 // SiteURL builds the potential URL of a site for the management API. Stage 002
@@ -921,6 +1118,12 @@ func (c Config) Map() map[string]string {
 		"oauth_issuer":                 c.OAuthIssuer,
 		"oauth_resource":               c.OAuthResource,
 		"tls_ask_hosts":                strings.Join(c.TLSAskHosts, ","),
+		"tls_enable":                   strconv.FormatBool(c.TLSEnable),
+		"allow_external_proxy":         strconv.FormatBool(c.AllowExternalProxy),
+		"tls_listen_addr":              c.TLSListenAddr,
+		"http_listen_addr":             c.HTTPListenAddr,
+		"acme_ca":                      c.ACMECA,
+		"acme_storage_dir":             c.ACMEStorageDir,
 		"account_registration":         c.AccountRegistration,
 		"jobs_workers":                 strconv.Itoa(c.JobsWorkers),
 		"jobs_lease":                   c.JobsLease.String(),

@@ -211,56 +211,6 @@ func TestIsSameOrigin(t *testing.T) {
 	}
 }
 
-func TestHostPolicyClassifyInternalOrigin(t *testing.T) {
-	// Default internal host is "core" (port-insensitive), reaching the internal
-	// origin for the on-demand TLS ask client.
-	policy, err := NewHostPolicy([]string{"localhost"}, "localhost", nil, []string{"core"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cases := []struct {
-		name       string
-		host       string
-		wantOrigin Origin
-	}{
-		{name: "internal service", host: "core", wantOrigin: OriginInternal},
-		{name: "internal service with port", host: "core:8080", wantOrigin: OriginInternal},
-		{name: "management not shadowed", host: "localhost", wantOrigin: OriginManagement},
-		{name: "site not shadowed", host: "bikes.localhost", wantOrigin: OriginSite},
-	}
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			info, err := policy.Classify(requestWithHost(testCase.host, "10.0.0.5:1234", nil))
-			if err != nil {
-				t.Fatalf("Classify(%q): %v", testCase.host, err)
-			}
-			if info.Origin != testCase.wantOrigin {
-				t.Fatalf("Classify(%q) origin = %q, want %q", testCase.host, info.Origin, testCase.wantOrigin)
-			}
-		})
-	}
-
-	// Without an internal host configured, "core" stays unknown (default deny).
-	noInternal, err := NewHostPolicy([]string{"localhost"}, "localhost", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := noInternal.Classify(requestWithHost("core:8080", "10.0.0.5:1234", nil)); !errors.Is(err, ErrUnknownHost) {
-		t.Fatalf("internal host without allowlist must be unknown, got %v", err)
-	}
-}
-
-func TestNewHostPolicyRejectsInvalidInternalHost(t *testing.T) {
-	// Internal hosts must be bare single labels; dotted or invalid names are
-	// rejected so the internal origin can never shadow a site or management host.
-	if _, err := NewHostPolicy([]string{"localhost"}, "localhost", nil, []string{"core.internal"}); err == nil {
-		t.Fatal("dotted internal host must be rejected")
-	}
-	if _, err := NewHostPolicy([]string{"localhost"}, "localhost", nil, []string{""}); err == nil {
-		t.Fatal("empty internal host must be rejected")
-	}
-}
-
 func TestNewHostPolicyRejectsInvalidConfiguration(t *testing.T) {
 	if _, err := NewHostPolicy(nil, "localhost", nil); err == nil {
 		t.Fatal("empty management hosts must be rejected")

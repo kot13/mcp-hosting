@@ -35,7 +35,7 @@ services:
     cap_drop:
       - ALL
     healthcheck:
-      test: ["CMD", "/hosting", "healthcheck", "--url", "http://127.0.0.1:8080/readyz", "--host", "localhost"]
+      test: ["CMD", "/hosting", "healthcheck", "--url", "http://127.0.0.1:8080/readyz", "--host", "${HEALTHCHECK_HOST:-localhost}"]
       interval: 5s
       timeout: 3s
       retries: 20

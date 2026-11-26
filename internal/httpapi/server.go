@@ -94,7 +94,7 @@ func New(deps Deps) (*Server, error) {
 		deps.Metrics = NewMetrics(deps.Now)
 	}
 
-	policy, err := NewHostPolicy(deps.Config.ManagementHosts, deps.Config.SiteBaseDomain, deps.Config.TrustedProxyCIDRs, deps.Config.TLSAskHosts)
+	policy, err := NewHostPolicy(deps.Config.ManagementHosts, deps.Config.SiteBaseDomain, deps.Config.TrustedProxyCIDRs)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +147,6 @@ func New(deps Deps) (*Server, error) {
 		{Method: http.MethodPost, Pattern: "/management/v1/sites/{site_id}/domains/{hostname}/verify", Scope: security.ScopeSitesWrite, Description: "Verify a domain via DNS TXT and TLS."},
 		{Method: http.MethodDelete, Pattern: "/management/v1/sites/{site_id}/domains/{hostname}", Scope: security.ScopeSitesWrite, Description: "Remove a custom domain."},
 		{Method: http.MethodPost, Pattern: "/management/v1/sites/{site_id}/domains/{hostname}/primary", Scope: security.ScopeSitesWrite, Description: "Set the primary domain."},
-		{Method: http.MethodGet, Pattern: "/internal/tls/ask", Description: "Caddy on-demand TLS ask endpoint (fail-closed)."},
 		{Method: http.MethodGet, Pattern: "/management/v1/sites/{site_id}/seo", Scope: security.ScopeSitesRead, Description: "SEO audit of the active release."},
 		{Method: http.MethodGet, Pattern: "/management/v1/sites/{site_id}/analytics", Scope: security.ScopeSitesRead, Description: "Bounded first-party analytics report."},
 		{Method: http.MethodPatch, Pattern: "/management/v1/sites/{site_id}/analytics", Scope: security.ScopeSitesWrite, Description: "Enable or disable analytics collection."},
@@ -235,7 +234,6 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /management/v1/sites/{site_id}/domains/{hostname}/verify", s.management(security.ScopeSitesWrite, s.handleVerifyDomain))
 	mux.Handle("DELETE /management/v1/sites/{site_id}/domains/{hostname}", s.management(security.ScopeSitesWrite, s.handleRemoveDomain))
 	mux.Handle("POST /management/v1/sites/{site_id}/domains/{hostname}/primary", s.management(security.ScopeSitesWrite, s.handleSetPrimaryDomain))
-	mux.Handle("GET /internal/tls/ask", s.managementOrInternalOriginOnly(s.tlsAskHandler()))
 	mux.Handle("GET /management/v1/sites/{site_id}/seo", s.management(security.ScopeSitesRead, s.handleSEOReport))
 	mux.Handle("GET /management/v1/sites/{site_id}/analytics", s.management(security.ScopeSitesRead, s.handleAnalyticsReport))
 	mux.Handle("PATCH /management/v1/sites/{site_id}/analytics", s.management(security.ScopeSitesWrite, s.handleAnalyticsSettings))
@@ -445,22 +443,6 @@ func (s *Server) managementOriginOnly(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		info := hostInfoFrom(r.Context())
 		if info.Origin != OriginManagement {
-			s.writeError(w, r, errNotFound("resource not found"))
-			return
-		}
-		next(w, r)
-	})
-}
-
-// managementOrInternalOriginOnly restricts a handler to the management origin or
-// the internal origin without requiring authentication. Only routes that perform
-// their own shared-secret authentication (the on-demand TLS ask endpoint) may use
-// this; the internal origin is reachable from Caddy's ask client with
-// Host "<service>:8080", which is neither management nor site (ADR-0026).
-func (s *Server) managementOrInternalOriginOnly(next http.HandlerFunc) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		info := hostInfoFrom(r.Context())
-		if info.Origin != OriginManagement && info.Origin != OriginInternal {
 			s.writeError(w, r, errNotFound("resource not found"))
 			return
 		}

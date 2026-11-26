@@ -24,10 +24,6 @@ const (
 	OriginManagement Origin = "management"
 	// OriginSite is a <slug>.<base-domain> site origin.
 	OriginSite Origin = "site"
-	// OriginInternal is an internal service origin (e.g. Caddy's on-demand TLS
-	// ask client reaching <service>:8080). Only routes that authenticate by a
-	// shared secret are reachable here; it is never a management or site origin.
-	OriginInternal Origin = "internal"
 )
 
 // HostInfo is the result of server-side origin classification.

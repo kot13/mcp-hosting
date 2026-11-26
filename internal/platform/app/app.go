@@ -11,12 +11,14 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"mcp-hosting/internal/httpapi"
 	"mcp-hosting/internal/jobs"
 	"mcp-hosting/internal/platform/account"
+	"mcp-hosting/internal/platform/agentknowledge"
 	"mcp-hosting/internal/platform/analytics"
 	"mcp-hosting/internal/platform/backup"
 	"mcp-hosting/internal/platform/buildinfo"
@@ -39,6 +41,7 @@ import (
 	"mcp-hosting/internal/platform/seo"
 	"mcp-hosting/internal/platform/site"
 	"mcp-hosting/internal/platform/sitedb"
+	"mcp-hosting/internal/platform/tlsmagic"
 	"mcp-hosting/internal/security"
 	"mcp-hosting/internal/storage/sqlite"
 	"mcp-hosting/migrations"
@@ -88,25 +91,28 @@ type Options struct {
 
 // App is a fully wired platform instance without listening sockets.
 type App struct {
-	Config       config.Config
-	Store        *sqlite.Store
-	Accounts     *account.Service
-	Sites        *site.Service
-	Worker       *jobs.Worker
-	Deployments  *deploy.Service
-	Content      *content.Service
-	DataAPI      *dataapi.Service
-	Media        *media.Service
-	MCP          *mcpapi.Service
-	Identity     *identity.Service
-	Forms        *formsapi.Service
-	Domains      *domain.Service
-	Backup       *backup.Service
-	Analytics    *analytics.Service
-	Notify       *notify.Worker
-	OAuth        *identity.OAuth
-	SiteDB       *sitedb.Manager
-	Server       *httpapi.Server
+	Config      config.Config
+	Store       *sqlite.Store
+	Accounts    *account.Service
+	Sites       *site.Service
+	Worker      *jobs.Worker
+	Deployments *deploy.Service
+	Content     *content.Service
+	DataAPI     *dataapi.Service
+	Media       *media.Service
+	MCP         *mcpapi.Service
+	Identity    *identity.Service
+	Forms       *formsapi.Service
+	Domains     *domain.Service
+	Backup      *backup.Service
+	Analytics   *analytics.Service
+	Notify      *notify.Worker
+	OAuth       *identity.OAuth
+	SiteDB      *sitedb.Manager
+	Server      *httpapi.Server
+	// TLS is the in-core certmagic integration (ADR-0030). It is nil when
+	// TLSEnable is false (local profile).
+	TLS          *tlsmagic.Magic
 	Readiness    *Readiness
 	MigrationErr error
 
@@ -362,6 +368,26 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Addresses:       cfg.PublicAddresses,
 	})
 
+	// Self-contained TLS (ADR-0030). Only configured when the operator enables
+	// the public listeners; the local profile keeps certmagic uninitialized so no
+	// CA is ever contacted and nothing tries to bind 80/443.
+	var tlsMagic *tlsmagic.Magic
+	if cfg.TLSEnable {
+		tlsMagic, err = tlsmagic.New(tlsmagic.Config{
+			StorageDir: cfg.ACMEStoragePath(),
+			Email:      cfg.ACMEEmail,
+			CA:         cfg.ACMECA,
+			Allowed: func(ctx context.Context, hostname string) bool {
+				return certAllowed(ctx, hostname, cfg, domainService, deployments)
+			},
+		})
+		if err != nil {
+			_ = siteDatabases.Close()
+			_ = store.Close()
+			return nil, fmt.Errorf("app: tlsmagic: %w", err)
+		}
+	}
+
 	analyticsService, err := analytics.Open(filepath.Join(cfg.DataDir, "analytics"), now)
 	if err != nil {
 		_ = siteDatabases.Close()
@@ -386,6 +412,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Now:         now,
 		Retention:   cfg.BackupRetention,
 		Version:     buildinfo.Version,
+		CertDir:     cfg.ACMEStoragePath(),
 	})
 	if err != nil {
 		_ = siteDatabases.Close()
@@ -444,8 +471,10 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Analytics:   analyticsService,
 		Ops:         opsService,
 		Catalog:     catalog,
+		Knowledge:   agentknowledge.New(),
 		SigningKey:  confirmKey,
 		Logger:      logger,
+		Metrics:     metrics,
 		Now:         now,
 		Version:     buildinfo.Version,
 		Commit:      buildinfo.Commit,
@@ -512,6 +541,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Notify:       notifyWorker,
 		SiteDB:       siteDatabases,
 		Server:       server,
+		TLS:          tlsMagic,
 		Readiness:    readiness,
 		MigrationErr: migrationErr,
 		logger:       logger,
@@ -603,6 +633,44 @@ func (a *App) StartNotifications(ctx context.Context) {
 	a.Notify.Run(ctx)
 }
 
+// certAllowed is the in-core on-demand TLS gate (ADR-0030). It composes three
+// legitimate cert sources so plain slug sites and the management origin can get
+// certificates, not only customer-added custom domains:
+//
+//  1. the management host (admin.example.org — Portal/OAuth/MCP);
+//  2. a slug site <slug>.<site-base-domain> with an active published deployment;
+//  3. a custom domain in the registry (domain.AskAllowed: verified/provisioning/
+//     active with an active release).
+//
+// Anything else is denied before any ACME request (fail-closed).
+func certAllowed(ctx context.Context, raw string, cfg config.Config, domains *domain.Service, deployments *deploy.Service) bool {
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+	if host == "" {
+		return false
+	}
+
+	for _, management := range cfg.ManagementHosts {
+		if strings.EqualFold(strings.TrimSpace(management), host) {
+			return true
+		}
+	}
+
+	if domains.AskAllowed(ctx, host) {
+		return true
+	}
+
+	base := strings.ToLower(strings.TrimSpace(cfg.SiteBaseDomain))
+	suffix := "." + base
+	if base != "" && strings.HasSuffix(host, suffix) {
+		slug := strings.TrimSuffix(host, suffix)
+		if _, err := deployments.ResolveActive(ctx, slug); err == nil {
+			return true
+		}
+	}
+
+	return false
+}
+
 // EnqueueJob inserts a durable job. dedupKey may be empty.
 func (a *App) EnqueueJob(ctx context.Context, jobType string, payload []byte, dedupKey string, maxAttempts int) (model.Job, bool, error) {
 	jobID, err := ids.New("job")
@@ -624,6 +692,9 @@ func (a *App) Close() error {
 		return nil
 	}
 	a.closed = true
+	if a.TLS != nil {
+		a.TLS.Stop()
+	}
 	if a.Analytics != nil {
 		_ = a.Analytics.Close()
 	}

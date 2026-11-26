@@ -190,6 +190,8 @@ func httpStatusOf(code string) int {
 		return http.StatusUnprocessableEntity
 	case "rate_limit", "unavailable":
 		return http.StatusServiceUnavailable
+	case "unknown_topic", "unsupported_locale", "unsupported_profile", "response_too_large", "manual_merge_required":
+		return http.StatusUnprocessableEntity
 	default:
 		return http.StatusInternalServerError
 	}

@@ -1,45 +1,43 @@
-# Release bundle: public profile. Only Caddy publishes 80/443; Core stays on the
-# internal network. Certificates are issued on demand for verified domains only.
+# Release bundle: public profile with in-core TLS (ADR-0030). Core publishes 80/443
+# and issues certificates on demand for verified domains via CertMagic; Caddy is
+# removed. See docs/runbooks/bare-metal.md for the recommended bare-metal path.
 #
 # Networks:
-#   internal — Caddy ↔ Core only; `internal: true` (no egress).
-#   egress    — Caddy reaches ACME, Core reaches public DNS for TXT verification.
-#               Core publishes no ports, so sharing this network grants outbound
-#               access only, not exposure.
+#   egress — Core reaches ACME CA and public DNS for TXT verification. Ports 80/443
+#            are published directly.
 services:
   core:
+    ports:
+      - "80:80"
+      - "443:443"
     environment:
+      TLS_ENABLE: "true"
+      TLS_LISTEN_ADDR: 0.0.0.0:443
+      HTTP_LISTEN_ADDR: 0.0.0.0:80
+      ACME_EMAIL: ${ACME_EMAIL:-}
+      ACME_CA: ${ACME_CA:-https://acme-v02.api.letsencrypt.org/directory}
       PUBLIC_SCHEME: https
       PUBLIC_PORT: "443"
       SITE_BASE_DOMAIN: ${SITE_BASE_DOMAIN:?set SITE_BASE_DOMAIN}
       MANAGEMENT_HOSTS: ${MANAGEMENT_HOSTS:?set MANAGEMENT_HOSTS}
       OAUTH_ISSUER: https://${MANAGEMENT_HOSTS:?set MANAGEMENT_HOSTS}
       OAUTH_RESOURCE: https://${MANAGEMENT_HOSTS:?set MANAGEMENT_HOSTS}/mcp
-      TLS_ASK_TOKEN: ${TLS_ASK_TOKEN:?set TLS_ASK_TOKEN}
-      # Caddy's ask client reaches Core as Host "core:8080"; classify it as the
-      # internal origin so the fail-closed ask endpoint can answer it.
-      TLS_ASK_HOSTS: ${TLS_ASK_HOSTS:-core}
     networks:
-      - internal
+      - default
       - egress
+    healthcheck:
+      test: ["CMD", "/hosting", "healthcheck", "--url", "http://127.0.0.1:8080/readyz", "--host", "${MANAGEMENT_HOSTS:?set MANAGEMENT_HOSTS}"]
 
+  # Compose overlays cannot delete a service inherited from the local profile.
+  # Keep the legacy definition behind an inactive profile so the rendered
+  # production application contains only Core unless explicitly requested.
   caddy:
-    # Only 80/443; override the base profile's loopback 8080 publish.
-    ports: !override
-      - "80:80"
-      - "443:443"
-    environment:
-      TLS_ASK_TOKEN: ${TLS_ASK_TOKEN:?set TLS_ASK_TOKEN}
-      ACME_EMAIL: ${ACME_EMAIL:-}
-    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.production", "--adapter", "caddyfile"]
-    volumes:
-      - ./Caddyfile.production:/etc/caddy/Caddyfile.production:ro
-    networks:
-      - internal
-      - egress
+    command: ["/bin/true"]
+    restart: "no"
+    profiles: ["legacy-caddy"]
+    ports: []
+    volumes: []
 
 networks:
-  internal:
-    internal: true
   egress:
     internal: false

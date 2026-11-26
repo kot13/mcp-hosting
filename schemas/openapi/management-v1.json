@@ -2912,31 +2912,6 @@
         }
       }
     },
-    "/internal/tls/ask": {
-      "get": {
-        "operationId": "tlsAsk",
-        "summary": "Caddy on-demand TLS ask endpoint; fail-closed.",
-        "security": [],
-        "parameters": [
-          {
-            "name": "domain",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Domain is eligible."
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
     "/management/v1/sites/{site_id}/seo": {
       "get": {
         "operationId": "auditSEO",

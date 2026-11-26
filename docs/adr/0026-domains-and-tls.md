@@ -1,6 +1,11 @@
 # ADR-0026 — Домены, проверка владения и on-demand TLS
 
-**Статус:** принято · **Дата:** 2026-11-25 · **Требования:** FR-101…FR-104, A006-01/02
+**Статус:** принято (TLS-механизм частично вытеснен ADR-0030) · **Дата:** 2026-11-25 · **Требования:** FR-101…FR-104, A006-01/02
+
+> ⚠️ **ADR-0030** вытесняет раздел «On-demand TLS fail-closed» (п. 5): Caddy и
+> внутренний ask-эндпоинт `/internal/tls/ask` заменены CertMagic внутри Core с
+> in-process `DecisionFunc` → `domain.AskAllowed`. Реестр доменов, состояния
+> (`verified|provisioning_tls|active`) и fail-closed-семантика не изменились.
 
 ## Контекст
 

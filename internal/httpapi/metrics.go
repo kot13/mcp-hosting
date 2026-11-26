@@ -15,19 +15,22 @@ type Metrics struct {
 	started time.Time
 	now     func() time.Time
 
-	mu             sync.Mutex
-	byStatus       map[int]int64
-	durationMs     float64
-	requests       int64
-	rateLimits     int64
-	jobs           map[string]int64
-	uploads        int64
-	uploadBytes    int64
-	uploadDuration float64
-	deployments    map[string]int64
-	siteQueries    int64
-	siteQueryMs    float64
-	siteQueryFails int64
+	mu                       sync.Mutex
+	byStatus                 map[int]int64
+	durationMs               float64
+	requests                 int64
+	rateLimits               int64
+	jobs                     map[string]int64
+	uploads                  int64
+	uploadBytes              int64
+	uploadDuration           float64
+	deployments              map[string]int64
+	siteQueries              int64
+	siteQueryMs              float64
+	siteQueryFails           int64
+	mcpContractCalls         map[string]int64
+	mcpContractResponseBytes int64
+	mcpContractUnchangedHits int64
 
 	ready atomic.Bool
 }
@@ -38,11 +41,27 @@ func NewMetrics(now func() time.Time) *Metrics {
 		now = time.Now
 	}
 	return &Metrics{
-		started:     now(),
-		now:         now,
-		byStatus:    make(map[int]int64),
-		jobs:        make(map[string]int64),
-		deployments: make(map[string]int64),
+		started:          now(),
+		now:              now,
+		byStatus:         make(map[int]int64),
+		jobs:             make(map[string]int64),
+		deployments:      make(map[string]int64),
+		mcpContractCalls: make(map[string]int64),
+	}
+}
+
+// ObserveMCPContract records one get_development_contract call without storing
+// topic bodies or project content (FR-242).
+func (m *Metrics) ObserveMCPContract(status string, responseBytes int, unchanged bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.mcpContractCalls[status]++
+	m.mcpContractResponseBytes += int64(responseBytes)
+	if unchanged {
+		m.mcpContractUnchangedHits++
 	}
 }
 
@@ -142,6 +161,12 @@ func (m *Metrics) WritePrometheus(w io.Writer) {
 	siteQueries := m.siteQueries
 	siteQueryMs := m.siteQueryMs
 	siteQueryFails := m.siteQueryFails
+	mcpContractCalls := make(map[string]int64, len(m.mcpContractCalls))
+	for status, count := range m.mcpContractCalls {
+		mcpContractCalls[status] = count
+	}
+	mcpContractResponseBytes := m.mcpContractResponseBytes
+	mcpContractUnchangedHits := m.mcpContractUnchangedHits
 	m.mu.Unlock()
 
 	ready := 0
@@ -179,6 +204,22 @@ func (m *Metrics) WritePrometheus(w io.Writer) {
 	fmt.Fprintln(w, "# HELP mcp_hosting_http_request_duration_seconds_count Request count for the duration sum.")
 	fmt.Fprintln(w, "# TYPE mcp_hosting_http_request_duration_seconds_count counter")
 	fmt.Fprintf(w, "mcp_hosting_http_request_duration_seconds_count %d\n", requests)
+	fmt.Fprintln(w, "# HELP mcp_hosting_mcp_contract_calls_total Development contract calls by status.")
+	fmt.Fprintln(w, "# TYPE mcp_hosting_mcp_contract_calls_total counter")
+	contractStatuses := make([]string, 0, len(mcpContractCalls))
+	for status := range mcpContractCalls {
+		contractStatuses = append(contractStatuses, status)
+	}
+	sort.Strings(contractStatuses)
+	for _, status := range contractStatuses {
+		fmt.Fprintf(w, "mcp_hosting_mcp_contract_calls_total{status=%q} %d\n", status, mcpContractCalls[status])
+	}
+	fmt.Fprintln(w, "# HELP mcp_hosting_mcp_contract_response_bytes_total Development contract response bytes.")
+	fmt.Fprintln(w, "# TYPE mcp_hosting_mcp_contract_response_bytes_total counter")
+	fmt.Fprintf(w, "mcp_hosting_mcp_contract_response_bytes_total %d\n", mcpContractResponseBytes)
+	fmt.Fprintln(w, "# HELP mcp_hosting_mcp_contract_unchanged_hits_total Development contract digest cache hits.")
+	fmt.Fprintln(w, "# TYPE mcp_hosting_mcp_contract_unchanged_hits_total counter")
+	fmt.Fprintf(w, "mcp_hosting_mcp_contract_unchanged_hits_total %d\n", mcpContractUnchangedHits)
 	fmt.Fprintln(w, "# HELP mcp_hosting_rate_limited_total Rejected management requests.")
 	fmt.Fprintln(w, "# TYPE mcp_hosting_rate_limited_total counter")
 	fmt.Fprintf(w, "mcp_hosting_rate_limited_total %d\n", rateLimits)

@@ -1,24 +1,30 @@
-# Production overlay for stage 006A. Usage:
-#   TLS_ASK_TOKEN=... ACME_EMAIL=... docker compose \
+# Production overlay for in-core TLS (ADR-0030). Usage:
+#   ACME_EMAIL=... docker compose \
 #     -f compose.yaml -f compose.production.yaml up -d
 #
-# It removes the loopback-only publish of the local profile, publishes 80/443 on
-# Caddy, enables on-demand TLS with the platform ask endpoint and keeps Core on
-# internal networks with no published ports.
+# DEPRECATED alongside the whole Compose profile: рекомендуемый способ запуска —
+# bare-metal «два бинарника» (docs/runbooks/bare-metal.md). Compose-профиль сохранён
+# рабочим, но больше не развивается и будет удалён в следующем major.
+#
+# TLS терминируется внутри Core через CertMagic: Core публикует 80/443 и сам
+# выпускает сертификаты on-demand (fail-closed через доменный реестр). Caddy и
+# ask-эндпоинт полностью удалены. Local-профиль (compose.yaml без этого overlay)
+# остаётся loopback-HTTP с Caddy для локальной разработки.
 #
 # Networks:
-#   internal — Caddy ↔ Core only; `internal: true` (no egress, no host gateway).
-#   egress    — Caddy reaches the ACME CA, Core reaches public DNS for TXT
-#               verification. Both services join it, but only Caddy publishes
-#               ports; Core remains unreachable from outside the compose project.
+#   egress — Core достигает ACME CA и публичного DNS (TXT-верификация). Core
+#            публикует 80/443 напрямую; отдельного Caddy-сервиса больше нет.
 services:
   core:
+    ports:
+      - "80:80"
+      - "443:443"
     environment:
-      TLS_ASK_TOKEN: ${TLS_ASK_TOKEN:?set TLS_ASK_TOKEN}
-      TLS_ASK_REQUIRE_PROXY: "false"
-      # Caddy's go-sdk ask client reaches Core as Host "core:8080"; classify it as
-      # the internal origin so the fail-closed ask endpoint can answer it.
-      TLS_ASK_HOSTS: ${TLS_ASK_HOSTS:-core}
+      TLS_ENABLE: "true"
+      TLS_LISTEN_ADDR: 0.0.0.0:443
+      HTTP_LISTEN_ADDR: 0.0.0.0:80
+      ACME_EMAIL: ${ACME_EMAIL:-}
+      ACME_CA: ${ACME_CA:-https://acme-v02.api.letsencrypt.org/directory}
       SITE_BASE_DOMAIN: ${SITE_BASE_DOMAIN:?set SITE_BASE_DOMAIN}
       MANAGEMENT_HOSTS: ${MANAGEMENT_HOSTS:?set MANAGEMENT_HOSTS}
       PUBLIC_SCHEME: https
@@ -26,31 +32,28 @@ services:
       OAUTH_ISSUER: https://${MANAGEMENT_HOSTS:?set MANAGEMENT_HOSTS}
       OAUTH_RESOURCE: https://${MANAGEMENT_HOSTS:?set MANAGEMENT_HOSTS}/mcp
     networks:
-      - internal
+      - default
       - egress
+    # The base compose.yaml healthcheck sends Host: localhost, which production
+    # rejects (MANAGEMENT_HOSTS is external-only). Probe the management origin
+    # with the configured management host instead.
+    healthcheck:
+      test: ["CMD", "/hosting", "healthcheck", "--url", "http://127.0.0.1:8080/readyz", "--host", "${MANAGEMENT_HOSTS:?set MANAGEMENT_HOSTS}"]
 
+  # The base compose.yaml still defines a loopback Caddy for the local profile.
+  # Compose merge cannot delete a service, so in the production overlay Caddy is
+  # explicitly neutralized: TLS is terminated in-core (CertMagic) and Caddy must
+  # not run. `docker compose up` starts it as a no-op that exits immediately.
   caddy:
-    # Override the base profile's loopback publish entirely: production exposes
-    # only 80/443. The base compose's "127.0.0.1:8080:8080" would otherwise leak
-    # the internal healthcheck listener onto the host.
-    ports: !override
-      - "80:80"
-      - "443:443"
-    environment:
-      TLS_ASK_TOKEN: ${TLS_ASK_TOKEN:?set TLS_ASK_TOKEN}
-      ACME_EMAIL: ${ACME_EMAIL:-}
-    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.production", "--adapter", "caddyfile"]
-    volumes:
-      - ./Caddyfile.production:/etc/caddy/Caddyfile.production:ro
-    networks:
-      - internal
-      - egress
+    command: ["/bin/true"]
+    restart: "no"
+    profiles: ["legacy-caddy"]
+    ports: []
+    volumes: []
 
 networks:
-  internal:
-    internal: true
   egress:
-    # Not `internal`: the only route these containers have to the internet (ACME
-    # and public DNS). Core publishes no ports, so joining it here does not expose
-    # Core; it only grants outbound access for DNS TXT verification.
+    # Not `internal`: Core needs the internet for ACME and public DNS TXT
+    # verification. Ports 80/443 are published directly; no other service shares
+    # this network.
     internal: false

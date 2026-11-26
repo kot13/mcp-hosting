@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"mcp-hosting/internal/platform/app"
-	"mcp-hosting/internal/platform/config"
 	"mcp-hosting/internal/platform/domain"
 )
 
@@ -54,106 +53,17 @@ func (f *fakeTLS) enable(hostname string) {
 	f.working[hostname] = true
 }
 
-func (h *harness) tlsAsk(domain, token string) int {
+func (h *harness) askAllowed(domain string) bool {
 	h.t.Helper()
-	options := []requestOption{}
-	if token != "" {
-		options = append(options, withHeader("X-TLS-Ask-Token", token))
-	}
-	status, _, _, err := h.rawRequest(http.MethodGet, managementHost, "/internal/tls/ask?domain="+domain, nil, options...)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	return status
-}
-
-// tlsAskFromHost exercises the ask endpoint from an arbitrary Host, which is how
-// Caddy's on-demand TLS client reaches it (Host "<service>:8080", e.g.
-// "core:8080") rather than the management origin.
-func (h *harness) tlsAskFromHost(host, domain, token string) int {
-	h.t.Helper()
-	options := []requestOption{}
-	if token != "" {
-		options = append(options, withHeader("X-TLS-Ask-Token", token))
-	}
-	status, _, _, err := h.rawRequest(http.MethodGet, host, "/internal/tls/ask?domain="+domain, nil, options...)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	return status
+	return h.app.Domains.AskAllowed(context.Background(), domain)
 }
 
 func newDomainHarness(t *testing.T) (*harness, *fakeResolver, *fakeTLS) {
 	t.Helper()
 	resolver := &fakeResolver{values: map[string][]string{}}
 	probe := &fakeTLS{working: map[string]bool{}}
-	h := newHarnessWithOptions(t, app.Options{DomainResolver: resolver, DomainTLS: probe}, func(cfg *config.Config) {
-		cfg.TLSAskToken = "ask-secret"
-	})
+	h := newHarnessWithOptions(t, app.Options{DomainResolver: resolver, DomainTLS: probe})
 	return h, resolver, probe
-}
-
-// TestA006_01_TLSAskFromInternalOrigin proves the Caddy ask client can reach the
-// endpoint with Host "core:8080" (the internal origin), which is how on-demand
-// TLS actually invokes it, not the management origin. Authorization remains the
-// shared token checked in constant time; the internal host alone never authorizes.
-func TestA006_01_TLSAskFromInternalOrigin(t *testing.T) {
-	h, resolver, _ := newDomainHarness(t)
-	admin := h.bootstrapAdmin()
-	siteID := h.newSite(admin, "Ask Site", "ask-site")
-	depID := h.prepareAndUpload(admin, siteID, makeZip(t, []zipEntry{
-		{Name: "manifest.json", Body: []byte(`{"schema_version":1,"name":"Ask Site","public_dir":"public"}`)},
-		{Name: "public/index.html", Body: []byte(`<!doctype html><h1>ask</h1>`)},
-	}))
-	if response := h.validateDeployment(admin, siteID, depID); response.Status != http.StatusOK {
-		t.Fatalf("validate: %s", response)
-	}
-	if response := h.publishDeployment(admin, siteID, depID, ""); response.Status != http.StatusOK {
-		t.Fatalf("publish: %s", response)
-	}
-
-	// From the internal origin (Caddy's ask client), unknown domain fails closed.
-	if code := h.tlsAskFromHost("core:8080", "unknown.example.com", "ask-secret"); code != http.StatusNotFound {
-		t.Fatalf("internal-origin ask for unknown domain = %d", code)
-	}
-	// A wrong token through the internal origin must not authorize either.
-	if code := h.tlsAskFromHost("core:8080", "unknown.example.com", "wrong"); code != http.StatusNotFound {
-		t.Fatalf("internal-origin ask with wrong token = %d", code)
-	}
-
-	// Add, publish TXT and verify to reach provisioning_tls (ask-eligible).
-	add := h.request(http.MethodPost, managementHost, "/management/v1/sites/"+siteID+"/domains",
-		map[string]string{"hostname": "shop.ask.example"}, withToken(admin))
-	if add.Status != http.StatusCreated {
-		t.Fatalf("add domain: %s", add)
-	}
-	var added struct {
-		DNS struct {
-			TXTName  string `json:"txt_name"`
-			TXTValue string `json:"txt_value"`
-		} `json:"dns"`
-	}
-	add.decode(t, &added)
-	resolver.set(added.DNS.TXTName, added.DNS.TXTValue)
-	verify := h.request(http.MethodPost, managementHost,
-		"/management/v1/sites/"+siteID+"/domains/shop.ask.example/verify", nil, withToken(admin))
-	if verify.Status != http.StatusOK {
-		t.Fatalf("verify: %s", verify)
-	}
-
-	// Now the internal-origin ask (Host core:8080) is the exact request Caddy
-	// makes; it must authorize the verified domain.
-	if code := h.tlsAskFromHost("core:8080", "shop.ask.example", "ask-secret"); code != http.StatusOK {
-		t.Fatalf("internal-origin ask for verified domain = %d, want 200", code)
-	}
-	// Management origin still works identically.
-	if code := h.tlsAsk("shop.ask.example", "ask-secret"); code != http.StatusOK {
-		t.Fatalf("management-origin ask for verified domain = %d, want 200", code)
-	}
-	// A wrong token remains fail-closed from the internal origin.
-	if code := h.tlsAskFromHost("core:8080", "shop.ask.example", "wrong"); code != http.StatusNotFound {
-		t.Fatalf("internal-origin ask with wrong token = %d", code)
-	}
 }
 
 // TestA006_01_DomainLifecycle proves add → verify → TLS → active, fail-closed
@@ -173,12 +83,12 @@ func TestA006_01_DomainLifecycle(t *testing.T) {
 		t.Fatalf("publish: %s", response)
 	}
 
-	// Unknown host never resolves to a site and never gets a certificate.
+	// Unknown host never resolves to a site and is not TLS-eligible.
 	if response := h.request(http.MethodGet, "shop.example.com", "/", nil); response.Status != http.StatusNotFound {
 		t.Fatalf("unknown custom host = %d", response.Status)
 	}
-	if code := h.tlsAsk("example.com", "ask-secret"); code != http.StatusNotFound {
-		t.Fatalf("ask for an unknown domain = %d", code)
+	if h.askAllowed("example.com") {
+		t.Fatal("unknown domain must not be TLS-eligible")
 	}
 
 	add := h.request(http.MethodPost, managementHost, "/management/v1/sites/"+siteID+"/domains",
@@ -205,8 +115,8 @@ func TestA006_01_DomainLifecycle(t *testing.T) {
 		t.Fatalf("dns instructions = %+v", added.DNS)
 	}
 	// Before verification the hostname is neither routable nor eligible.
-	if code := h.tlsAsk("shop.example.com", "ask-secret"); code != http.StatusNotFound {
-		t.Fatalf("ask before verification = %d", code)
+	if h.askAllowed("shop.example.com") {
+		t.Fatal("domain before verification must not be TLS-eligible")
 	}
 
 	// Wrong DNS value fails and is reflected in the state, not a fake success.
@@ -243,8 +153,8 @@ func TestA006_01_DomainLifecycle(t *testing.T) {
 	if verified.Domain.Status != "provisioning_tls" {
 		t.Fatalf("status before TLS = %q", verified.Domain.Status)
 	}
-	if code := h.tlsAsk("shop.example.com", "ask-secret"); code != http.StatusOK {
-		t.Fatalf("ask while provisioning = %d", code)
+	if !h.askAllowed("shop.example.com") {
+		t.Fatal("domain while provisioning must be TLS-eligible")
 	}
 
 	// Once TLS works the domain becomes active and routes the site.
@@ -265,12 +175,9 @@ func TestA006_01_DomainLifecycle(t *testing.T) {
 		t.Fatalf("slug origin = %d", slugPage.Status)
 	}
 
-	// The ask endpoint requires the shared token and denies removed domains.
-	if code := h.tlsAsk("shop.example.com", ""); code != http.StatusNotFound {
-		t.Fatalf("ask without token = %d", code)
-	}
-	if code := h.tlsAsk("shop.example.com", "wrong"); code != http.StatusNotFound {
-		t.Fatalf("ask with wrong token = %d", code)
+	// An active domain is TLS-eligible (the in-process on-demand gate).
+	if !h.askAllowed("shop.example.com") {
+		t.Fatal("active domain must be TLS-eligible")
 	}
 	primary := h.request(http.MethodPost, managementHost,
 		"/management/v1/sites/"+siteID+"/domains/shop.example.com/primary", nil, withToken(admin))
@@ -282,8 +189,8 @@ func TestA006_01_DomainLifecycle(t *testing.T) {
 	if remove.Status != http.StatusNoContent {
 		t.Fatalf("remove: %d", remove.Status)
 	}
-	if code := h.tlsAsk("shop.example.com", "ask-secret"); code != http.StatusNotFound {
-		t.Fatalf("ask after removal = %d", code)
+	if h.askAllowed("shop.example.com") {
+		t.Fatal("removed domain must no longer be TLS-eligible")
 	}
 	if page := h.request(http.MethodGet, "shop.example.com", "/", nil); page.Status != http.StatusNotFound {
 		t.Fatalf("removed domain still routes: %d", page.Status)

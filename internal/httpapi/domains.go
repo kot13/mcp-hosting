@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"crypto/subtle"
 	"errors"
 	"net/http"
 	"strings"
@@ -101,44 +100,6 @@ func (s *Server) handleSetPrimaryDomain(w http.ResponseWriter, r *http.Request) 
 		s.deps.Logger.Warn("seo_regeneration_failed", "site_id", siteID, "error", seoErr.Error())
 	}
 	s.writeJSON(w, r, http.StatusOK, map[string]any{"domain": domainDTO(record)})
-}
-
-// tlsAskHandler answers Caddy on-demand TLS. It is fail-closed: anything other
-// than an explicitly allowed active domain is denied. Reachable from both the
-// management origin and the internal origin (Caddy sends Host "<service>:8080");
-// authorization is the constant-time shared token plus an optional trusted-peer
-// check, never the host alone.
-func (s *Server) tlsAskHandler() http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		info := hostInfoFrom(r.Context())
-		if (info.Origin != OriginManagement && info.Origin != OriginInternal) || s.deps.Domains == nil {
-			http.NotFound(w, r)
-			return
-		}
-		expected := s.deps.Config.TLSAskToken
-		if expected == "" {
-			http.NotFound(w, r)
-			return
-		}
-		provided := r.Header.Get("X-TLS-Ask-Token")
-		if provided == "" {
-			provided = r.URL.Query().Get("token")
-		}
-		if subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
-			http.NotFound(w, r)
-			return
-		}
-		if s.deps.Config.TLSAskRequireProxy && !s.policy.PeerTrusted(r) {
-			http.NotFound(w, r)
-			return
-		}
-		hostname := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("domain")))
-		if hostname == "" || !s.deps.Domains.AskAllowed(r.Context(), hostname) {
-			http.NotFound(w, r)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}
 }
 
 func domainDTO(record domain.DomainRecord) map[string]any {

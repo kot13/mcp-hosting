@@ -2,6 +2,9 @@
 # on demand only for domains the platform explicitly allows. The ask endpoint is
 # fail-closed: an unknown Host or an unverified domain never triggers ACME.
 #
+# DEPRECATED (ADR-0030): TLS теперь встроен в Core через CertMagic (fail-closed
+# in-process), Caddy больше не нужен. См. docs/runbooks/bare-metal.md.
+#
 # Core stays on the internal compose network and is not published. Management,
 # OAuth and the Account Portal are served from the same HTTPS listener but only
 # on the configured management host; site origins are separate hostnames.

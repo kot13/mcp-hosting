@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Добавлено
+
+- **009 База знаний агента**: единый версионируемый источник инструкций для coding agents — deep module `internal/platform/agentknowledge` (embedded-темы, `contract_version`/`knowledge_revision`/`knowledge_digest`, индекс тем, рендеринг `AGENTS.md`). `get_development_contract` расширен необязательными `profile`/`topics`/`response_mode`/`known_knowledge_digest`/`locale` (вызов с `{}` обратно совместим) и дополнительно возвращает `runtime` (фактические capabilities/limits/tools/origins), `topics` и `project_instructions` (managed block для локальной материализации `AGENTS.md`, алгоритм `managed-block-v1`). Сервер не получает file-write полномочий (ADR-0031).
+- Новые versioned resources: `platform://knowledge/v1/index`, `platform://knowledge/v1/<topic>`, `platform://templates/agents-md/v1`, `platform://schema/development-contract/v1`; старые URI сохранены как aliases. Bootstrap `initialize` сокращён до ≤4 KiB.
+- **008 Self-contained**: CertMagic встроен в Core — публичный TLS (80/443) терминируется внутри `hosting-server`, on-demand выпуск через in-process `DecisionFunc` → `domain.AskAllowed` (fail-closed), без Caddy/Docker/Compose. Рекомендуемый запуск — копирование двух бинарников; см. `docs/runbooks/bare-metal.md` (ADR-0030).
+- Новые конфигурационные ключи `TLS_ENABLE`, `TLS_LISTEN_ADDR`, `HTTP_LISTEN_ADDR`, `ACME_EMAIL`, `ACME_CA`, `ACME_STORAGE_DIR`; сертификаты хранятся в `DATA_DIR/certs` (единый бекап-каталог).
+
+### Изменено (deprecated)
+
+- Compose/Caddy-профиль (`deploy/compose*.yaml`, `deploy/Caddyfile*`, `install.sh`) помечен deprecated и будет удалён в следующем major; local-профиль и контейнерный smoke остаются зелёными.
+- `/internal/tls/ask`, `TLS_ASK_TOKEN`/`TLS_ASK_REQUIRE_PROXY`/`TLS_ASK_HOSTS` заменены in-core gate; env-переменные принимаются как no-op для совместимости `.env`.
+
 ## 1.0.0 — self-hosted MVP
 
 Первый публичный self-hosted релиз. Все этапы 001–007 реализованы.

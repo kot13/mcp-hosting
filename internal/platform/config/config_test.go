@@ -217,3 +217,233 @@ func TestIsSecretKey(t *testing.T) {
 		}
 	}
 }
+
+func TestTLSDefaultsDisabledAndWellFormed(t *testing.T) {
+	withoutDefaultConfigFile(t)
+	cfg, err := Load(envFrom(nil))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.TLSEnable {
+		t.Fatal("TLSEnable must default to false (local profile)")
+	}
+	if cfg.TLSListenAddr != "0.0.0.0:443" || cfg.HTTPListenAddr != "0.0.0.0:80" {
+		t.Fatalf("unexpected listen addrs: %q %q", cfg.TLSListenAddr, cfg.HTTPListenAddr)
+	}
+	if cfg.ACMECA != "https://acme-v02.api.letsencrypt.org/directory" {
+		t.Fatalf("ACMECA = %q", cfg.ACMECA)
+	}
+	if got := cfg.ACMEStoragePath(); got != "/var/lib/mcp-hosting/certs" {
+		t.Fatalf("ACMEStoragePath = %q", got)
+	}
+}
+
+func TestTLSEnvLoads(t *testing.T) {
+	withoutDefaultConfigFile(t)
+	cfg, err := Load(envFrom(map[string]string{
+		"TLS_ENABLE":       "true",
+		"TLS_LISTEN_ADDR":  "0.0.0.0:8443",
+		"HTTP_LISTEN_ADDR": "0.0.0.0:80",
+		"ACME_EMAIL":       "ops@example.com",
+		"ACME_CA":          "https://ca.example/directory",
+		"ACME_STORAGE_DIR": "/srv/tls",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.TLSEnable {
+		t.Fatal("TLSEnable not loaded")
+	}
+	if cfg.TLSListenAddr != "0.0.0.0:8443" || cfg.HTTPListenAddr != "0.0.0.0:80" {
+		t.Fatalf("listen addrs not loaded: %q %q", cfg.TLSListenAddr, cfg.HTTPListenAddr)
+	}
+	if cfg.ACMEEmail != "ops@example.com" || cfg.ACMECA != "https://ca.example/directory" {
+		t.Fatalf("acme fields not loaded: %q %q", cfg.ACMEEmail, cfg.ACMECA)
+	}
+	if cfg.ACMEStoragePath() != "/srv/tls" {
+		t.Fatalf("ACMEStoragePath = %q", cfg.ACMEStoragePath())
+	}
+}
+
+func TestTLSEnableRequiresEmailForPublicCA(t *testing.T) {
+	cfg := Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TLSEnable = true
+	cfg.ACMEEmail = ""
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected an error: public CA without email")
+	}
+	cfg.ACMEEmail = "ops@example.com"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("email should satisfy the requirement: %v", err)
+	}
+}
+
+func TestTLSEnableAllowsEmptyEmailForStagingCA(t *testing.T) {
+	cfg := Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TLSEnable = true
+	cfg.ACMECA = "https://acme-staging-v02.api.letsencrypt.org/directory"
+	cfg.ACMEEmail = ""
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("staging CA must not require email: %v", err)
+	}
+}
+
+func TestTLSListenersMustBeDistinct(t *testing.T) {
+	cfg := Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TLSEnable = true
+	cfg.ACMEEmail = "ops@example.com"
+	cfg.TLSListenAddr = "0.0.0.0:8443"
+	cfg.HTTPListenAddr = "0.0.0.0:8443"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected an error: tls/http listeners share an address")
+	}
+}
+
+func TestListenersConflictByWildcardPort(t *testing.T) {
+	// 127.0.0.1:8080 and 0.0.0.0:8080 differ as strings but bind the same port
+	// on the loopback interface; the validation must catch this.
+	cfg := Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TLSEnable = true
+	cfg.ACMEEmail = "ops@example.com"
+	cfg.HTTPAddr = "127.0.0.1:8080"
+	cfg.TLSListenAddr = "0.0.0.0:8080"
+	cfg.HTTPListenAddr = "0.0.0.0:8081"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected an error: http_addr and tls_listen_addr collide on port 8080")
+	}
+}
+
+func TestListenersConflictOnSamePortDifferentHosts(t *testing.T) {
+	// localhost:8080 and 127.0.0.1:8080 have distinct host strings but share
+	// port 8080; FR-205 requires unique ports regardless of host form.
+	cfg := Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TLSEnable = true
+	cfg.ACMEEmail = "ops@example.com"
+	cfg.HTTPAddr = "localhost:8080"
+	cfg.TLSListenAddr = "127.0.0.1:8080"
+	cfg.HTTPListenAddr = "0.0.0.0:8081"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected an error: http_addr and tls_listen_addr share port 8080")
+	}
+}
+
+func TestListenersConflictByNumericPort(t *testing.T) {
+	// :8080 and :08080 are the same numeric port; the comparison must be
+	// numeric, not string.
+	cfg := Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TLSEnable = true
+	cfg.ACMEEmail = "ops@example.com"
+	cfg.TLSListenAddr = "0.0.0.0:8080"
+	cfg.HTTPListenAddr = "0.0.0.0:08080"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected an error: tls_listen_addr and http_listen_addr share port 8080")
+	}
+}
+
+func TestOperatorAndHTTPPortsMustBeDistinctWithoutTLS(t *testing.T) {
+	// The conflict check must run even when TLS is disabled (local or
+	// external-proxy profile): http_addr and operator_addr are always bound.
+	cfg := Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TLSEnable = false
+	cfg.HTTPAddr = "127.0.0.1:8080"
+	cfg.OperatorAddr = "127.0.0.1:8080"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected an error: http_addr and operator_addr share port 8080 without TLS")
+	}
+}
+
+func TestTLSListenAddrMustBeWellFormed(t *testing.T) {
+	cfg := Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TLSListenAddr = "not-an-addr"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected an error for a malformed tls_listen_addr")
+	}
+}
+
+func TestListenPortMustBeInRange(t *testing.T) {
+	for _, addr := range []string{"0.0.0.0:0", "0.0.0.0:65536", "0.0.0.0:-1"} {
+		cfg := Default()
+		cfg.DataDir = t.TempDir()
+		cfg.TLSListenAddr = addr
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("expected an error for out-of-range listen port %q", addr)
+		}
+	}
+}
+
+func TestACMECAMustBeValidURL(t *testing.T) {
+	cfg := Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TLSEnable = true
+	cfg.ACMEEmail = "ops@example.com"
+	cfg.ACMECA = "not a url"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected an error for a malformed acme_ca")
+	}
+}
+
+func TestACMECAMustHaveHTTPSScheme(t *testing.T) {
+	cfg := Default()
+	cfg.DataDir = t.TempDir()
+	cfg.TLSEnable = true
+	cfg.ACMEEmail = "ops@example.com"
+	cfg.ACMECA = "ftp://ca.example/directory"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected an error for a non-http(s) acme_ca")
+	}
+}
+
+func TestACMEStorageDirMustBeAbsolute(t *testing.T) {
+	cfg := Default()
+	cfg.DataDir = t.TempDir()
+	cfg.ACMEStorageDir = "relative/certs"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected an error for a relative acme_storage_dir")
+	}
+}
+
+func TestDeprecatedTLSAskFieldsStillLoad(t *testing.T) {
+	withoutDefaultConfigFile(t)
+	cfg, err := Load(envFrom(map[string]string{
+		"TLS_ASK_TOKEN":         "s3cr3t",
+		"TLS_ASK_REQUIRE_PROXY": "true",
+		"TLS_ASK_HOSTS":         "core,proxy",
+	}))
+	if err != nil {
+		t.Fatalf("deprecated TLS_ASK_* fields must not break loading: %v", err)
+	}
+	if cfg.TLSAskToken != "s3cr3t" || !cfg.TLSAskRequireProxy || len(cfg.TLSAskHosts) != 2 {
+		t.Fatalf("deprecated fields not carried: %+v", cfg)
+	}
+}
+
+func TestHTTPSRequiresTLSEnableOrExternalProxy(t *testing.T) {
+	cfg := Default()
+	cfg.DataDir = t.TempDir()
+	cfg.PublicScheme = "https"
+	cfg.PublicPort = 443
+	// tls_enable=false and no external proxy opt-in → must be rejected.
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("public_scheme=https with tls_enable=false must be rejected")
+	}
+	// With an explicit external reverse proxy opt-in it is allowed.
+	cfg.AllowExternalProxy = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("external proxy opt-in must be accepted: %v", err)
+	}
+	// With in-core TLS it is always allowed (with an email for a public CA).
+	cfg.AllowExternalProxy = false
+	cfg.TLSEnable = true
+	cfg.ACMEEmail = "ops@example.com"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("tls_enable=true with https must be accepted: %v", err)
+	}
+}

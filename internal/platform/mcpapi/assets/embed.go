@@ -19,3 +19,8 @@ var CollectionsSchema string
 //
 //go:embed openapi-management-v1.json
 var OpenAPI string
+
+// DevelopmentContractSchema is schemas/development-contract-v1.schema.json.
+//
+//go:embed development-contract-v1.json
+var DevelopmentContractSchema string

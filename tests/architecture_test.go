@@ -115,6 +115,44 @@ func TestSQLiteDriverIsIsolated(t *testing.T) {
 	}
 }
 
+// TestKnowledgePackageIsSingleOwner enforces FR-211/212: mcpapi must obtain
+// instruction text from the agentknowledge package rather than carrying its own
+// copy, and the agentknowledge package is the only owner of embedded knowledge.
+func TestKnowledgePackageIsSingleOwner(t *testing.T) {
+	// The knowledge package embeds the canonical topics.
+	knowledgeDir := filepath.Join("..", "internal", "platform", "agentknowledge")
+	kgFiles := goFiles(t, knowledgeDir)
+	foundEmbed := false
+	for _, f := range kgFiles {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		if strings.Contains(string(src), "embed") && strings.Contains(string(src), "content/*.md") {
+			foundEmbed = true
+		}
+		// Knowledge content must carry no provisioning/management token values.
+		if strings.Contains(string(src), "mch_") {
+			t.Fatalf("%s contains a token-like value", f)
+		}
+	}
+	if !foundEmbed {
+		t.Fatal("agentknowledge package must embed content/*.md")
+	}
+
+	// mcpapi must depend on agentknowledge (it consumes the manifest and topics).
+	mcpapiDir := filepath.Join("..", "internal", "platform", "mcpapi")
+	depends := false
+	for _, f := range goFiles(t, mcpapiDir) {
+		if importsOf(t, f)["mcp-hosting/internal/platform/agentknowledge"] {
+			depends = true
+		}
+	}
+	if !depends {
+		t.Fatal("mcpapi must import agentknowledge (single owner of instruction text)")
+	}
+}
+
 func goFiles(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)

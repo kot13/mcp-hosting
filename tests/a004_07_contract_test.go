@@ -115,9 +115,10 @@ func TestA004_07_ContractMatchesImplementation(t *testing.T) {
 // do not drift from the repository copies (A004-07).
 func TestA004_07_EmbeddedResourcesMatchRepo(t *testing.T) {
 	pairs := map[string]string{
-		"internal/platform/mcpapi/assets/bundle-v1.json":             "schemas/website-bundle/manifest-v1.schema.json",
-		"internal/platform/mcpapi/assets/collections-v1.json":        "schemas/collections/v1.schema.json",
-		"internal/platform/mcpapi/assets/openapi-management-v1.json": "schemas/openapi/management-v1.json",
+		"internal/platform/mcpapi/assets/bundle-v1.json":               "schemas/website-bundle/manifest-v1.schema.json",
+		"internal/platform/mcpapi/assets/collections-v1.json":          "schemas/collections/v1.schema.json",
+		"internal/platform/mcpapi/assets/openapi-management-v1.json":   "schemas/openapi/management-v1.json",
+		"internal/platform/mcpapi/assets/development-contract-v1.json": "schemas/development-contract-v1.schema.json",
 	}
 	for embedded, source := range pairs {
 		left, err := os.ReadFile(filepath.Join("..", embedded))

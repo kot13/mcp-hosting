@@ -42,3 +42,7 @@
 ## Проверка
 
 `internal/platform/mcpapi/confirm_test.go` (подпись, привязка, истечение), `tests/a004_05_errors_test.go` (исправимые ошибки, идемпотентность, stale revision), `tests/a004_06_confirmation_test.go` (dry-run, недействительный токен, отсутствие секретов в логах/аудите), `tests/architecture_test.go` (mcpapi не импортирует драйвер).
+
+## Совместимость с этапом 009
+
+ADR-0031 дополняет словарь error-кодов: `unknown_topic`, `unsupported_locale`, `unsupported_profile`, `response_too_large`, `manual_merge_required`. Они подчиняются тому же контракту `{"code","message","request_id","details","retryable"}` (§2/§4) и не расширяют scopes и не отменяют confirmation flow.

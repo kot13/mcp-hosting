@@ -47,6 +47,10 @@ type Config struct {
 	Now         func() time.Time
 	Retention   int
 	Version     string
+	// CertDir is the CertMagic storage directory (certificates, private keys, ACME
+	// account). It is captured by installation snapshots (FR-110, ADR-0030). When
+	// empty, the default <DataDir>/certs is used.
+	CertDir string
 }
 
 // sqliteStore is the minimal platform persistence the service needs.
@@ -203,7 +207,18 @@ func (s *Service) snapshotPlatform(ctx context.Context, staging string, files *[
 	if err := vacuumInto(ctx, s.cfg.PlatformDB, target); err != nil {
 		return fmt.Errorf("backup: platform snapshot: %w", err)
 	}
-	return appendFile(staging, target, files)
+	if err := appendFile(staging, target, files); err != nil {
+		return err
+	}
+	// CertMagic storage (certificates, private keys, ACME account and metadata)
+	// lives under CertDir (default <DataDir>/certs) and is part of the installation
+	// backup so HTTPS can be restored without re-issuing (FR-110, ADR-0030).
+	// copyTree is a no-op when the directory does not exist (local profile).
+	certDir := s.cfg.CertDir
+	if certDir == "" {
+		certDir = filepath.Join(s.cfg.DataDir, "certs")
+	}
+	return copyTree(certDir, filepath.Join(staging, "certs"), staging, files)
 }
 
 func (s *Service) snapshotSite(ctx context.Context, siteID, staging string, files *[]FileEntry) error {

@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcp-hosting.local/schemas/development-contract-v1.schema.json",
+  "title": "Development contract v1",
+  "description": "The machine-readable development contract returned by get_development_contract (spec 009 / ADR-0031).",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "contract_version",
+    "knowledge_revision",
+    "knowledge_digest",
+    "profile",
+    "locale",
+    "platform",
+    "runtime",
+    "workflow",
+    "topics",
+    "project_instructions",
+    "unchanged",
+    "trust"
+  ],
+  "properties": {
+    "contract_version": {
+      "type": "string",
+      "description": "Version of this response shape; additive changes stay within 1.x."
+    },
+    "knowledge_revision": {
+      "type": "string",
+      "description": "Semantic revision of the knowledge instructions; bumped on any semantic change."
+    },
+    "knowledge_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "sha256 digest of the canonical knowledge byte set."
+    },
+    "profile": {
+      "type": "string",
+      "const": "site-development"
+    },
+    "locale": {
+      "type": "string",
+      "const": "en"
+    },
+    "unchanged": {
+      "type": "boolean",
+      "description": "True when known_knowledge_digest matched, meaning static bodies may be omitted."
+    },
+    "trust": {
+      "type": "object",
+      "description": "Trust levels (FR-234): which sections are platform instructions, runtime facts, or (never) site/user content.",
+      "required": ["platform_instructions", "runtime_facts", "site_or_user_content"],
+      "properties": {
+        "platform_instructions": { "type": "array", "items": { "type": "string" } },
+        "runtime_facts": { "type": "array", "items": { "type": "string" } },
+        "site_or_user_content": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "platform": {
+      "type": "object",
+      "required": ["version", "mcp_protocol"],
+      "properties": {
+        "version": { "type": "string" },
+        "commit": { "type": "string" },
+        "mcp_protocol": { "type": "array", "items": { "type": "string" } },
+        "transport": { "type": "string" },
+        "endpoint": { "type": "string" }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "description": "Runtime facts of the current installation, never hard-coded into knowledge.",
+      "required": ["capabilities", "limits", "tools", "origins"],
+      "properties": {
+        "capabilities": { "type": "array" },
+        "limits": { "type": "object" },
+        "tools": { "type": "array", "items": { "type": "string" } },
+        "origins": { "type": "object" }
+      }
+    },
+    "topics": {
+      "type": "array",
+      "description": "Selected knowledge topics; bodies are present only in inline response mode.",
+      "items": {
+        "type": "object",
+        "required": ["id", "uri", "title", "mime_type", "revision", "digest", "size_bytes"],
+        "properties": {
+          "id": { "type": "string" },
+          "uri": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "mime_type": { "type": "string" },
+          "revision": { "type": "string" },
+          "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+          "size_bytes": { "type": "integer", "minimum": 0 },
+          "content": { "type": "string", "description": "Present only in inline response mode." }
+        }
+      }
+    },
+    "project_instructions": {
+      "type": "object",
+      "description": "The AGENTS.md materialization payload (managed-block-v1).",
+      "required": ["required", "status", "path", "strategy", "content", "digest"],
+      "properties": {
+        "required": { "type": "boolean" },
+        "status": { "type": "string", "const": "materialization_required" },
+        "path": { "type": "string", "const": "AGENTS.md" },
+        "strategy": { "type": "string", "const": "managed-block-v1" },
+        "content": { "type": "string" },
+        "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "begin_marker": { "type": "string" },
+        "end_marker": { "type": "string" }
+      }
+    },
+    "workflow": { "type": "array", "items": { "type": "string" } },
+    "bundle": { "type": "object" },
+    "api": { "type": "object" },
+    "tools": { "type": "array", "items": { "type": "string" } },
+    "errors": { "type": "array" },
+    "policies": { "type": "object" },
+    "examples": { "type": "object" },
+    "resources": { "type": "object" },
+    "capabilities": { "type": "array" }
+  }
+}

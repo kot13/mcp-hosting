@@ -40,3 +40,7 @@
 ## Проверка
 
 `tests/a004_01_protocol_test.go`: Go SDK-клиент проходит initialize/list/call; несовместимая версия и битый JSON дают корректные ошибки; GET/DELETE → 405; site-origin `/mcp` → 404; без токена → 401. `tests/a004_04_scopes_test.go`: токен без scope получает `forbidden`, чужой токен не видит ресурсы.
+
+## Совместимость с этапом 009
+
+ADR-0031 расширяет `get_development_contract` обратно совместимо: добавляются optional-аргументы `profile`/`topics`/`response_mode`/`known_knowledge_digest`/`locale` и поля ответа `contract_version`/`knowledge_revision`/`knowledge_digest`/`runtime`/`topics`/`project_instructions`/`unchanged`. Вызов с `{}` и существующие поля/URI сохраняются минимум одну major-версию `contract_version`. Новые versioned resources (`platform://knowledge/v1/<topic>`, `platform://templates/agents-md/v1`, `platform://schema/development-contract/v1`) добавляются без изменения транспорта/авторизации; `platform://instructions` переопределяется как короткий bootstrap.

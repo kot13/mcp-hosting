@@ -77,6 +77,37 @@ func run(stdout, stderr io.Writer) int {
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
 
+	// Public TLS listeners (ADR-0030): only when the operator enables the
+	// self-contained profile. The HTTPS listener terminates TLS with certmagic
+	// and serves the same handler as the internal listener; the HTTP listener
+	// solves ACME http-01 and redirects everything else to HTTPS.
+	var publicTLS, publicHTTP *http.Server
+	if application.TLS != nil {
+		tlsConfig := application.TLS.TLSConfig()
+		tlsConfig.NextProtos = append([]string{"h2", "http/1.1"}, tlsConfig.NextProtos...)
+		publicTLS = &http.Server{
+			Addr:              cfg.TLSListenAddr,
+			Handler:           application.Handler(),
+			TLSConfig:         tlsConfig,
+			ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+			ReadTimeout:       cfg.ReadTimeout,
+			WriteTimeout:      cfg.WriteTimeout,
+			IdleTimeout:       cfg.IdleTimeout,
+			MaxHeaderBytes:    64 << 10,
+			ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+		}
+		publicHTTP = &http.Server{
+			Addr:              cfg.HTTPListenAddr,
+			Handler:           application.TLS.HTTPHandler(),
+			ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+			ReadTimeout:       cfg.ReadTimeout,
+			WriteTimeout:      cfg.WriteTimeout,
+			IdleTimeout:       cfg.IdleTimeout,
+			MaxHeaderBytes:    64 << 10,
+			ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+		}
+	}
+
 	jobsCtx, stopJobs := context.WithCancel(context.Background())
 	defer stopJobs()
 	var jobsWG sync.WaitGroup
@@ -94,7 +125,7 @@ func run(stdout, stderr io.Writer) int {
 		application.StartBackups(jobsCtx)
 	}()
 
-	listenerErrors := make(chan error, 2)
+	listenerErrors := make(chan error, 4)
 	go func() {
 		logger.Info("http_listening", "addr", cfg.HTTPAddr)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -107,6 +138,22 @@ func run(stdout, stderr io.Writer) int {
 			listenerErrors <- err
 		}
 	}()
+	if publicTLS != nil {
+		go func() {
+			logger.Info("tls_listening", "addr", cfg.TLSListenAddr)
+			if err := publicTLS.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				listenerErrors <- err
+			}
+		}()
+	}
+	if publicHTTP != nil {
+		go func() {
+			logger.Info("http_redirect_listening", "addr", cfg.HTTPListenAddr)
+			if err := publicHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				listenerErrors <- err
+			}
+		}()
+	}
 
 	exitCode := 0
 	select {
@@ -127,6 +174,18 @@ func run(stdout, stderr io.Writer) int {
 	if err := operatorServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("operator_shutdown_failed", "error", err.Error())
 		exitCode = 1
+	}
+	if publicTLS != nil {
+		if err := publicTLS.Shutdown(shutdownCtx); err != nil {
+			logger.Error("tls_shutdown_failed", "error", err.Error())
+			exitCode = 1
+		}
+	}
+	if publicHTTP != nil {
+		if err := publicHTTP.Shutdown(shutdownCtx); err != nil {
+			logger.Error("http_redirect_shutdown_failed", "error", err.Error())
+			exitCode = 1
+		}
 	}
 
 	// Then stop the job pool and wait for the current handler to finish before

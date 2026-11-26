@@ -56,6 +56,15 @@ with open("sbom.json", "w") as f:
 print(f"sbom.json: {len(components)} components")
 PY
 
+echo "== agent knowledge deterministic acceptance =="
+go test ./internal/platform/agentknowledge \
+  -run '^(TestMaterializeProjectInstructions|TestApplyManagedBlockDowngradeRemovesStaleCapabilityClaim|TestExamplesTopicRendersCanonicalFixtures|TestTopicsAreGeneratedFromCanonicalFacts)' \
+  -count=1
+MCP_HOSTING_PACKAGED_SMOKE=1 go test ./tests \
+  -run '^(TestA008ReleaseProductionComposeHasOnlyCore|TestA009_ContractObservabilityContainsNoBodies|TestA009_ProtocolOnlyClientPublishesFromCleanWorkspace|TestA009_NoFilesystemClientGetsPayloadWithoutSuccessClaim|TestA009_RuntimeFactsMatchRegistryAndConfig|TestA009_UntrustedSiteContentNeverBecomesInstructionsOrAuditData|TestA009PackagedBinaryServesKnowledgeAfterRestart)$' \
+  -count=1
+echo "real coding-agent acceptance is opt-in: scripts/acceptance-agent.sh"
+
 echo "== fuzz smoke (3s each) =="
 for target in FuzzParseManifest FuzzNormalizeHost FuzzParseSchema FuzzNormalizeAnalytics; do
   case "$target" in
