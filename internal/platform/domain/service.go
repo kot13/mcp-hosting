@@ -13,7 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +42,8 @@ var (
 	ErrTooMany         = errors.New("domain: too many domains for the site")
 	ErrVerification    = errors.New("domain: DNS verification failed")
 	ErrTLS             = errors.New("domain: TLS is not ready")
+	// ErrInvalidTransition means the domain row changed between read and write.
+	ErrInvalidTransition = errors.New("domain: status changed concurrently")
 )
 
 // MaxDomainsPerSite bounds custom domains per site.
@@ -81,8 +83,11 @@ type Resolver interface {
 	LookupTXT(ctx context.Context, name string) ([]string, error)
 }
 
-// TLSProbe verifies that the hostname serves a valid certificate for itself and
-// that the site answers through this installation; tests inject a fake.
+// TLSProbe verifies TLS readiness of a custom hostname: a handshake with SNI =
+// hostname that presents a valid, trusted certificate for that hostname. It
+// deliberately says nothing about the site being servable — routing a custom
+// host is enabled by activation itself, so requiring HTTP 200 here would make
+// activation depend on its own precondition (FR-103, ADR-0026).
 type TLSProbe interface {
 	Probe(ctx context.Context, hostname string) error
 }
@@ -260,23 +265,50 @@ func (s *Service) checkTarget(ctx context.Context, host string) error {
 }
 
 // promote probes TLS and moves the domain to active or provisioning_tls.
+//
+// The probe verdict is written under a compare-and-swap from the current
+// status; the status the update was written to is the one returned. A refused
+// transition is an error rather than a silent no-op, so a domain can never be
+// reported as active while the stored row still says otherwise.
 func (s *Service) promote(ctx context.Context, record DomainRecord) (DomainRecord, error) {
+	now := s.cfg.Now().UTC()
 	if s.cfg.TLS != nil {
 		if err := s.cfg.TLS.Probe(ctx, record.Hostname); err != nil {
-			_, _ = s.cfg.Store.UpdateDomainStatus(ctx, record.ID, record.Status, StatusProvisioningTLS,
-				"certificate is not ready yet", true, s.cfg.Now().UTC())
+			reason := tlsReason(err)
+			if _, err := s.cfg.Store.UpdateDomainStatus(ctx, record.ID, record.Status,
+				StatusProvisioningTLS, reason, true, now); err != nil {
+				return DomainRecord{}, err
+			}
 			record.Status = StatusProvisioningTLS
-			record.LastError = "certificate is not ready yet"
+			record.LastError = reason
 			return record, nil
 		}
 	}
-	now := s.cfg.Now().UTC()
-	if _, err := s.cfg.Store.UpdateDomainStatus(ctx, record.ID, record.Status, StatusActive, "", true, now); err != nil {
+	moved, err := s.cfg.Store.UpdateDomainStatus(ctx, record.ID, record.Status, StatusActive, "", true, now)
+	if err != nil {
 		return DomainRecord{}, err
+	}
+	if !moved {
+		return DomainRecord{}, fmt.Errorf("%w: status changed concurrently while promoting %s",
+			ErrInvalidTransition, record.Hostname)
 	}
 	record.Status = StatusActive
 	record.LastError = ""
 	return record, nil
+}
+
+// tlsReason turns a probe failure into the operator-facing last_error. The
+// probe already names what failed (handshake, name, trust chain, expiry); only
+// an unclassified failure keeps the generic wording.
+func tlsReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	reason := strings.TrimSpace(strings.TrimPrefix(err.Error(), ErrTLS.Error()+": "))
+	if reason == "" || reason == ErrTLS.Error() {
+		return "certificate is not ready yet"
+	}
+	return "certificate is not ready: " + reason
 }
 
 // List returns the domains of a site.
@@ -396,12 +428,20 @@ func (SystemResolver) LookupTXT(ctx context.Context, name string) ([]string, err
 	return net.DefaultResolver.LookupTXT(ctx, name)
 }
 
-// HTTPSTLSProbe verifies the certificate chain/hostname, the HTTPS response and
-// the platform instance header. A bare TCP listener on :443 is not enough.
+// HTTPSTLSProbe verifies TLS readiness of a custom hostname from the network
+// position of this installation: a TCP+TLS handshake to :443 with SNI set to
+// the hostname, the presented certificate validated against the trust store and
+// against the hostname itself, and no expired certificate. Nothing about the
+// HTTP response is inspected — the route to the site does not exist until the
+// domain is active, so a 404 during provisioning is expected, not a failure.
 type HTTPSTLSProbe struct {
 	Timeout time.Duration
-	// RequireHeader must be present with a non-empty value (default X-MCP-Hosting).
-	RequireHeader string
+	// ServerName overrides the SNI/hostname checked in the certificate; tests
+	// use it together with DialAddress to reach a local listener.
+	ServerName string
+	// DialAddress overrides the TCP target (host:port); empty means the
+	// hostname itself on Port.
+	DialAddress string
 	// Port defaults to 443; tests may point at a local TLS server.
 	Port int
 	// RootCAs overrides the trust store in tests.
@@ -414,37 +454,69 @@ func (p HTTPSTLSProbe) Probe(ctx context.Context, hostname string) error {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	header := p.RequireHeader
-	if header == "" {
-		header = "X-MCP-Hosting"
-	}
 	port := p.Port
 	if port == 0 {
 		port = 443
 	}
-	client := &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{ServerName: hostname, MinVersion: tls.VersionTLS12, RootCAs: p.RootCAs},
-			DialContext:     (&net.Dialer{Timeout: timeout}).DialContext,
-		},
+	serverName := p.ServerName
+	if serverName == "" {
+		serverName = hostname
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		fmt.Sprintf("https://%s/", net.JoinHostPort(hostname, fmt.Sprintf("%d", port))), nil)
+	address := p.DialAddress
+	if address == "" {
+		address = net.JoinHostPort(hostname, strconv.Itoa(port))
+	}
+
+	dialer := &net.Dialer{Timeout: timeout}
+	rawConn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrTLS, err)
+		return fmt.Errorf("%w: cannot reach %s: %v", ErrTLS, address, err)
 	}
-	request.Host = hostname
-	response, err := client.Do(request)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrTLS, err)
+	// The handshake owns the connection from here on.
+	conn := tls.Client(rawConn, &tls.Config{
+		ServerName:         serverName,
+		MinVersion:         tls.VersionTLS12,
+		RootCAs:            p.RootCAs,
+		ClientSessionCache: nil,
+	})
+	handshakeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := conn.HandshakeContext(handshakeCtx); err != nil {
+		_ = rawConn.Close()
+		return fmt.Errorf("%w: TLS handshake for %s failed: %v", ErrTLS, serverName, err)
 	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w: site returned HTTP %d", ErrTLS, response.StatusCode)
+	defer func() { _ = conn.Close() }()
+
+	state := conn.ConnectionState()
+	if len(state.PeerCertificates) == 0 {
+		return fmt.Errorf("%w: %s presented no certificate", ErrTLS, serverName)
 	}
-	if response.Header.Get(header) == "" {
-		return fmt.Errorf("%w: response did not come from this installation", ErrTLS)
+	leaf := state.PeerCertificates[0]
+	now := time.Now()
+	if now.After(leaf.NotAfter) {
+		return fmt.Errorf("%w: certificate for %s expired on %s", ErrTLS, serverName,
+			leaf.NotAfter.UTC().Format(time.RFC3339))
+	}
+	if now.Before(leaf.NotBefore) {
+		return fmt.Errorf("%w: certificate for %s is not valid before %s", ErrTLS, serverName,
+			leaf.NotBefore.UTC().Format(time.RFC3339))
+	}
+	// crypto/tls already checks these for a client handshake; re-checking keeps
+	// the reason explicit in last_error instead of a generic Handshake failure.
+	if err := leaf.VerifyHostname(serverName); err != nil {
+		return fmt.Errorf("%w: certificate is not valid for %s: %v", ErrTLS, serverName, err)
+	}
+	intermediates := x509.NewCertPool()
+	for _, cert := range state.PeerCertificates[1:] {
+		intermediates.AddCert(cert)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		DNSName:       serverName,
+		Intermediates: intermediates,
+		Roots:         p.RootCAs,
+		CurrentTime:   now,
+	}); err != nil {
+		return fmt.Errorf("%w: certificate chain for %s is not trusted: %v", ErrTLS, serverName, err)
 	}
 	return nil
 }

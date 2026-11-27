@@ -356,7 +356,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 	}
 	tlsProbe := opts.DomainTLS
 	if tlsProbe == nil {
-		tlsProbe = domain.HTTPSTLSProbe{Timeout: 5 * time.Second, RequireHeader: "X-MCP-Hosting"}
+		tlsProbe = domain.HTTPSTLSProbe{Timeout: 5 * time.Second}
 	}
 	domainService = domain.New(domain.Config{
 		Store:           store,
