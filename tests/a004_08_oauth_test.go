@@ -94,7 +94,10 @@ func (h *harness) oauthSetup() (identity.User, identity.Account, string, identit
 	if err != nil {
 		h.t.Fatalf("create account: %v", err)
 	}
-	client, err := h.app.OAuth.RegisterClient(context.Background(), "Test MCP Client", []string{"http://127.0.0.1:7777/callback"})
+	client, err := h.app.OAuth.RegisterClient(context.Background(), identity.RegisterClientParams{
+		Name:         "Test MCP Client",
+		RedirectURIs: []string{"http://127.0.0.1:7777/callback"},
+	})
 	if err != nil {
 		h.t.Fatalf("register client: %v", err)
 	}

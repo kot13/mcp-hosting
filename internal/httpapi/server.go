@@ -507,6 +507,11 @@ func (s *Server) management(scope security.Scope, next http.HandlerFunc) http.Ha
 				s.writeError(w, r, errRateLimited())
 				return
 			}
+			// On the MCP endpoint a 401 must advertise the OAuth resource metadata
+			// (RFC 9728) so a client discovers discovery/DCR without guessing.
+			if r.URL.Path == "/mcp" {
+				w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+s.deps.Config.OAuthIssuer+`/.well-known/oauth-protected-resource"`)
+			}
 			s.writeError(w, r, authErr)
 			return
 		}

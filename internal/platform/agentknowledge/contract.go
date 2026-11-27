@@ -45,6 +45,7 @@ func (p *Package) BundleRules() []string {
 		"hidden files, source maps, nested archives and executable bits are rejected; .well-known/ is allowed",
 		"_api, _forms, _media, _analytics and _platform are reserved roots",
 		"backend/collections.json declares typed collections; backend/forms.json declares the site's forms",
+		"every site must ship a 404 page: provide public/404.html and set routing.not_found to \"404.html\" so unknown paths render a real error page",
 	}
 }
 

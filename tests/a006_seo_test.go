@@ -69,7 +69,19 @@ func TestA006_06_SEOProcessing(t *testing.T) {
 	if sitemap.Status != http.StatusOK {
 		t.Fatalf("sitemap: %d", sitemap.Status)
 	}
+	if ct := sitemap.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/xml") {
+		t.Fatalf("sitemap content type = %q", ct)
+	}
 	body := string(sitemap.Body)
+	// The XML declaration must be the first bytes: an XML comment before it
+	// makes the document unparseable (already-fixed production bug).
+	if !strings.HasPrefix(body, "<?xml") {
+		preview := body
+		if len(preview) > 80 {
+			preview = preview[:80]
+		}
+		t.Fatalf("sitemap does not start with the XML declaration: %q", preview)
+	}
 	for _, want := range []string{"<loc>http://seo-site.localhost/</loc>", "<loc>http://seo-site.localhost/about.html</loc>"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("sitemap misses %s: %s", want, body)

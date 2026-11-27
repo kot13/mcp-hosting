@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "name": "MCP-native Hosting",
+  "public_dir": "public",
+  "routing": {
+    "clean_urls": true,
+    "not_found": "404.html"
+  }
+}

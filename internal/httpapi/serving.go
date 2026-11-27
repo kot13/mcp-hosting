@@ -95,6 +95,16 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 		s.serveReleaseFile(w, r, release, "index.html", http.StatusOK, preview)
 		return
 	}
+	// Canonicalize the explicit index.html URL to its directory form so a site
+	// never exposes the same page under both /index.html and /.
+	if rel == "index.html" {
+		target := "/"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusMovedPermanently)
+		return
+	}
 	if !trailing {
 		if _, exists := release.Index[rel]; exists {
 			s.serveReleaseFile(w, r, release, rel, http.StatusOK, preview)
@@ -134,13 +144,40 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 }
 
 func (s *Server) serveNotFound(w http.ResponseWriter, r *http.Request, release *deploy.Release, preview bool) {
-	if notFound := release.Manifest.NotFoundPath(); notFound != "" {
+	if notFound := release.Manifest.NotFoundPath(); notFound != "" && notFound != "index.html" {
 		if _, exists := release.Index[notFound]; exists {
 			s.serveReleaseFile(w, r, release, notFound, http.StatusNotFound, preview)
 			return
 		}
 	}
-	s.writeError(w, r, errNotFound("page not found"))
+	s.serveDefaultNotFound(w, r, preview)
+}
+
+// serveDefaultNotFound renders a minimal HTML 404 page when a release ships no
+// (usable) not_found page. A custom not_found pointing at index.html is treated
+// as unusable: returning the home page with a 404 status is never correct, and
+// would leak the shell of the site onto an error URL.
+func (s *Server) serveDefaultNotFound(w http.ResponseWriter, r *http.Request, preview bool) {
+	body := `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Not found</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem;color:#1d1d1f;line-height:1.5}code{background:#f0f0f0;padding:.1rem .35rem;border-radius:4px}</style>
+</head><body><h1>404 — page not found</h1><p>The page you requested does not exist.</p></body></html>`
+	header := w.Header()
+	header.Set("Content-Type", "text/html; charset=utf-8")
+	header.Set("X-Content-Type-Options", "nosniff")
+	if preview {
+		header.Set("Cache-Control", "no-store")
+		header.Set("X-Robots-Tag", "noindex, nofollow")
+		header.Set("Referrer-Policy", "no-referrer")
+	} else {
+		header.Set("Cache-Control", "no-cache")
+	}
+	header.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(http.StatusNotFound)
+	if r.Method != http.MethodHead {
+		_, _ = io.WriteString(w, body)
+	}
 }
 
 func (s *Server) serveReleaseFile(w http.ResponseWriter, r *http.Request, release *deploy.Release, rel string, status int, preview bool) {

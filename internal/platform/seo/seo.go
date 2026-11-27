@@ -429,8 +429,11 @@ func writeDerived(path, content string) bool {
 
 func renderSitemap(report Report, publicURL string) string {
 	var builder strings.Builder
-	builder.WriteString(derivedMarker + "\n")
+	// The XML declaration must be the very first bytes of the document: an XML
+	// comment before it makes the file unparseable ("XML or text declaration
+	// not at start of entity"). The derived marker therefore follows it.
 	builder.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
+	builder.WriteString(derivedMarker + "\n")
 	builder.WriteString(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` + "\n")
 	for _, page := range report.Pages {
 		if !page.Indexable {

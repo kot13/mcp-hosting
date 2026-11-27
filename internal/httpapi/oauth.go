@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -65,18 +67,32 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		ClientName   string   `json:"client_name"`
-		RedirectURIs []string `json:"redirect_uris"`
+		ClientName    string   `json:"client_name"`
+		RedirectURIs  []string `json:"redirect_uris"`
+		GrantTypes    []string `json:"grant_types"`
+		ResponseTypes []string `json:"response_types"`
+		TokenAuth     string   `json:"token_endpoint_auth_method"`
+		Scope         string   `json:"scope"`
 	}
-	if apiErr := s.decodeJSON(w, r, &request); apiErr != nil {
+	if apiErr := s.decodeDCRBody(w, r, &request); apiErr != nil {
 		s.writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", apiErr.Message)
 		return
 	}
-	client, err := s.deps.OAuth.RegisterClient(r.Context(), request.ClientName, request.RedirectURIs)
+	client, err := s.deps.OAuth.RegisterClient(r.Context(), identity.RegisterClientParams{
+		Name:          request.ClientName,
+		RedirectURIs:  request.RedirectURIs,
+		GrantTypes:    request.GrantTypes,
+		ResponseTypes: request.ResponseTypes,
+		Scopes:        strings.Fields(request.Scope),
+		TokenAuth:     request.TokenAuth,
+	})
 	if err != nil {
+		// RFC 7591 §3.2.2: registration failures use invalid_client_metadata
+		// (or invalid_redirect_uri), never the generic invalid_request the
+		// domain layer produces for other OAuth endpoints.
 		var protocolErr *identity.OAuthError
 		if errors.As(err, &protocolErr) {
-			s.writeOAuthError(w, protocolErr.Status, protocolErr.Code, protocolErr.Description)
+			s.writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", protocolErr.Description)
 			return
 		}
 		s.writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "client registration failed")
@@ -797,10 +813,45 @@ func (s *Server) handlePortalCreateAccount(w http.ResponseWriter, r *http.Reques
 	http.Redirect(w, r, "/portal?message=Аккаунт+создан", http.StatusFound)
 }
 
-// decodeJSON is the strict JSON body helper used by the OAuth registration
-// endpoint, which follows RFC 7591 error semantics rather than the management
-// error envelope.
+// decodeJSON is the strict JSON body helper for endpoints that reuse the
+// management error envelope (domains, analytics). Unknown fields are rejected.
 func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) *APIError {
 	_, apiErr := s.readJSONBody(w, r, dst)
 	return apiErr
+}
+
+// decodeDCRBody decodes an RFC 7591 dynamic client registration body. Unlike
+// readJSONBody (which enforces DisallowUnknownFields for the management API),
+// DCR is extensible: per RFC 7591 §2 unknown optional metadata fields must be
+// ignored rather than rejected. The size limit and single-object requirement
+// are preserved; semantic validation of the known fields happens in
+// identity.RegisterClient.
+func (s *Server) decodeDCRBody(w http.ResponseWriter, r *http.Request, dst any) *APIError {
+	if r.Body == nil {
+		return errValidation("body", "request body is required")
+	}
+	contentType := r.Header.Get("Content-Type")
+	if contentType != "" && !strings.HasPrefix(strings.ToLower(contentType), "application/json") {
+		return errValidation("Content-Type", "must be application/json")
+	}
+	limited := http.MaxBytesReader(w, r.Body, s.deps.Config.HTTPMaxBodyBytes)
+	body, err := io.ReadAll(limited)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return errTooLarge()
+		}
+		return errValidation("body", "could not be read")
+	}
+	if len(body) == 0 {
+		return errValidation("body", "request body is required")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if err := decoder.Decode(dst); err != nil {
+		return errValidation("body", "is not a valid JSON object for this endpoint")
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errValidation("body", "must contain exactly one JSON object")
+	}
+	return nil
 }

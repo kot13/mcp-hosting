@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "name": "Bad Not Found Site",
+  "public_dir": "public",
+  "routing": {"clean_urls": true, "not_found": "index.html"}
+}

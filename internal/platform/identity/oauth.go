@@ -96,19 +96,73 @@ type Client struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
+// RegisterClientParams carries the RFC 7591 client metadata accepted from a
+// dynamic client registration request.
+type RegisterClientParams struct {
+	Name          string
+	RedirectURIs  []string
+	GrantTypes    []string
+	ResponseTypes []string
+	Scopes        []string
+	TokenAuth     string
+}
+
+// allowedGrantTypes and allowedResponseTypes are the only values the public
+// MCP flow can ever issue; anything else is rejected at registration time so
+// the stored client can never request a grant or response type the token and
+// authorization endpoints do not implement.
+var allowedGrantTypes = map[string]struct{}{"authorization_code": {}, "refresh_token": {}}
+var allowedResponseTypes = map[string]struct{}{"code": {}}
+
 // RegisterClient implements RFC 7591 dynamic client registration for public
-// PKCE clients. No client secret is issued.
-func (o *OAuth) RegisterClient(ctx context.Context, name string, redirectURIs []string) (Client, error) {
-	name = strings.TrimSpace(name)
+// PKCE clients (ADR-0024). token_endpoint_auth_method must be "none" (empty
+// defaults to "none"); a client secret is never issued.
+func (o *OAuth) RegisterClient(ctx context.Context, params RegisterClientParams) (Client, error) {
+	name := strings.TrimSpace(params.Name)
 	if name == "" || len(name) > 200 {
 		return Client{}, oauthError(OAuthInvalidRequest, "client_name is required")
 	}
-	if len(redirectURIs) == 0 || len(redirectURIs) > 10 {
+	if len(params.RedirectURIs) == 0 || len(params.RedirectURIs) > 10 {
 		return Client{}, oauthError(OAuthInvalidRequest, "at least one redirect_uri is required")
 	}
-	for _, uri := range redirectURIs {
+	for _, uri := range params.RedirectURIs {
 		if err := ValidateRedirectURI(uri); err != nil {
 			return Client{}, oauthError(OAuthInvalidRequest, err.Error())
+		}
+	}
+	tokenAuth := strings.TrimSpace(params.TokenAuth)
+	if tokenAuth == "" {
+		tokenAuth = "none"
+	}
+	if tokenAuth != "none" {
+		return Client{}, oauthError(OAuthInvalidRequest, "only public clients are supported (token_endpoint_auth_method must be none)")
+	}
+	grantTypes := params.GrantTypes
+	if len(grantTypes) == 0 {
+		grantTypes = []string{"authorization_code", "refresh_token"}
+	}
+	for _, gt := range grantTypes {
+		if _, ok := allowedGrantTypes[gt]; !ok {
+			return Client{}, oauthError(OAuthInvalidRequest, "unsupported grant_type: "+gt)
+		}
+	}
+	responseTypes := params.ResponseTypes
+	if len(responseTypes) == 0 {
+		responseTypes = []string{"code"}
+	}
+	for _, rt := range responseTypes {
+		if _, ok := allowedResponseTypes[rt]; !ok {
+			return Client{}, oauthError(OAuthInvalidRequest, "unsupported response_type: "+rt)
+		}
+	}
+	scopes := params.Scopes
+	if len(scopes) == 0 {
+		scopes = []string{"sites:read", "sites:write"}
+	}
+	for _, scope := range scopes {
+		parsed, err := security.ParseScope(scope)
+		if err != nil || (parsed != security.ScopeSitesRead && parsed != security.ScopeSitesWrite) {
+			return Client{}, oauthError(OAuthInvalidRequest, "unsupported scope: "+scope)
 		}
 	}
 	clientID, err := newID("mcpc_")
@@ -116,18 +170,18 @@ func (o *OAuth) RegisterClient(ctx context.Context, name string, redirectURIs []
 		return Client{}, err
 	}
 	client := Client{
-		ID: clientID, Name: name, RedirectURIs: redirectURIs,
-		GrantTypes:    []string{"authorization_code", "refresh_token"},
-		ResponseTypes: []string{"code"},
-		Scopes:        []string{"sites:read", "sites:write"},
-		TokenAuth:     "none",
+		ID: clientID, Name: name, RedirectURIs: params.RedirectURIs,
+		GrantTypes:    grantTypes,
+		ResponseTypes: responseTypes,
+		Scopes:        scopes,
+		TokenAuth:     tokenAuth,
 		CreatedAt:     o.cfg.Now().UTC(),
 	}
 	if _, err := o.db.ExecContext(ctx,
 		`INSERT INTO oauth_clients (client_id, client_name, redirect_uris, grant_types, response_types, scopes,
-		   token_endpoint_auth_method, created_at) VALUES (?, ?, ?, ?, ?, ?, 'none', ?)`,
+		   token_endpoint_auth_method, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		client.ID, client.Name, encodeJSON(client.RedirectURIs), encodeJSON(client.GrantTypes),
-		encodeJSON(client.ResponseTypes), encodeJSON(client.Scopes), formatTime(client.CreatedAt)); err != nil {
+		encodeJSON(client.ResponseTypes), encodeJSON(client.Scopes), client.TokenAuth, formatTime(client.CreatedAt)); err != nil {
 		return Client{}, fmt.Errorf("identity: register oauth client: %w", err)
 	}
 	return client, nil

@@ -127,8 +127,66 @@ func TestA002_02_ServingContract(t *testing.T) {
 	}
 }
 
-// TestA002_02_HashedAssetsAreImmutable checks the stronger cache policy for
-// content-hashed build assets (Astro/Vite output).
+// TestA002_02_IndexCanonicalization checks that /index.html permanently
+// redirects to / so a site never exposes the home page under two URLs.
+func TestA002_02_IndexCanonicalization(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Canonical Site", "canonical")
+	host := "canonical.localhost"
+	h.deployBundle(admin, siteID, zipFixture(t, "plain"))
+
+	redirect := h.getNoRedirect(host, "/index.html")
+	if redirect.Status != http.StatusMovedPermanently {
+		t.Fatalf("index.html status = %d body=%s", redirect.Status, redirect)
+	}
+	if location := redirect.Header.Get("Location"); location != "/" {
+		t.Fatalf("index.html redirect location = %q", location)
+	}
+
+	// The canonical root still serves the page directly.
+	root := h.request(http.MethodGet, host, "/", nil)
+	if root.Status != http.StatusOK || !contains(root.Body, `data-fixture="plain"`) {
+		t.Fatalf("root: status=%d body=%s", root.Status, root)
+	}
+}
+
+// TestA002_02_DefaultNotFound checks that a release without a usable not_found
+// page serves a built-in HTML 404, and that not_found pointing at index.html is
+// treated as unusable rather than returning the home page with a 404 status.
+func TestA002_02_DefaultNotFound(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+
+	// No not_found configured: the built-in 404 page is served.
+	no404 := h.newSite(admin, "No 404", "no404")
+	h.deployBundle(admin, no404, zipFixture(t, "without404"))
+	missing := h.request(http.MethodGet, "no404.localhost", "/does-not-exist", nil)
+	if missing.Status != http.StatusNotFound {
+		t.Fatalf("default 404 status = %d", missing.Status)
+	}
+	if ct := missing.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("default 404 content type = %q", ct)
+	}
+	if !contains(missing.Body, "404") || !contains(missing.Body, "page not found") {
+		t.Fatalf("default 404 page not served: %s", missing)
+	}
+	// The home page must not be leaked onto an error URL.
+	if contains(missing.Body, `data-fixture="without404"`) {
+		t.Fatalf("default 404 leaked home page content: %s", missing)
+	}
+
+	// not_found pointing at index.html is ignored in favour of the default 404.
+	bad := h.newSite(admin, "Bad Not Found", "badnotfound")
+	h.deployBundle(admin, bad, zipFixture(t, "badnotfound"))
+	badMissing := h.request(http.MethodGet, "badnotfound.localhost", "/does-not-exist", nil)
+	if badMissing.Status != http.StatusNotFound {
+		t.Fatalf("bad not_found 404 status = %d", badMissing.Status)
+	}
+	if contains(badMissing.Body, `data-fixture="badnotfound"`) {
+		t.Fatalf("not_found=index.html leaked home page: %s", badMissing)
+	}
+}
 func TestA002_02_HashedAssetsAreImmutable(t *testing.T) {
 	h := newHarness(t)
 	admin := h.bootstrapAdmin()

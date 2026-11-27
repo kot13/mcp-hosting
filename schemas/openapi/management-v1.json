@@ -4533,6 +4533,7 @@
           "client_name",
           "redirect_uris"
         ],
+        "additionalProperties": true,
         "properties": {
           "client_name": {
             "type": "string"
@@ -4543,6 +4544,34 @@
               "type": "string",
               "format": "uri"
             }
+          },
+          "grant_types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "authorization_code",
+                "refresh_token"
+              ]
+            }
+          },
+          "response_types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "code"
+              ]
+            }
+          },
+          "token_endpoint_auth_method": {
+            "type": "string",
+            "enum": [
+              "none"
+            ]
+          },
+          "scope": {
+            "type": "string"
           }
         }
       },

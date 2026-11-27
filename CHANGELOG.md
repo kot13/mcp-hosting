@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — production fixes
 
 ### Добавлено
 
@@ -13,6 +13,14 @@
 
 - Compose/Caddy-профиль (`deploy/compose*.yaml`, `deploy/Caddyfile*`, `install.sh`) помечен deprecated и будет удалён в следующем major; local-профиль и контейнерный smoke остаются зелёными.
 - `/internal/tls/ask`, `TLS_ASK_TOKEN`/`TLS_ASK_REQUIRE_PROXY`/`TLS_ASK_HOSTS` заменены in-core gate; env-переменные принимаются как no-op для совместимости `.env`.
+
+### Исправлено
+
+- **OAuth DCR (RFC 7591)**: `/oauth/register` принимает `grant_types`, `response_types`, `token_endpoint_auth_method`, `scope`, игнорирует неизвестные опциональные metadata-поля (отдельный декодер без `DisallowUnknownFields`, не ослабляющий strict-декодер management API), разрешает только публичные клиенты (`token_endpoint_auth_method=none`), сохраняет строгую проверку redirect URI и PKCE.
+- **Sitemap**: сгенерированный `sitemap.xml` больше не начинается с комментария перед XML-декларацией (устраняет `XML or text declaration not at start of entity`); корректный `Content-Type: application/xml`.
+- **Serving**: явный `/index.html` редиректит `301 → /`; релиз без рабочей `not_found`-страницы отдаёт встроенную HTML-404, а `not_found`, указывающий на `index.html`, игнорируется (не возвращает главную со статусом 404).
+- **MCP discovery**: `/mcp` при 401 отдаёт `WWW-Authenticate` с `resource_metadata` (RFC 9728), чтобы клиенты обнаруживали OAuth/DCR без угадывания.
+- **Документация для агента**: правило бандла «каждый сайт содержит `404.html` + `routing.not_found`»; порядок OAuth-подключения MCP-клиента задокументирован.
 
 ## 1.0.0 — self-hosted MVP
 

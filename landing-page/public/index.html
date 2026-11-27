@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MCP-native Hosting — сайты, которыми управляет AI-агент</title>
+    <meta name="description" content="Self-hosted платформа для статических сайтов и декларативного backend: frontend как код, деплой как артефакт, управление через MCP.">
+    <meta name="theme-color" content="#07130f">
+    <link rel="canonical" href="https://lp.demostage.ru/">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/styles.css?v=mobile-20261127">
+    <script defer src="/app.js?v=mobile-20261127"></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "MCP-native Hosting",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux",
+        "description": "Self-hosted платформа для размещения статических сайтов и декларативных backend-возможностей с управлением через MCP.",
+        "license": "https://www.gnu.org/licenses/agpl-3.0.html"
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Перейти к содержанию</a>
+
+    <header class="site-header" data-header>
+      <div class="shell header-inner">
+        <a class="brand" href="#top" aria-label="MCP-native Hosting — на главную">
+          <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span>MCP-native <b>Hosting</b></span>
+        </a>
+        <button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" data-menu-button>
+          <span class="sr-only">Открыть меню</span>
+          <span></span><span></span>
+        </button>
+        <nav class="site-nav" id="site-nav" aria-label="Основная навигация" data-menu>
+          <a href="#how">Как работает</a>
+          <a href="#architecture">Архитектура</a>
+          <a href="#security">Безопасность</a>
+          <a class="nav-cta" href="#quickstart">Быстрый старт</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero" id="top">
+        <div class="hero-grid" aria-hidden="true"></div>
+        <div class="shell hero-layout">
+          <div class="hero-copy" data-reveal>
+            <p class="eyebrow"><span></span> Open source · Self-hosted · MCP-native</p>
+            <h1>Нет CMS —<br><em>нет проблем.</em></h1>
+            <p class="hero-lead">Создавайте frontend любым инструментом, описывайте backend декларативно и публикуйте через AI-агента. Без сборки на сервере, обязательной CMS и отдельного runtime для каждого сайта.</p>
+            <div class="hero-actions">
+              <a class="button button-primary" href="#quickstart">Запустить локально</a>
+              <a class="button button-ghost" href="#architecture">Посмотреть архитектуру</a>
+            </div>
+            <ul class="hero-facts" aria-label="Ключевые свойства">
+              <li><span>01</span> Один Go runtime</li>
+              <li><span>02</span> Открытый Bundle v1</li>
+              <li><span>03</span> OAuth 2.1 для MCP</li>
+            </ul>
+          </div>
+
+          <div class="hero-console" data-reveal data-delay="1">
+            <div class="console-bar">
+              <span class="console-title">agent / publish-site</span>
+              <span class="console-state"><i></i> connected</span>
+            </div>
+            <div class="console-body">
+              <div class="agent-message">
+                <span class="prompt-mark">›</span>
+                <p>Сделай лендинг и опубликуй его на <strong>product.example.com</strong></p>
+              </div>
+              <ol class="pipeline" aria-label="Этапы публикации">
+                <li class="done"><span>01</span><div><b>create_site</b><small>site_7f2a · account scoped</small></div><i>done</i></li>
+                <li class="done"><span>02</span><div><b>prepare_deployment</b><small>bundle.zip · sha256 verified</small></div><i>done</i></li>
+                <li class="done"><span>03</span><div><b>validate_deployment</b><small>0 errors · immutable release</small></div><i>done</i></li>
+                <li class="active"><span>04</span><div><b>publish_deployment</b><small>atomic switch</small></div><i>live</i></li>
+              </ol>
+              <div class="console-result">
+                <span class="result-icon">✓</span>
+                <div><small>Published</small><strong>https://product.example.com</strong></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="shell hero-note" data-reveal>
+          <span>Frontend as Code</span><i></i><span>Backend as Configuration</span><i></i><span>Deployment as Artifact</span><i></i><span>Management as MCP</span>
+        </div>
+      </section>
+
+      <section class="section problem" id="how">
+        <div class="shell">
+          <div class="section-heading" data-reveal>
+            <p class="kicker">Принцип работы</p>
+            <h2>Агент управляет публикацией.<br>Вы владеете кодом.</h2>
+            <p>Платформа оставляет каждому слою одну понятную ответственность — поэтому простой сайт остаётся простым.</p>
+          </div>
+
+          <div class="principles">
+            <article class="principle principle-featured" data-reveal>
+              <div class="principle-top"><span class="principle-icon code-icon">&lt;/&gt;</span><span class="tag">Локально или CI</span></div>
+              <h3>Frontend as Code</h3>
+              <p>Обычные HTML, CSS, JavaScript и assets. Любой фреймворк допустим, пока результат работает в браузере.</p>
+              <div class="mini-files" aria-hidden="true">
+                <span><i></i>index.html</span><span><i></i>styles.css</span><span><i></i>app.js</span>
+              </div>
+            </article>
+            <article class="principle" data-reveal data-delay="1">
+              <div class="principle-top"><span class="principle-icon braces-icon">{ }</span></div>
+              <h3>Backend as Configuration</h3>
+              <p>Типизированные коллекции, формы, медиа и права доступа — декларативно, без произвольного серверного кода.</p>
+            </article>
+            <article class="principle" data-reveal data-delay="2">
+              <div class="principle-top"><span class="principle-icon cube-icon">◇</span></div>
+              <h3>Deployment as Artifact</h3>
+              <p>Готовый Website Bundle проверяется и публикуется атомарно. Неудачный релиз не затрагивает активный сайт.</p>
+            </article>
+            <article class="principle principle-dark" data-reveal>
+              <div class="principle-top"><span class="principle-icon nodes-icon">⌘</span><span class="tag tag-dark">Основной интерфейс</span></div>
+              <h3>Management as MCP</h3>
+              <p>Агент создаёт сайты, публикует релизы, управляет данными и делает rollback через типизированные инструменты.</p>
+              <div class="tool-row" aria-hidden="true"><span>create_site</span><span>publish</span><span>rollback</span></div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section flow-section" id="architecture">
+        <div class="shell">
+          <div class="section-heading compact" data-reveal>
+            <p class="kicker">Архитектура</p>
+            <h2>От промпта до HTTPS —<br>по прозрачному конвейеру</h2>
+          </div>
+          <div class="flow" data-reveal>
+            <div class="flow-card">
+              <span class="flow-index">A</span>
+              <div class="flow-icon agent-icon"><i></i><i></i><i></i></div>
+              <h3>AI-агент</h3>
+              <p>Строит frontend локально и вызывает MCP tools с ограниченными scopes.</p>
+            </div>
+            <div class="flow-connector"><span>MCP + OAuth</span><i></i></div>
+            <div class="flow-card core-card">
+              <span class="flow-index">B</span>
+              <div class="flow-icon core-icon">M</div>
+              <h3>Core runtime</h3>
+              <p>Проверяет tenant, bundle, схему и квоты. Никогда не исполняет код из архива.</p>
+              <div class="core-pills"><span>Default deny</span><span>Atomic publish</span></div>
+            </div>
+            <div class="flow-connector"><span>Website Bundle</span><i></i></div>
+            <div class="flow-card">
+              <span class="flow-index">C</span>
+              <div class="flow-icon globe-icon">◎</div>
+              <h3>Сайт</h3>
+              <p>Статика по HTTPS, публичный Data API и формы в общем защищённом runtime.</p>
+            </div>
+          </div>
+          <div class="architecture-note" data-reveal>
+            <strong>Одна установка. Много независимых сайтов.</strong>
+            <p>Аккаунты владеют сайтами; роли, scopes и принадлежность ресурса проверяются в каждой операции.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="section security" id="security">
+        <div class="shell security-layout">
+          <div class="security-copy" data-reveal>
+            <p class="kicker">Безопасность по умолчанию</p>
+            <h2>Границы доверия<br>встроены в продукт</h2>
+            <p>Мультитенантность здесь не режим и не опция. Изоляция аккаунтов, default deny и безопасная работа с артефактами — архитектурные инварианты.</p>
+            <a class="text-link" href="#quickstart">Посмотреть быстрый старт</a>
+          </div>
+          <div class="security-list">
+            <article data-reveal>
+              <span>01</span><div><h3>Tenant isolation</h3><p>Владелец определяется сервером. Каждая операция проверяет аккаунт, роль и scopes credential.</p></div>
+            </article>
+            <article data-reveal data-delay="1">
+              <span>02</span><div><h3>Bundle не исполняется</h3><p>Сервер только распаковывает, валидирует и публикует готовые браузерные файлы.</p></div>
+            </article>
+            <article data-reveal data-delay="2">
+              <span>03</span><div><h3>OAuth 2.1 + PKCE</h3><p>Делегированная авторизация для MCP; персональные и сервисные токены остаются для CLI и CI.</p></div>
+            </article>
+            <article data-reveal>
+              <span>04</span><div><h3>Fail closed</h3><p>Неизвестный host, недостаточный scope или неподдерживаемая конфигурация отклоняются явно.</p></div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section capabilities">
+        <div class="shell">
+          <div class="section-heading centered" data-reveal>
+            <p class="kicker">В комплекте</p>
+            <h2>Больше, чем раздача статики.<br>Меньше, чем универсальный PaaS.</h2>
+          </div>
+          <div class="capability-grid">
+            <article data-reveal><span class="cap-icon">▦</span><h3>Коллекции</h3><p>Типизированные данные и публичный read API.</p></article>
+            <article data-reveal data-delay="1"><span class="cap-icon">▤</span><h3>Формы</h3><p>Валидация, idempotency и durable submissions.</p></article>
+            <article data-reveal data-delay="2"><span class="cap-icon">◫</span><h3>Медиа</h3><p>Загрузка файлов с квотами и проверкой доступа.</p></article>
+            <article data-reveal><span class="cap-icon">⌕</span><h3>SEO</h3><p>Метаданные, sitemap, robots и технический аудит.</p></article>
+            <article data-reveal data-delay="1"><span class="cap-icon">⌁</span><h3>Аналитика</h3><p>First-party события на стороне сервера с opt-out.</p></article>
+            <article data-reveal data-delay="2"><span class="cap-icon">↶</span><h3>Rollback</h3><p>Возврат к предыдущему immutable release.</p></article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section quickstart" id="quickstart">
+        <div class="shell quickstart-layout">
+          <div class="quickstart-copy" data-reveal>
+            <p class="kicker">Быстрый старт</p>
+            <h2>Поднимите платформу<br>на своём сервере</h2>
+            <p>Два статических бинарника, один каталог данных. Для локального запуска не нужны DNS, внешний S3, SMTP или LLM.</p>
+            <ul>
+              <li><i>✓</i> Linux amd64 / arm64</li>
+              <li><i>✓</i> Self-contained HTTPS или reverse proxy</li>
+              <li><i>✓</i> Полный экспорт и восстановление</li>
+            </ul>
+          </div>
+          <div class="code-window" data-reveal data-delay="1">
+            <div class="code-tabs" role="tablist" aria-label="Вариант запуска">
+              <button type="button" role="tab" aria-selected="true" aria-controls="code-local" id="tab-local" data-code-tab="local">Bare metal</button>
+              <button type="button" role="tab" aria-selected="false" aria-controls="code-docker" id="tab-docker" data-code-tab="docker">Docker</button>
+              <button class="copy-button" type="button" data-copy><span>Копировать</span></button>
+            </div>
+            <pre id="code-local" role="tabpanel" aria-labelledby="tab-local" data-code-panel="local"><code><span class="comment"># Инициализация</span>
+<span class="command">export</span> DATA_DIR=/var/lib/mcp-hosting
+hosting init --data-dir <span class="string">"$DATA_DIR"</span>
+
+<span class="comment"># Запуск Core</span>
+hosting-server &
+
+<span class="comment"># Bootstrap администратора</span>
+hosting bootstrap --json</code></pre>
+            <pre id="code-docker" role="tabpanel" aria-labelledby="tab-docker" data-code-panel="docker" hidden><code><span class="comment"># Локальный запуск через Compose</span>
+docker compose -f deploy/compose.yaml \
+  up -d --build --wait
+
+<span class="comment"># Bootstrap администратора</span>
+docker compose -f deploy/compose.yaml \
+  exec -T core /hosting bootstrap --json</code></pre>
+            <div class="code-foot"><span><i></i> core ready</span><span>localhost:8080</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="closing">
+        <div class="closing-grid" aria-hidden="true"></div>
+        <div class="shell closing-inner" data-reveal>
+          <p class="eyebrow"><span></span> MCP-native Hosting</p>
+          <h2>Дайте агенту инструменты.<br><em>Сохраните контроль.</em></h2>
+          <p>Открытая платформа для сайтов, которые легко создать, безопасно опубликовать и просто перенести.</p>
+          <a class="button button-primary" href="#quickstart">Начать с быстрого старта</a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="shell footer-inner">
+        <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span><span>MCP-native <b>Hosting</b></span></a>
+        <p>Frontend as Code · Backend as Configuration · Management as MCP</p>
+        <span>Core: AGPL-3.0-only</span>
+      </div>
+    </footer>
+  </body>
+</html>
