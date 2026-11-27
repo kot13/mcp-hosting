@@ -36,7 +36,7 @@
 скачайте архив под вашу архитектуру (amd64):
 
 ```bash
-VERSION=0.1.0
+VERSION=0.1.1
 ARCH=amd64
 curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
   "https://github.com/kot13/mcp-hosting/releases/download/v${VERSION}/mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz"
@@ -224,6 +224,10 @@ sudo -u www-user hosting deploy ./site --site <site_id>
 Бекап: один каталог `$DATA_DIR` (СУБД + сертификаты). Рекомендуется настроить
 `BACKUP_EXTERNAL_DIR`/`BACKUP_KEY` и выносить копию вовне — см.
 [restore.md](restore.md).
+
+Обновление до новой версии — замена двух бинарников и `systemctl restart`
+(миграции применяются автоматически): полная процедура и откат в
+[upgrade.md](upgrade.md).
 
 ---
 

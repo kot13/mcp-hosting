@@ -99,6 +99,12 @@ WantedBy=sockets.target
 - Бекап: один каталог `$DATA_DIR` (СУБД + certs). `hosting backup create` +
   внешний target — как в [restore.md](restore.md).
 
+### Обновление
+
+Обновление = pre-upgrade snapshot → замена двух бинарников → `systemctl restart`.
+Миграции БД применяются автоматически при старте `hosting-server`. Полная
+пошаговая процедура и откат — в [upgrade.md](upgrade.md).
+
 ## 5. Миграция с Compose/Caddy (deprecated)
 
 Compose/Caddy-профиль сохранён рабочим, но больше не развивается. Миграция:

@@ -5,30 +5,88 @@
 - Обновление допускается только с проверенным pre-upgrade snapshot.
 - Обратный откат бинарника разрешён **только** при совместимой схеме БД. Если миграции несовместимы — откат выполняется восстановлением snapshot, а не downgrade.
 - Downgrade платформы после применённых несовместимых миграций запрещён.
+- Миграции БД применяются **автоматически** при старте `hosting-server`; отдельной команды миграции нет.
 
-## Обновление
+## Обновление (bare-metal — рекомендуемый путь)
 
-1. Скачать release bundle, проверить `sha256sum -c SHA256SUMS` и (если есть) подпись.
-2. Сохранить текущий `.env` и pinned `CORE_IMAGE`.
-3. Запустить из каталога установки:
+Актуально для запуска двумя бинарниками (`hosting-server` + `hosting`) под
+systemd (ADR-0030). См. [bare-metal.md](bare-metal.md) и
+[ubuntu-22.04-nginx.md](ubuntu-22.04-nginx.md).
+
+1. Создать pre-upgrade snapshot и зафиксировать текущую версию:
+
    ```bash
-   ./install.sh --upgrade
+   sudo -u www-user hosting backup create
+   sudo -u www-user hosting version
    ```
-   Скрипт создаёт snapshot (`hosting backup create`), затем подтягивает образ и перезапускает compose с ожиданием readiness.
-4. Проверить:
+
+2. Скачать release bundle нужной версии и проверить контрольную сумму:
+
    ```bash
-   docker compose --project-name mcp-hosting exec -T core /hosting status --json
-   docker compose --project-name mcp-hosting exec -T core /hosting doctor --json
-   curl -fsS https://<management>/readyz
+   VERSION=0.1.1
+   ARCH=amd64   # или arm64
+   cd /tmp
+   curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
+     "https://github.com/kot13/mcp-hosting/releases/download/v${VERSION}/mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz"
+   curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz.sha256" \
+     "https://github.com/kot13/mcp-hosting/releases/download/v${VERSION}/mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz.sha256"
+   sha256sum -c "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz.sha256"
    ```
-   `doctor` не должен показывать `warnings` с `no_backup`/`low_disk_space`; `status` — `backup_state=verified` при настроенном внешнем target.
-5. Проверить публичный сайт, форму и MCP `get_capabilities`.
+
+3. Заменить оба бинарника (конфиг `config.json` и каталог данных не трогаются):
+
+   ```bash
+   sudo mkdir -p /opt/mcp-hosting
+   sudo tar -xzf "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
+     -C /opt/mcp-hosting --strip-components=1
+   sudo install -m 0755 /opt/mcp-hosting/bin/hosting-server /usr/local/bin/hosting-server
+   sudo install -m 0755 /opt/mcp-hosting/bin/hosting           /usr/local/bin/hosting
+   ```
+
+   > Если привилегии на bind :80/:443 давались через
+   > `sudo setcap 'cap_net_bind_service=+ep'`, повторите setcap после замены
+   > бинарника. В системе, где используется
+   > `AmbientCapabilities=CAP_NET_BIND_SERVICE` в systemd unit, ничего делать не
+   > нужно (переживает обновление).
+
+4. Перезапустить сервис — миграции применяются при старте:
+
+   ```bash
+   sudo systemctl restart mcp-hosting
+   ```
+
+5. Проверить:
+
+   ```bash
+   sudo -u www-user hosting version
+   sudo -u www-user hosting doctor --json   # готовность, миграции, диск, backup
+   sudo -u www-user hosting healthcheck --url http://127.0.0.1:8080/readyz --host <management-host>
+   sudo systemctl status mcp-hosting --no-pager
+   ```
+
+   `doctor` не должен показывать `migration_error`; `bootstrapped=true`. Проверить
+   публичный сайт, форму и MCP `get_capabilities`.
+
+## Обновление (Compose/Caddy — deprecated)
+
+Compose/Caddy-профиль больше не развивается (ADR-0030), но остаётся рабочим.
+Обновление прежним способом:
+
+```bash
+./install.sh --upgrade
+# затем:
+docker compose --project-name mcp-hosting exec -T core /hosting doctor --json
+```
+
+Рекомендуется мигрировать на bare-metal (см. секцию «Миграция» в
+[bare-metal.md](bare-metal.md)) вместо дальнейшей эксплуатации Compose.
 
 ## Если обновление не стало ready
 
-1. Не удалять volumes и не запускать `down -v`.
-2. Собрать `docker compose logs core` (без токенов) и `status --json`.
-3. Если схема совместима с предыдущей версией: вернуть прежний `CORE_IMAGE` (digest) и выполнить `docker compose up -d --wait`. Убедиться, что миграции не применялись: сравнить `schema_version` в `doctor`.
+1. Не удалять каталог данных (`/var/lib/mcp-hosting`) и не удалять volumes.
+2. Собрать логи без токенов: `journalctl -u mcp-hosting -n 200` и `doctor --json`.
+3. Если схема совместима с предыдущей версией: вернуть прежние бинарники и
+   `sudo systemctl restart mcp-hosting`. Сравнить `schema_version` в `doctor`.
 4. Иначе восстановить snapshot по [restore.md](restore.md) на чистый каталог/установку.
 5. Зафиксировать инцидент в release notes и не помечать релиз успешным.
 
