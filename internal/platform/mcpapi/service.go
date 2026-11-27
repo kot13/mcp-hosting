@@ -424,7 +424,7 @@ func sortedValue(value any) any {
 	}
 }
 
-func siteDTO(site model.Site) map[string]any {
+func (s *Service) siteDTO(site model.Site) map[string]any {
 	out := map[string]any{
 		"id":            site.ID,
 		"slug":          site.Slug,
@@ -433,7 +433,7 @@ func siteDTO(site model.Site) map[string]any {
 		"account_id":    site.AccountID,
 		"created_at":    site.CreatedAt.UTC().Format(time.RFC3339),
 		"updated_at":    site.UpdatedAt.UTC().Format(time.RFC3339),
-		"potential_url": potentialURL(site.Slug),
+		"potential_url": s.potentialURL(site.Slug),
 	}
 	if site.ActiveDeploymentID != "" {
 		out["active_deployment_id"] = site.ActiveDeploymentID
@@ -493,8 +493,8 @@ func trimValidation(report any) any {
 	return object
 }
 
-func potentialURL(slug string) string {
-	return "http://" + slug + ".localhost:8080"
+func (s *Service) potentialURL(slug string) string {
+	return s.deps.Config.SiteURL(slug)
 }
 
 var _ = fmt.Sprintf

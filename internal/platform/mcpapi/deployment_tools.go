@@ -144,8 +144,8 @@ func (s *Service) registerDeploymentTools(server *mcp.Server, principal security
 		return map[string]any{
 			"site_id":    in.SiteID,
 			"deployment": deploymentDTO(dep),
-			"site":       siteDTO(activatedSite),
-			"url":        potentialURL(activatedSite.Slug),
+			"site":       s.siteDTO(activatedSite),
+			"url":        s.potentialURL(activatedSite.Slug),
 			"hint":       "verify with a real HTTP GET of the URL before reporting success",
 		}, nil
 	})
@@ -168,8 +168,8 @@ func (s *Service) registerDeploymentTools(server *mcp.Server, principal security
 		return map[string]any{
 			"site_id":    in.SiteID,
 			"deployment": deploymentDTO(dep),
-			"site":       siteDTO(activatedSite),
-			"url":        potentialURL(activatedSite.Slug),
+			"site":       s.siteDTO(activatedSite),
+			"url":        s.potentialURL(activatedSite.Slug),
 		}, nil
 	})
 }
