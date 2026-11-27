@@ -23,7 +23,7 @@ systemd (ADR-0030). См. [bare-metal.md](bare-metal.md) и
 2. Скачать release bundle нужной версии и проверить контрольную сумму:
 
    ```bash
-   VERSION=0.1.1
+   VERSION=0.1.2
    ARCH=amd64   # или arm64
    cd /tmp
    curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
@@ -66,6 +66,19 @@ systemd (ADR-0030). См. [bare-metal.md](bare-metal.md) и
 
    `doctor` не должен показывать `migration_error`; `bootstrapped=true`. Проверить
    публичный сайт, форму и MCP `get_capabilities`.
+
+   Обновление с 0.1.1 на 0.1.2 добавляет миграцию `0006`. Перед шагом 4
+   проверьте, что ни у одного сайта нет нескольких `active` доменов (ADR-0032):
+
+   ```bash
+   sudo -u www-user sqlite3 /var/lib/mcp-hosting/platform.db \
+     "SELECT site_id, COUNT(*) FROM domains WHERE status='active' GROUP BY site_id HAVING COUNT(*)>1;"
+   ```
+
+   Пустой результат — обновляться можно как обычно. Если строки есть, оставьте
+   по одному `active` домену на сайт до перезапуска, иначе старт остановится на
+   миграции. После обновления у каждого сайта один публичный адрес: активный
+   custom-домен **или** `<slug>.<site_base_domain>`, но не оба.
 
 ## Обновление (Compose/Caddy — deprecated)
 

@@ -17,8 +17,8 @@ runbooks по эксплуатации — в [runbooks/](runbooks/).
 плюс каталог данных, без Docker/Compose/Caddy.
 
 ```bash
-# Скачать релиз (пример v0.1.1, amd64)
-VERSION=0.1.1; ARCH=amd64
+# Скачать релиз (пример v0.1.2, amd64)
+VERSION=0.1.2; ARCH=amd64
 curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
   "https://github.com/<owner>/<repo>/releases/download/v${VERSION}/mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz"
 sha256sum -c "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz.sha256"
