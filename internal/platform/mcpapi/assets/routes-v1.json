@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcp-hosting.local/schemas/routes/v1.schema.json",
+  "title": "Dynamic routes schema v1",
+  "description": "Declarative dynamic routes carried by a Website Bundle (backend/routes.json). A route binds a canonical URL to named declarative queries over site collections and an html/template (go-html-v1) page. Strict: unknown fields, versions, aliases and expressions are rejected; the server never executes code from the bundle.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "template_engine",
+    "routes"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "template_engine": {
+      "const": "go-html-v1"
+    },
+    "routes": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/route"
+      }
+    }
+  },
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "path",
+        "template"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "path": {
+          "$ref": "#/$defs/path"
+        },
+        "template": {
+          "$ref": "#/$defs/template"
+        },
+        "query_parameters": {
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "$ref": "#/$defs/query_parameter"
+          }
+        },
+        "queries": {
+          "type": "object",
+          "maxProperties": 5,
+          "additionalProperties": {
+            "$ref": "#/$defs/query"
+          }
+        },
+        "sitemap": {
+          "$ref": "#/$defs/sitemap"
+        }
+      }
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "Absolute canonical site path: / or /segment/{param}/.../ with a trailing slash. Parameters occupy a whole segment; literals and values are ASCII unreserved slug characters [A-Za-z0-9_-]{1,128}. At most 8 segments and 4 params."
+    },
+    "template": {
+      "type": "string",
+      "description": "Path relative to templates/, only pages/*.html (nested subdirectories allowed under canonical path validation)."
+    },
+    "query_parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "boolean"
+          ]
+        },
+        "default": {},
+        "min": {
+          "type": "integer"
+        },
+        "max": {
+          "type": "integer"
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "query": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "collection",
+        "mode",
+        "fields"
+      ],
+      "properties": {
+        "collection": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,62}$"
+        },
+        "mode": {
+          "enum": [
+            "one",
+            "many"
+          ]
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "filter": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/filter_value"
+          }
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "sort": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "pagination": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "page_size",
+            "parameter"
+          ],
+          "properties": {
+            "type": {
+              "const": "page"
+            },
+            "page_size": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "parameter": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "filter_value": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/binding"
+        },
+        {
+          "type": [
+            "string",
+            "integer",
+            "boolean"
+          ]
+        }
+      ]
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "Reference to a declared route/query parameter or a field of a previously resolved one query, e.g. route.slug, query.page, queries.category.id."
+        },
+        "optional": {
+          "type": "boolean"
+        }
+      }
+    },
+    "sitemap": {
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "query",
+            "params"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

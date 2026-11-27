@@ -117,6 +117,7 @@ func TestA004_07_EmbeddedResourcesMatchRepo(t *testing.T) {
 	pairs := map[string]string{
 		"internal/platform/mcpapi/assets/bundle-v1.json":               "schemas/website-bundle/manifest-v1.schema.json",
 		"internal/platform/mcpapi/assets/collections-v1.json":          "schemas/collections/v1.schema.json",
+		"internal/platform/mcpapi/assets/routes-v1.json":               "schemas/routes/v1.schema.json",
 		"internal/platform/mcpapi/assets/openapi-management-v1.json":   "schemas/openapi/management-v1.json",
 		"internal/platform/mcpapi/assets/development-contract-v1.json": "schemas/development-contract-v1.schema.json",
 	}

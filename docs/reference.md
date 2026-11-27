@@ -266,6 +266,35 @@ hosting backup restore --id bak_... --target-dir /srv/restored
 - **Эксплуатация**: `GET /management/v1/usage`, `GET /sites/{id}/logs`, MCP
   `get_usage`, `get_logs`.
 
+## Динамические страницы (010)
+
+Опциональная capability `core.dynamic_pages`: серверный рендеринг HTML из коллекций
+по декларативному описанию маршрутов. Пользовательский код не исполняется; см.
+[ADR-0032](adr/0032-dynamic-pages-declarative-ssr.md).
+
+- **Bundle**: `manifest.json` → `"backend": {"routes": "backend/routes.json"}`;
+  приватные шаблоны в `templates/pages/*.html` и `templates/partials/*.html`.
+  `templates/` и `backend/` не отдаются по HTTP.
+- **Маршруты**: `schemas/routes/v1.schema.json`, `template_engine: "go-html-v1"`.
+  Путь — канонический `/segment/{param}/.../`; slug `[A-Za-z0-9_-]{1,128}`;
+  ≤8 сегментов и ≤4 параметров; пересечения маршрутов и reserved-путей запрещены.
+- **Запросы**: `one`/`many`, проекция из `public_read.fields`, фильтры только
+  публичные и `filterable`, сортировка — `sortable`, `one` требует уникальный
+  поиск. Bindings `route.*`/`query.*`/`queries.<alias>.<field>` образуют DAG.
+- **Шаблоны**: позитивный AST-allowlist; запрещены `call`, `printf`, `html`, `js`,
+  `urlquery`, присваивание, `break/continue`, вложенные `range`, рекурсия,
+  динамические имена шаблонов. Экранирование контекстное, raw-HTML из данных нет.
+- **Функции**: `money`, `number`, `date`, `upper`, `lower`, `truncate`, `default`,
+  `mediaURL`, `assetURL`, `url`, `pageURL` + безопасные builtins.
+- **Home page**: либо `public/index.html`, либо один маршрут `/` — ровно одно.
+- **HTTP**: только GET/HEAD (`405` иначе), `301` на канонический путь, `400` для
+  неверных query-параметров, `no-store`, непротекающий 404.
+- **Sitemap**: `/sitemap.xml` объединяет static и dynamic записи из живых данных;
+  переполнение — `503`.
+- **Публикация**: маршруты перепроверяются против действующей схемы и публичной
+  политики; несовместимость → `dynamic_incompatible`, несовместимый rollback
+  отклоняется.
+
 ---
 
 ## Конфигурация

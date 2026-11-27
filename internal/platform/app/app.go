@@ -29,6 +29,7 @@ import (
 	"mcp-hosting/internal/platform/dataapi"
 	"mcp-hosting/internal/platform/deploy"
 	"mcp-hosting/internal/platform/domain"
+	"mcp-hosting/internal/platform/dynamic/routes"
 	"mcp-hosting/internal/platform/formsapi"
 	"mcp-hosting/internal/platform/identity"
 	"mcp-hosting/internal/platform/ids"
@@ -38,6 +39,7 @@ import (
 	"mcp-hosting/internal/platform/notify"
 	"mcp-hosting/internal/platform/ops"
 	"mcp-hosting/internal/platform/preview"
+	"mcp-hosting/internal/platform/schemacontract"
 	"mcp-hosting/internal/platform/seo"
 	"mcp-hosting/internal/platform/site"
 	"mcp-hosting/internal/platform/sitedb"
@@ -265,6 +267,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		return nil, fmt.Errorf("app: content service: %w", err)
 	}
 	deployments.SetSchemaIntegrator(contentService)
+	deployments.SetDynamicChecker(dynamicChecker{content: contentService})
 
 	dataService, err := dataapi.New(dataapi.Config{
 		Manager:   siteDatabases,
@@ -699,4 +702,42 @@ func (a *App) Close() error {
 		_ = a.Analytics.Close()
 	}
 	return a.Store.Close()
+}
+
+// dynamicChecker re-validates a release's declarative routes against the site's
+// current effective schema and public access policy (FR-270/272/273).
+type dynamicChecker struct {
+	content *content.Service
+}
+
+func (c dynamicChecker) CheckRoutes(ctx context.Context, siteID string, body, desiredSchema []byte) error {
+	doc, issues := routes.Parse(body, 64<<10)
+	for _, issue := range issues {
+		if issue.Severity == "error" {
+			return fmt.Errorf("dynamic routes are invalid: %s", issue.Code)
+		}
+	}
+	// Validation checks against the schema that becomes effective at publish
+	// (the bundle declaration) when one is supplied; otherwise the current
+	// effective schema (FR-270).
+	var schema *schemacontract.Schema
+	if len(desiredSchema) > 0 {
+		parsed, problems := schemacontract.Parse(desiredSchema)
+		if len(problems) > 0 {
+			return fmt.Errorf("dynamic routes: bundle schema is invalid")
+		}
+		schema = parsed
+	} else {
+		revision, err := c.content.Schema(ctx, siteID)
+		if err != nil {
+			return fmt.Errorf("dynamic routes: effective schema unavailable: %w", err)
+		}
+		schema = revision.Schema
+	}
+	for _, issue := range routes.CheckAgainstSchema(doc, schema) {
+		if issue.Severity == "error" {
+			return fmt.Errorf("dynamic routes are incompatible: %s", issue.Code)
+		}
+	}
+	return nil
 }

@@ -92,7 +92,16 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 	rel := strings.TrimPrefix(cleaned, "/")
 
 	if rel == "" {
-		s.serveReleaseFile(w, r, release, "index.html", http.StatusOK, preview)
+		// The home page is either a static index.html or an explicit dynamic "/"
+		// route (FR-248); the bundle validator guarantees exactly one.
+		if _, ok := release.Index["index.html"]; ok {
+			s.serveReleaseFile(w, r, release, "index.html", http.StatusOK, preview)
+			return
+		}
+		if s.serveDynamic(w, r, release, "/", preview) {
+			return
+		}
+		s.serveNotFound(w, r, release, preview)
 		return
 	}
 	// Canonicalize the explicit index.html URL to its directory form so a site
@@ -113,6 +122,13 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 		// Derived files (sitemap.xml, robots.txt) are generated after upload and
 		// therefore are not part of the original file index.
 		if rel == "sitemap.xml" || rel == "robots.txt" {
+			// A dynamic release contributes current-data sitemap entries on top
+			// of the static ones (FR-276/277); it is computed per request.
+			if rel == "sitemap.xml" {
+				if s.serveDynamicSitemap(w, r, release, preview) {
+					return
+				}
+			}
 			for _, root := range []string{release.OverlayDir, release.PublicDir} {
 				if root == "" {
 					continue
@@ -139,6 +155,15 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 			http.Redirect(w, r, target, http.StatusMovedPermanently)
 			return
 		}
+	}
+	// Dynamic routes are consulted only after the static/clean URL contract
+	// misses; a matched route owns the path even when it renders 404 (FR-251).
+	dynamicPath := cleaned
+	if trailing && cleaned != "/" {
+		dynamicPath = cleaned + "/"
+	}
+	if s.serveDynamic(w, r, release, dynamicPath, preview) {
+		return
 	}
 	s.serveNotFound(w, r, release, preview)
 }

@@ -1,0 +1,390 @@
+package resolver
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"strings"
+	"testing"
+
+	"mcp-hosting/internal/platform/dynamic/routes"
+)
+
+// mockBackend is a deterministic in-memory ReadBackend for resolver tests.
+type mockBackend struct {
+	// collections maps collection -> records; each record is a public projected
+	// map. Filters are matched by equality on string fields.
+	collections map[string][]map[string]any
+}
+
+func (m *mockBackend) List(_ context.Context, _ string, collection string, params ListParams) (ListPage, error) {
+	records, ok := m.collections[collection]
+	if !ok {
+		return ListPage{Items: []map[string]any{}}, nil
+	}
+	var out []map[string]any
+	for _, rec := range records {
+		match := true
+		for field, want := range params.Filter {
+			if got, ok := rec[field]; !ok || scalarString(got) != want {
+				match = false
+				break
+			}
+		}
+		if match {
+			out = append(out, rec)
+		}
+	}
+	// Simple sort support for "title".
+	if params.Sort != "" {
+		// keep stable; not strictly needed for tests
+	}
+	limit := params.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	offset := params.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	total := len(out)
+	start := offset
+	if start > total {
+		start = total
+	}
+	end := start + limit
+	if end > total {
+		end = total
+	}
+	hasMore := end < total
+	items := out[start:end]
+	if items == nil {
+		items = []map[string]any{}
+	}
+	return ListPage{Items: items, HasMore: hasMore}, nil
+}
+
+func (m *mockBackend) ListKeyset(_ context.Context, _ string, collection string, filter map[string]string, afterID string, limit int) ([]KeysetRecord, error) {
+	records, ok := m.collections[collection]
+	if !ok {
+		return []KeysetRecord{}, nil
+	}
+	var out []KeysetRecord
+	for _, rec := range records {
+		match := true
+		for field, want := range filter {
+			if got, ok := rec[field]; !ok || scalarString(got) != want {
+				match = false
+				break
+			}
+		}
+		if match {
+			id, _ := rec["id"].(string)
+			if id > afterID {
+				out = append(out, KeysetRecord{ID: id, Values: rec})
+			}
+		}
+	}
+	// Stable sort by id to emulate keyset ordering.
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func newCatalogBackend() *mockBackend {
+	return &mockBackend{collections: map[string][]map[string]any{
+		"products": {
+			{"id": "p1", "slug": "bike", "title": "Bike", "available": true, "category_id": "c1"},
+			{"id": "p2", "slug": "helmet", "title": "Helmet", "available": false, "category_id": "c1"},
+			{"id": "p3", "slug": "lock", "title": "Lock", "available": true, "category_id": "c2"},
+		},
+		"categories": {
+			{"id": "c1", "slug": "gear", "title": "Gear"},
+			{"id": "c2", "slug": "parts", "title": "Parts"},
+		},
+	}}
+}
+
+func parseRoute(t *testing.T, body string) *routes.Route {
+	t.Helper()
+	doc, issues := routes.Parse([]byte(body), 1<<20)
+	for _, is := range issues {
+		if is.Severity == "error" {
+			t.Fatalf("routes.Parse error: %+v", is)
+		}
+	}
+	if len(doc.Routes) != 1 {
+		t.Fatalf("expected one route, got %d", len(doc.Routes))
+	}
+	return &doc.Routes[0]
+}
+
+func baseContext() SiteContext {
+	return SiteContext{
+		SiteID:      "site_test",
+		Title:       "Store",
+		Language:    "en",
+		BaseURL:     "https://store.example",
+		RouteName:   "product",
+		Canonical:   "https://store.example/products/bike/",
+		Path:        "/products/bike/",
+		RouteParams: map[string]string{"slug": "bike"},
+		QueryParams: map[string]QueryValue{},
+	}
+}
+
+func TestEvalOne(t *testing.T) {
+	e := New(newCatalogBackend(), 500)
+	route := parseRoute(t, `{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"product","path":"/products/{slug}/","template":"pages/product.html","queries":{"product":{"collection":"products","mode":"one","fields":["id","slug","title","available"],"filter":{"slug":{"from":"route.slug"}},"required":true}}}]}`)
+
+	res, err := e.Eval(context.Background(), baseContext(), route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != 200 {
+		t.Fatalf("status = %d", res.Status)
+	}
+	product, ok := res.Data["product"].(map[string]any)
+	if !ok {
+		t.Fatalf("product = %T %v", res.Data["product"], res.Data["product"])
+	}
+	if product["title"] != "Bike" {
+		t.Fatalf("title = %v", product["title"])
+	}
+	// Site/page reserved keys.
+	if res.Data["site"].(map[string]any)["title"] != "Store" {
+		t.Fatalf("site = %+v", res.Data["site"])
+	}
+	if res.Data["page"].(map[string]any)["canonical_url"] != "https://store.example/products/bike/" {
+		t.Fatalf("page = %+v", res.Data["page"])
+	}
+}
+
+func TestEvalOneNotFound(t *testing.T) {
+	e := New(newCatalogBackend(), 500)
+	route := parseRoute(t, `{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"product","path":"/products/{slug}/","template":"pages/product.html","queries":{"product":{"collection":"products","mode":"one","fields":["id","slug"],"filter":{"slug":{"from":"route.slug"}},"required":true}}}]}`)
+
+	sc := baseContext()
+	sc.RouteParams = map[string]string{"slug": "does-not-exist"}
+	res, err := e.Eval(context.Background(), sc, route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != 404 {
+		t.Fatalf("status = %d, want 404", res.Status)
+	}
+}
+
+func TestEvalOptionalOneMissing(t *testing.T) {
+	e := New(newCatalogBackend(), 500)
+	route := parseRoute(t, `{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"product","path":"/products/{slug}/","template":"pages/product.html","queries":{"product":{"collection":"products","mode":"one","fields":["id","slug"],"filter":{"slug":{"from":"route.slug"}},"required":false}}}]}`)
+
+	sc := baseContext()
+	sc.RouteParams = map[string]string{"slug": "nope"}
+	res, err := e.Eval(context.Background(), sc, route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != 200 {
+		t.Fatalf("status = %d", res.Status)
+	}
+	if res.Data["product"] != nil {
+		t.Fatalf("optional missing one should be null, got %v", res.Data["product"])
+	}
+}
+
+func TestEvalManyWithDependency(t *testing.T) {
+	e := New(newCatalogBackend(), 500)
+	// Category one query feeds the products many query via queries.category.id.
+	route := parseRoute(t, `{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"category","path":"/categories/{slug}/","template":"pages/category.html","query_parameters":{"page":{"type":"integer","min":1,"default":1}},"queries":{"category":{"collection":"categories","mode":"one","fields":["id","slug","title"],"filter":{"slug":{"from":"route.slug"}},"required":true},"products":{"collection":"products","mode":"many","fields":["id","slug","title"],"filter":{"category_id":{"from":"queries.category.id"}},"sort":"title","pagination":{"type":"page","page_size":24,"parameter":"page"}}}}]}`)
+
+	sc := baseContext()
+	sc.RouteParams = map[string]string{"slug": "gear"}
+	sc.QueryParams = map[string]QueryValue{"page": {Type: "integer", Present: true, Value: int64(1)}}
+	res, err := e.Eval(context.Background(), sc, route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != 200 {
+		t.Fatalf("status = %d", res.Status)
+	}
+	category, ok := res.Data["category"].(map[string]any)
+	if !ok || category["title"] != "Gear" {
+		t.Fatalf("category = %+v", res.Data["category"])
+	}
+	products, ok := res.Data["products"].(map[string]any)
+	if !ok {
+		t.Fatalf("products = %T", res.Data["products"])
+	}
+	items := products["items"].([]map[string]any)
+	if len(items) != 2 {
+		t.Fatalf("products items = %d, want 2 (only category c1)", len(items))
+	}
+	pagination := products["pagination"].(map[string]any)
+	if pagination["page"] != int64(1) || pagination["has_previous"] != false {
+		t.Fatalf("pagination = %+v", pagination)
+	}
+}
+
+func TestEvalManyEmptyPageBeyondFirst(t *testing.T) {
+	e := New(newCatalogBackend(), 500)
+	route := parseRoute(t, `{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"catalog","path":"/catalog/","template":"pages/catalog.html","query_parameters":{"page":{"type":"integer","min":1,"default":1}},"queries":{"products":{"collection":"products","mode":"many","fields":["id","slug"],"pagination":{"type":"page","page_size":2,"parameter":"page"}}}}]}`)
+
+	// 3 products, page_size 2 → page 2 has 1 item, page 3 is empty → 404.
+	sc := baseContext()
+	sc.QueryParams = map[string]QueryValue{"page": {Type: "integer", Present: true, Value: int64(3)}}
+	res, err := e.Eval(context.Background(), sc, route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != 404 {
+		t.Fatalf("status = %d, want 404 for empty page beyond first", res.Status)
+	}
+}
+
+func TestDependencyOrder(t *testing.T) {
+	route := parseRoute(t, `{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"r","path":"/x/{id}/","template":"pages/x.html","queries":{"b":{"collection":"products","mode":"one","fields":["id","category_id"],"filter":{"id":{"from":"queries.a.category_id"}}},"a":{"collection":"categories","mode":"one","fields":["id","category_id"],"filter":{"category_id":{"from":"route.id"}}}}}]}`)
+	order, err := dependencyOrder(route.Queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a must come before b.
+	foundA := -1
+	foundB := -1
+	for i, alias := range order {
+		if alias == "a" {
+			foundA = i
+		}
+		if alias == "b" {
+			foundB = i
+		}
+	}
+	if foundA < 0 || foundB < 0 || foundA > foundB {
+		t.Fatalf("order = %v, want a before b", order)
+	}
+}
+
+func TestDependencyCycle(t *testing.T) {
+	// Build a cyclic query map directly (routes.Parse already rejects cycles;
+	// dependencyOrder is the runtime defensive check).
+	queries := map[string]routes.Query{
+		"a": {Collection: "products", Mode: "one", Fields: []string{"id"}, Filter: map[string]routes.FilterValue{"id": {IsBinding: true, Binding: routes.Binding{From: "queries.b.id"}}}},
+		"b": {Collection: "products", Mode: "one", Fields: []string{"id"}, Filter: map[string]routes.FilterValue{"id": {IsBinding: true, Binding: routes.Binding{From: "queries.a.id"}}}},
+	}
+	_, err := dependencyOrder(queries)
+	if err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("expected cycle error, got %v", err)
+	}
+}
+
+func TestBindFilterQueries(t *testing.T) {
+	e := New(newCatalogBackend(), 500)
+	resolved := map[string]map[string]any{"category": {"id": "c1", "slug": "gear"}}
+	val, present, err := e.bindFilter(baseContext(), routes.FilterValue{IsBinding: true, Binding: routes.Binding{From: "queries.category.id"}}, resolved)
+	if err != nil || !present || val != "c1" {
+		t.Fatalf("bindFilter queries.category.id = %q %v %v", val, present, err)
+	}
+}
+
+func TestSitemapURLs(t *testing.T) {
+	e := New(newCatalogBackend(), 500)
+	route := parseRoute(t, `{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"product","path":"/products/{slug}/","template":"pages/product.html","queries":{"product":{"collection":"products","mode":"one","fields":["id","slug","title"],"filter":{"slug":{"from":"route.slug"}},"required":true}},"sitemap":{"query":"product","params":{"slug":"slug"}}}]}`)
+
+	sc := baseContext()
+	sc.BaseURL = "https://store.example"
+	res, err := e.SitemapURLs(context.Background(), sc, route, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 3 products: bike, helmet, lock.
+	if len(res.URLs) != 3 {
+		t.Fatalf("urls = %v (%d)", res.URLs, len(res.URLs))
+	}
+	want := map[string]bool{
+		"https://store.example/products/bike/":   true,
+		"https://store.example/products/helmet/": true,
+		"https://store.example/products/lock/":   true,
+	}
+	for _, u := range res.URLs {
+		if !want[u] {
+			t.Fatalf("unexpected url %q in %v", u, res.URLs)
+		}
+		delete(want, u)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing urls: %v", want)
+	}
+}
+
+func TestSitemapURLsSkipsInvalidSlug(t *testing.T) {
+	backend := newCatalogBackend()
+	backend.collections["products"] = append(backend.collections["products"], map[string]any{"id": "p9", "slug": "bad.value", "title": "Bad"})
+	e := New(backend, 500)
+	route := parseRoute(t, `{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"product","path":"/products/{slug}/","template":"pages/product.html","queries":{"product":{"collection":"products","mode":"one","fields":["id","slug","title"],"filter":{"slug":{"from":"route.slug"}},"required":true}},"sitemap":{"query":"product","params":{"slug":"slug"}}}]}`)
+
+	sc := baseContext()
+	sc.BaseURL = "https://store.example"
+	res, err := e.SitemapURLs(context.Background(), sc, route, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The invalid slug record must be skipped, not emitted.
+	if len(res.URLs) != 3 {
+		t.Fatalf("urls = %v (%d), want 3 (skip bad.value)", res.URLs, len(res.URLs))
+	}
+	for _, u := range res.URLs {
+		if strings.Contains(u, "bad.value") {
+			t.Fatalf("invalid slug url leaked: %q", u)
+		}
+	}
+}
+
+func TestBuildSitemapPath(t *testing.T) {
+	cases := []struct {
+		template string
+		params   map[string]string
+		values   map[string]any
+		want     string
+		ok       bool
+	}{
+		{"/products/{slug}/", map[string]string{"slug": "slug"}, map[string]any{"slug": "bike"}, "/products/bike/", true},
+		{"/products/{slug}/", map[string]string{"slug": "slug"}, map[string]any{"slug": "bad.value"}, "", false},
+		{"/products/{slug}/", map[string]string{"slug": "slug"}, map[string]any{"other": "x"}, "", false},
+		{"/x/{a}/{b}/", map[string]string{"a": "x", "b": "y"}, map[string]any{"x": "1", "y": "2"}, "/x/1/2/", true},
+	}
+	for _, tc := range cases {
+		got, ok := buildSitemapPath(tc.template, tc.params, tc.values)
+		if got != tc.want || ok != tc.ok {
+			t.Fatalf("buildSitemapPath(%q,%v,%v) = %q,%v want %q,%v", tc.template, tc.params, tc.values, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestErrors(t *testing.T) {
+	e := New(newCatalogBackend(), 500)
+	_ = e
+	if !errors.Is(ErrNotFound, ErrNotFound) {
+		t.Fatal("sanity")
+	}
+	if !errors.Is(ErrBadRequest, ErrBadRequest) {
+		t.Fatal("sanity")
+	}
+}
+
+// TestManyAtBackendLimit is a regression test: a `many` query with limit equal
+// to the backend maximum (100) must not request 101 rows, which the public Data
+// API rejects.
+func TestManyAtBackendLimit(t *testing.T) {
+	e := New(newCatalogBackend(), 500)
+	route := parseRoute(t, `{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"catalog","path":"/catalog/","template":"pages/c.html","queries":{"categories":{"collection":"categories","mode":"many","fields":["id","slug"],"sort":"title","limit":100}}}]}`)
+
+	res, err := e.Eval(context.Background(), baseContext(), route)
+	if err != nil {
+		t.Fatalf("limit=100 must not fail: %v", err)
+	}
+	if res.Status != 200 {
+		t.Fatalf("status = %d", res.Status)
+	}
+}

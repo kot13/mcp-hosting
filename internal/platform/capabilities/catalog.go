@@ -131,6 +131,15 @@ func Default() Catalog {
 				Actions:     []string{"core.analytics.report", "core.analytics.configure"},
 			},
 			{
+				ID:      "core.dynamic_pages",
+				Version: "1.0.0",
+				Status:  StatusAvailable,
+				Description: "Declarative collection-driven server-side rendering: dynamic routes (backend/routes.json), " +
+					"a restricted go-html-v1 template profile, bounded query resolution and a dynamic sitemap. " +
+					"The server never executes user code, SQL or arbitrary template engines.",
+				Actions: []string{"core.dynamic_pages.render", "core.dynamic_pages.sitemap"},
+			},
+			{
 				ID:          "core.marketplace",
 				Version:     "0.0.0",
 				Status:      StatusUnavailable,

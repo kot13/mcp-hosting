@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mcp-hosting/internal/platform/capabilities"
 	"net/http"
 	"sort"
 	"strings"
@@ -100,7 +101,7 @@ const mcpProtocolVersion = "2026-07-28"
 
 func (s *Service) developmentContract() map[string]any {
 	kg := s.deps.Knowledge
-	return map[string]any{
+	body := map[string]any{
 		"platform": map[string]any{
 			"version":      s.deps.Version,
 			"commit":       s.deps.Commit,
@@ -138,6 +139,7 @@ func (s *Service) developmentContract() map[string]any {
 			"instructions":       "platform://instructions",
 			"bundle_schema":      "platform://schema/bundle/v1",
 			"collections_schema": "platform://schema/collections/v1",
+			"routes_schema":      "platform://schema/routes/v1",
 			"openapi":            "platform://openapi/management-v1",
 			"example_plain_html": "platform://examples/plain-html",
 			"example_astro":      "platform://examples/astro",
@@ -145,6 +147,32 @@ func (s *Service) developmentContract() map[string]any {
 		},
 		"capabilities": s.capabilitySnapshot(),
 	}
+
+	// Dynamic pages are reported as a concrete feature block only when the
+	// capability is actually available (FR-279); agents never guess from prose.
+	if s.dynamicPagesAvailable() {
+		body["dynamic_pages"] = map[string]any{
+			"supported":             true,
+			"template_engine":       "go-html-v1",
+			"routes_schema_version": 1,
+			"route_parameters":      true,
+			"query_dependencies":    true,
+			"pagination":            true,
+			"dynamic_sitemap":       true,
+			"server_side_code":      false,
+		}
+	}
+	return body
+}
+
+// dynamicPagesAvailable reports whether this build serves dynamic pages.
+func (s *Service) dynamicPagesAvailable() bool {
+	for _, capability := range s.deps.Catalog.Capabilities {
+		if capability.ID == "core.dynamic_pages" {
+			return capability.Status == capabilities.StatusAvailable
+		}
+	}
+	return false
 }
 
 // errorCatalog returns the knowledge base's error codes in the contract's
@@ -553,6 +581,9 @@ func (s *Service) registerResources(server *mcp.Server) {
 		{"platform://instructions", "instructions", "Bootstrap instructions; the development contract is the source of truth.", "text/markdown", func() (string, error) { return kg.Bootstrap(), nil }},
 		{"platform://schema/bundle/v1", "bundle-schema", "Website Bundle v1 format and limits.", "application/json", func() (string, error) {
 			return assets.BundleSchema, nil
+		}},
+		{"platform://schema/routes/v1", "routes-schema", "Dynamic routes schema v1 (JSON Schema 2020-12).", "application/json", func() (string, error) {
+			return assets.RoutesSchema, nil
 		}},
 		{"platform://schema/collections/v1", "collections-schema", "Collections schema v1 (JSON Schema 2020-12).", "application/json", func() (string, error) {
 			return assets.CollectionsSchema, nil

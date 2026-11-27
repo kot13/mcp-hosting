@@ -35,5 +35,6 @@
 | [0029](./0029-analytics-and-ops.md) | First-party аналитика и эксплуатационная видимость | принято |
 | [0030](./0030-certmagic-in-core-no-caddy.md) | CertMagic в Core, отказ от Caddy как runtime-зависимости | предлагается |
 | [0031](./0031-agent-knowledge-and-contract.md) | Единая база знаний агента и расширение development contract | предлагается |
+| [0032](./0032-dynamic-pages-declarative-ssr.md) | Динамические страницы: декларативный SSR на коллекциях, go-html-v1, bounded execution | предлагается |
 
 План и задачи этапа: [docs/plans](../plans/).

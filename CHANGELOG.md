@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.2 — dynamic pages
+
+### Добавлено
+
+- **010 Dynamic pages**: декларативный collection-driven SSR. В `manifest.json` опционально объявляется `backend.routes`; приватный каталог `templates/` (`pages/*.html`, `partials/*.html`) содержит HTML-шаблоны. Платформа не исполняет пользовательский код: сервер рендерит HTML из шаблонов ограниченного профиля `go-html-v1` по декларативным запросам к коллекциям (ADR-0032).
+  - Схема `schemas/routes/v1.schema.json` (+ resource `platform://schema/routes/v1`), строгий DTO, валидация путей/пересечений/циклов/`one`-уникальности.
+  - Общий Public Query Resolver над существующим Data Engine: `one`/`many`, литералы и bindings `route.*`/`query.*`/`queries.<alias>.<field>` с DAG, пагинация без `COUNT`, keyset-итератор для sitemap. Публичная ACL/проекция/media-политика те же, что у `/_api`.
+  - Рендерер: позитивный AST-allowlist, запрет `call`/`printf`/`html`/вложенных `range`/рекурсии/динамических шаблонов, пер-запросные хелперы (`money`/`number`/`date`/`mediaURL`/`assetURL`/`url`/`pageURL`), ограниченный контекст и выход.
+  - Serving: динамические маршруты после static/clean-URL, GET/HEAD, `405`, `301` canonical, типизация query-параметров (`400`), `Cache-Control: no-store`, непротекающие ошибки; preview учитывает префикс.
+  - `/sitemap.xml` объединяет static и dynamic записи, вычисляемые из живых данных; переполнение → `503`.
+  - При publish/rollback динамические маршруты перепроверяются против действующей схемы и публичной политики (`dynamic_incompatible`).
+  - Capability `core.dynamic_pages`; темы базы знаний `dynamic-pages`, `template-syntax`, `route-configuration`, `query-bindings`, `template-functions`, `pagination`, `dynamic-seo`.
+  - Bundle без `backend.routes` не меняется. Home page: либо `public/index.html`, либо один маршрут `/` (не оба).
+
 ## 0.1.1 — production fixes
 
 ### Добавлено

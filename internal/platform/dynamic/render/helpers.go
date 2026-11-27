@@ -1,0 +1,416 @@
+// Package render: request-specific helper functions (FR-262, FR-263).
+//
+// These helpers depend on bounded, immutable per-request presentation data
+// (the release's route registry, the public media allowlist, the preview
+// prefix, the current pagination parameter). They are installed on a CLONE of
+// the cached template registry for the duration of one render and never mutate
+// the cached prototype (FR-260).
+package render
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"mcp-hosting/internal/platform/dynamic/routes"
+)
+
+// HelperContext is the immutable, bounded per-request state used by the
+// context-dependent helpers. It is built once per page request and never
+// shared across requests or written to a cached template.
+type HelperContext struct {
+	// SiteLanguage drives locale-sensitive formatting fallbacks.
+	SiteLanguage string
+	// RouteName is the current route ("" when unknown).
+	RouteName string
+	// Routes is the release route registry, used by url().
+	Routes []routes.Route
+	// PublicMedia is the set of published media ids of this site. Any id not
+	// present resolves to "" (private/missing/foreign media never leak).
+	PublicMedia map[string]struct{}
+	// PreviewPrefix is "" in production and the signed preview path prefix in
+	// preview, e.g. "/_platform/preview/<token>".
+	PreviewPrefix string
+	// PaginationParam is the declared pagination parameter of the current
+	// route ("" when the route has none).
+	PaginationParam string
+	// QueryValues are the validated declared query parameters of the request.
+	QueryValues map[string]string
+}
+
+var (
+	// ErrUnknownCurrency is returned by money for an unsupported ISO code.
+	ErrUnknownCurrency = errors.New("render: unknown currency")
+	// ErrUnknownRoute is returned by url for a name outside the registry.
+	ErrUnknownRoute = errors.New("render: unknown route")
+)
+
+// supportedCurrencies maps ISO 4217 codes to their minor-unit exponent.
+var supportedCurrencies = map[string]int{
+	"RUB": 2, "USD": 2, "EUR": 2, "GBP": 2, "KZT": 2, "BYN": 2,
+	"UAH": 2, "PLN": 2, "TRY": 2, "CHF": 2, "JPY": 0, "CNY": 2,
+}
+
+// currencySymbols gives a deterministic display symbol per currency.
+var currencySymbols = map[string]string{
+	"RUB": "₽", "USD": "$", "EUR": "€", "GBP": "£", "KZT": "₸", "BYN": "Br",
+	"UAH": "₴", "PLN": "zł", "TRY": "₺", "CHF": "CHF", "JPY": "¥", "CNY": "¥",
+}
+
+// mediaIDPattern bounds a media identifier to the platform id shape so a
+// template can never inject a path or URL through mediaURL (FR-265).
+var mediaIDPattern = regexp.MustCompile(`^[a-z]+_[a-z2-7]{10,40}$`)
+
+// mediaURL returns a same-site public media path for an id in the request's
+// public media allowlist, or "" for private/missing/foreign media. It performs
+// no database or network access (helpers are precomputed, FR-262).
+func (h *HelperContext) mediaURL(v any) string {
+	id, ok := v.(string)
+	if !ok || id == "" {
+		return ""
+	}
+	if !mediaIDPattern.MatchString(id) {
+		return ""
+	}
+	if _, public := h.PublicMedia[id]; !public {
+		return ""
+	}
+	return h.PreviewPrefix + "/_media/" + id
+}
+
+// assetURL returns a canonical root-relative path to a static asset of the
+// active/preview release. Traversal, absolute and external URLs are rejected
+// (returns ""), and preview adds the preview prefix.
+func (h *HelperContext) assetURL(v any) string {
+	p, ok := v.(string)
+	if !ok || p == "" {
+		return ""
+	}
+	if strings.ContainsAny(p, "\x00\\") {
+		return ""
+	}
+	if strings.HasPrefix(p, "//") || strings.Contains(p, "://") {
+		return ""
+	}
+	if !strings.HasPrefix(p, "/") {
+		return ""
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." || seg == "." {
+			return ""
+		}
+	}
+	return h.PreviewPrefix + p
+}
+
+// url builds the canonical path of a named route with the given key/value
+// pairs. The exact key set must equal the route's path parameters.
+func (h *HelperContext) url(name string, kv ...any) (string, error) {
+	var route *routes.Route
+	for i := range h.Routes {
+		if h.Routes[i].Name == name {
+			route = &h.Routes[i]
+			break
+		}
+	}
+	if route == nil {
+		return "", fmt.Errorf("%w: %q", ErrUnknownRoute, name)
+	}
+	segments, ok := routes.SplitPath(route.Path)
+	if !ok {
+		return "", fmt.Errorf("render: route %q has an invalid path", name)
+	}
+	if len(kv)%2 != 0 {
+		return "", errors.New("render: url requires key/value pairs")
+	}
+	values := make(map[string]string, len(kv)/2)
+	for i := 0; i < len(kv); i += 2 {
+		key, ok := kv[i].(string)
+		if !ok {
+			return "", errors.New("render: url key must be a string")
+		}
+		values[key] = scalarToString(kv[i+1])
+	}
+	out := "/"
+	for _, seg := range segments {
+		if seg.Param == "" {
+			out += seg.Literal + "/"
+			continue
+		}
+		v, present := values[seg.Param]
+		if !present {
+			return "", fmt.Errorf("render: url %q missing parameter %q", name, seg.Param)
+		}
+		if !routes.ValidSlugValue(v) {
+			return "", fmt.Errorf("render: url %q has an invalid %q value", name, seg.Param)
+		}
+		out += v + "/"
+		delete(values, seg.Param)
+	}
+	if len(values) > 0 {
+		return "", fmt.Errorf("render: url %q has unexpected parameters", name)
+	}
+	return h.PreviewPrefix + out, nil
+}
+
+// pageURL changes the current route's declared pagination parameter by -1/+1,
+// preserving other declared query values and omitting page=1.
+func (h *HelperContext) pageURL(current, delta any) (string, error) {
+	cur, ok := toIntAny(current)
+	if !ok {
+		return "", errors.New("render: pageURL current must be an integer")
+	}
+	d, ok := toIntAny(delta)
+	if !ok || (d != 1 && d != -1) {
+		return "", errors.New("render: pageURL delta must be -1 or 1")
+	}
+	if h.PaginationParam == "" {
+		return "", errors.New("render: pageURL used on a route without pagination")
+	}
+	next := cur + d
+	if next < 1 || next > 1<<31 {
+		return "", errors.New("render: pageURL out of range")
+	}
+	var route *routes.Route
+	for i := range h.Routes {
+		if h.Routes[i].Name == h.RouteName {
+			route = &h.Routes[i]
+			break
+		}
+	}
+	if route == nil {
+		return "", fmt.Errorf("%w: %q", ErrUnknownRoute, h.RouteName)
+	}
+	path := route.Path
+	// Substitute path parameters from the current request where available is
+	// the caller's job; pageURL is only valid on literal routes. This keeps the
+	// helper total and never invents a URL.
+	if strings.Contains(path, "{") {
+		return "", errors.New("render: pageURL requires a literal route")
+	}
+	parts := make([]string, 0, len(h.QueryValues)+1)
+	for key, val := range h.QueryValues {
+		if key == h.PaginationParam || val == "" {
+			continue
+		}
+		parts = append(parts, key+"="+urlQueryEscape(val))
+	}
+	if next > 1 {
+		parts = append(parts, h.PaginationParam+"="+strconv.FormatInt(next, 10))
+	}
+	result := h.PreviewPrefix + path
+	if len(parts) > 0 {
+		sortStrings(parts)
+		result += "?" + strings.Join(parts, "&")
+	}
+	return result, nil
+}
+
+// FuncMap returns the per-request helper functions closing over this context.
+func (h *HelperContext) FuncMap() map[string]any {
+	return map[string]any{
+		"mediaURL": h.mediaURL,
+		"assetURL": h.assetURL,
+		"url":      h.url,
+		"pageURL":  h.pageURL,
+	}
+}
+
+// --- money / number / date (deterministic, no float) ---
+
+// money formats an integer minor-unit amount with the given ISO 4217 currency
+// exactly, without floating point (FR-262).
+func money(minor any, currency any) (string, error) {
+	amount, ok := toInt64Any(minor)
+	if !ok {
+		return "", errors.New("render: money requires an integer minor amount")
+	}
+	code, ok := currency.(string)
+	if !ok {
+		return "", ErrUnknownCurrency
+	}
+	exponent, ok := supportedCurrencies[strings.ToUpper(code)]
+	if !ok {
+		return "", fmt.Errorf("%w: %q", ErrUnknownCurrency, code)
+	}
+	symbol := currencySymbols[strings.ToUpper(code)]
+	negative := amount < 0
+	if negative {
+		amount = -amount
+	}
+	var whole, frac string
+	if exponent == 0 {
+		whole = strconv.FormatInt(amount, 10)
+	} else {
+		div := int64(1)
+		for i := 0; i < exponent; i++ {
+			div *= 10
+		}
+		whole = strconv.FormatInt(amount/div, 10)
+		remainder := amount % div
+		digits := strconv.FormatInt(remainder, 10)
+		for len(digits) < exponent {
+			digits = "0" + digits
+		}
+		frac = digits
+	}
+	whole = groupThousands(whole)
+	out := symbol + whole
+	if frac != "" {
+		out += "," + frac
+	}
+	if negative {
+		out = "−" + out
+	}
+	return out, nil
+}
+
+// number formats an integer or canonical decimal string without float rounding.
+func number(v any) (string, error) {
+	switch t := v.(type) {
+	case int:
+		return groupThousands(strconv.FormatInt(int64(t), 10)), nil
+	case int64:
+		return groupThousands(strconv.FormatInt(t, 10)), nil
+	case string:
+		if t == "" {
+			return "", nil
+		}
+		negative := strings.HasPrefix(t, "-")
+		body := strings.TrimPrefix(t, "-")
+		whole, frac, hasFrac := strings.Cut(body, ".")
+		if !isDigits(whole) || (hasFrac && !isDigits(frac)) {
+			return "", errors.New("render: number requires an integer or decimal string")
+		}
+		out := groupThousands(whole)
+		if hasFrac {
+			out += "." + frac
+		}
+		if negative {
+			out = "-" + out
+		}
+		return out, nil
+	default:
+		return "", errors.New("render: number requires an integer or decimal string")
+	}
+}
+
+// dateFormats is the closed allowlist of supported datetime layouts.
+var dateFormats = map[string]string{
+	"date":     "2006-01-02",
+	"datetime": "2006-01-02 15:04",
+	"iso":      time.RFC3339,
+}
+
+// date formats an RFC3339 UTC timestamp with one of the allowlisted formats.
+func date(v any, format any) (string, error) {
+	raw, ok := v.(string)
+	if !ok || raw == "" {
+		return "", nil
+	}
+	name, _ := format.(string)
+	layout, ok := dateFormats[name]
+	if !ok {
+		return "", fmt.Errorf("render: unsupported date format %q", name)
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return "", errors.New("render: date requires an RFC3339 timestamp")
+	}
+	return parsed.UTC().Format(layout), nil
+}
+
+// --- small helpers ---
+
+func scalarToString(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case int:
+		return strconv.Itoa(t)
+	case int64:
+		return strconv.FormatInt(t, 10)
+	case bool:
+		if t {
+			return "true"
+		}
+		return "false"
+	case nil:
+		return ""
+	default:
+		return fmt.Sprint(t)
+	}
+}
+
+func toIntAny(v any) (int64, bool) { return toInt64Any(v) }
+
+func toInt64Any(v any) (int64, bool) {
+	switch t := v.(type) {
+	case int:
+		return int64(t), true
+	case int64:
+		return t, true
+	case float64:
+		if t != float64(int64(t)) {
+			return 0, false
+		}
+		return int64(t), true
+	default:
+		return 0, false
+	}
+}
+
+func groupThousands(digits string) string {
+	if len(digits) <= 3 {
+		return digits
+	}
+	var b strings.Builder
+	lead := len(digits) % 3
+	if lead > 0 {
+		b.WriteString(digits[:lead])
+	}
+	for i := lead; i < len(digits); i += 3 {
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(digits[i : i+3])
+	}
+	return b.String()
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// urlQueryEscape escapes a query value conservatively.
+func urlQueryEscape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+			continue
+		}
+		fmt.Fprintf(&b, "%%%02X", c)
+	}
+	return b.String()
+}
+
+func sortStrings(s []string) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j] < s[j-1]; j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
+}

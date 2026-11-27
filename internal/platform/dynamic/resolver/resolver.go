@@ -1,0 +1,649 @@
+// Package resolver turns a compiled dynamic route plus typed path/query
+// parameters into a bounded presentation context for the template renderer
+// (FR-253..FR-257, ADR-0032). It performs all reads through an ACL-aware public
+// read backend so SSR, the public Data API and the dynamic sitemap share one
+// projection + predicate + media policy path. It never receives site IDs, SQL,
+// table names or rights from the URL or template; those come from a trusted
+// site/release context.
+package resolver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"mcp-hosting/internal/platform/dynamic/routes"
+)
+
+// ReadBackend is the ACL-aware read service the resolver builds on. It is
+// satisfied by the public Data API service (dataapi.Service): every read
+// already applies public_read.where, the projection `fields` allowlist, and
+// public media resolution.
+type ReadBackend interface {
+	// List returns a public page of records subject to the current policy.
+	List(ctx context.Context, siteID, collection string, params ListParams) (ListPage, error)
+	// ListKeyset returns a bounded, stable-ordered page of public records
+	// starting after cursor. Used by the dynamic sitemap iterator (FR-258).
+	ListKeyset(ctx context.Context, siteID, collection string, filter map[string]string, afterID string, limit int) ([]KeysetRecord, error)
+}
+
+// KeysetRecord is one projected public record plus its stable id.
+type KeysetRecord struct {
+	ID     string
+	Values map[string]any
+}
+
+// ListParams mirrors the public bounded list request.
+type ListParams struct {
+	Filter map[string]string
+	Sort   string
+	Desc   bool
+	Limit  int
+	Offset int
+}
+
+// ListPage is a bounded public page.
+type ListPage struct {
+	Items   []map[string]any
+	HasMore bool
+}
+
+// Context carries the trusted per-request inputs. None of these come from the
+// URL or template except the typed route/query parameters.
+type SiteContext struct {
+	SiteID      string // trusted, from the resolved release, never the URL
+	Title       string
+	Language    string
+	BaseURL     string // verified site origin, never Host/X-Forwarded-Host
+	RouteName   string
+	Canonical   string
+	Path        string
+	Preview     bool
+	RouteParams map[string]string     // typed, slug-validated path parameters
+	QueryParams map[string]QueryValue // typed, declared query parameters
+}
+
+// QueryValue is a typed, declared query-parameter value. The Type field carries
+// the declared type so zero values (false, 0, "") are preserved distinctly from
+// absence.
+type QueryValue struct {
+	Type    string // "string" | "integer" | "boolean"
+	Present bool
+	Value   any // typed: string, int64, bool
+}
+
+// Result is the resolved presentation context for one page.
+type Result struct {
+	// Data holds the top-level template context: .site, .page, .route, .query
+	// and one key per query alias (.alias or .alias.items/.alias.pagination).
+	Data map[string]any
+	// Status is the HTTP status to serve (200, 404, 400).
+	Status int
+	// NotFound is the stable, non-leaking reason description (management only).
+	NotFound string
+}
+
+// ErrNotFound is returned when a required one query has no public result.
+var ErrNotFound = errors.New("resolver: not found")
+
+// ErrBadRequest is returned when a declared query parameter is missing/invalid.
+var ErrBadRequest = errors.New("resolver: invalid request")
+
+// MaxBackendLimit is the highest per-query limit the public Data API accepts
+// (DATA_MAX_LIMIT default). The resolver must never request more than this.
+const MaxBackendLimit = 100
+
+// ErrSitemapLimitExceeded signals the sitemap enumeration reached its bounded
+// row limit without terminating (FR-277): the caller must return 503, never a
+// partial 200.
+var ErrSitemapLimitExceeded = errors.New("resolver: sitemap limit exceeded")
+
+// IterateResult is the outcome of a dynamic sitemap enumeration.
+type IterateResult struct {
+	// URLs are canonical, normalized, deduplicated absolute URLs in stable
+	// order. Empty when the route is not sitemap-enumerable.
+	URLs []string
+}
+
+// SitemapURLs enumerates canonical URLs for a parameterized dynamic route using
+// the stable-id keyset iterator (FR-258, FR-276, FR-277). It applies the same
+// predicate, projection and public policy as SSR lookup, never doing a full SSR
+// per record. maxURLs bounds the returned count; exceeding the internal row
+// budget returns ErrSitemapLimitExceeded.
+func (e *Evaluator) SitemapURLs(ctx context.Context, sc SiteContext, route *routes.Route, maxURLs int) (IterateResult, error) {
+	if route.Sitemap == nil || !route.Sitemap.IsObject {
+		return IterateResult{}, nil
+	}
+	spec := route.Sitemap
+	src, ok := route.Queries[spec.Query]
+	if !ok || src.Mode != "one" {
+		return IterateResult{}, errors.New("resolver: sitemap source must be a one query")
+	}
+
+	// Literal equality filters only (route-param bindings are substituted per
+	// record); query inputs and dependent queries are not supported in v1.
+	literalFilters := map[string]string{}
+	for field, fv := range src.Filter {
+		if fv.IsBinding {
+			continue
+		}
+		literalFilters[field] = scalarString(fv.Literal)
+	}
+
+	// The projection we need: every field named by sitemap.Params plus the
+	// source query's declared projection for validation.
+	neededFields := map[string]struct{}{}
+	for _, field := range spec.Params {
+		neededFields[field] = struct{}{}
+	}
+
+	const chunkSize = 100
+	afterID := ""
+	urls := make([]string, 0, maxURLs)
+	seen := map[string]struct{}{}
+	rows := 0
+
+	for {
+		records, err := e.backend.ListKeyset(ctx, sc.SiteID, src.Collection, literalFilters, afterID, chunkSize)
+		if err != nil {
+			return IterateResult{}, err
+		}
+		if len(records) == 0 {
+			break
+		}
+		afterID = records[len(records)-1].ID
+		for _, rec := range records {
+			rows++
+			if rows > e.maxRows {
+				return IterateResult{}, ErrSitemapLimitExceeded
+			}
+			path, ok := buildSitemapPath(route.Path, spec.Params, rec.Values)
+			if !ok {
+				continue // invalid slug: skip, aggregated warning is the caller's concern
+			}
+			full := sc.BaseURL + path
+			if _, dup := seen[full]; dup {
+				continue
+			}
+			seen[full] = struct{}{}
+			urls = append(urls, full)
+			if len(urls) >= maxURLs {
+				return IterateResult{URLs: urls}, nil
+			}
+		}
+		if len(records) < chunkSize {
+			break
+		}
+	}
+
+	return IterateResult{URLs: urls}, nil
+}
+
+// buildSitemapPath substitutes route params with projected record fields and
+// returns the canonical path. It rejects invalid slug values (returning ok=false)
+// without including the record payload.
+func buildSitemapPath(pathTemplate string, params map[string]string, values map[string]any) (string, bool) {
+	out := pathTemplate
+	for param, field := range params {
+		v, ok := values[field]
+		if !ok {
+			return "", false
+		}
+		s, ok := v.(string)
+		if !ok || !routes.ValidSlugValue(s) {
+			return "", false
+		}
+		out = replaceParam(out, param, s)
+		if out == "" {
+			return "", false
+		}
+	}
+	// Every route param must have been replaced.
+	if strings.Contains(out, "{") {
+		return "", false
+	}
+	return out, true
+}
+
+// replaceParam replaces the whole-segment parameter {name} in a canonical path.
+func replaceParam(path, name, value string) string {
+	return strings.Replace(path, "{"+name+"}", value, 1)
+}
+
+// Evaluator resolves one route against the backend.
+type Evaluator struct {
+	backend ReadBackend
+	// maxRows bounds the total materialized rows across all queries of a page.
+	maxRows int
+}
+
+// New creates an evaluator.
+func New(backend ReadBackend, maxRows int) *Evaluator {
+	if maxRows <= 0 {
+		maxRows = 500
+	}
+	return &Evaluator{backend: backend, maxRows: maxRows}
+}
+
+// siteContextKey builds the reserved .site map.
+func (e *Evaluator) siteContext(sc SiteContext) map[string]any {
+	return map[string]any{
+		"title":    sc.Title,
+		"language": sc.Language,
+		"base_url": sc.BaseURL,
+	}
+}
+
+// pageContext builds the reserved .page map.
+func (e *Evaluator) pageContext(sc SiteContext) map[string]any {
+	return map[string]any{
+		"route_name":    sc.RouteName,
+		"canonical_url": sc.Canonical,
+		"path":          sc.Path,
+		"preview":       sc.Preview,
+	}
+}
+
+// Eval resolves a route to a presentation context. routeParams and queryParams
+// must already be typed and slug-validated by the planner/router. Queries are
+// resolved in dependency (DAG) order so a `queries.<alias>.<field>` binding can
+// reference an already-resolved one query.
+func (e *Evaluator) Eval(ctx context.Context, sc SiteContext, route *routes.Route) (Result, error) {
+	data := map[string]any{
+		"site":  e.siteContext(sc),
+		"page":  e.pageContext(sc),
+		"route": sc.RouteParams,
+		"query": e.queryContext(sc),
+	}
+
+	order, err := dependencyOrder(route.Queries)
+	if err != nil {
+		return Result{}, err
+	}
+	resolved := map[string]map[string]any{} // alias -> projected one record
+	totalRows := 0
+	for _, alias := range order {
+		q := route.Queries[alias]
+		if q.Mode == "one" {
+			record, err := e.resolveOne(ctx, sc, route, q, alias, resolved)
+			if err != nil {
+				if errors.Is(err, ErrNotFound) {
+					if q.Required == nil || *q.Required {
+						return Result{Status: 404, NotFound: "required record not found"}, nil
+					}
+					data[alias] = nil
+					continue
+				}
+				return Result{}, err
+			}
+			data[alias] = record
+			resolved[alias] = record
+			totalRows++
+		} else {
+			page, err := e.resolveMany(ctx, sc, route, q, alias, resolved)
+			if err != nil {
+				if errors.Is(err, ErrNotFound) {
+					// An empty page beyond page 1 is a 404.
+					return Result{Status: 404, NotFound: "page not found"}, nil
+				}
+				return Result{}, err
+			}
+			data[alias] = map[string]any{
+				"items":      page.Items,
+				"pagination": page.Pagination,
+			}
+			totalRows += len(page.Items)
+		}
+		if totalRows > e.maxRows {
+			return Result{}, errors.New("resolver: row budget exceeded")
+		}
+	}
+
+	return Result{Data: data, Status: 200}, nil
+}
+
+// queryContext builds the reserved .query map from declared query parameters.
+// Missing optional params are null; declared defaults have been applied by the
+// router before this point.
+func (e *Evaluator) queryContext(sc SiteContext) map[string]any {
+	out := map[string]any{}
+	for name, v := range sc.QueryParams {
+		if !v.Present {
+			out[name] = nil
+			continue
+		}
+		// The declared type is not re-inspected here; the value is already
+		// typed. We store the raw value.
+		out[name] = v.rawValue()
+	}
+	return out
+}
+
+// rawValue returns the typed scalar for template context.
+func (v QueryValue) rawValue() any {
+	return v.Value
+}
+
+// resolveOne resolves a `one` query: it applies equality filters and expects at
+// most one public record. Uniqueness is enforced by the schema (unique field);
+// more than one match is an integrity error, never a "first match".
+func (e *Evaluator) resolveOne(ctx context.Context, sc SiteContext, route *routes.Route, q routes.Query, alias string, resolved map[string]map[string]any) (map[string]any, error) {
+	filters := map[string]string{}
+	for field, fv := range q.Filter {
+		val, present, err := e.bindFilter(sc, fv, resolved)
+		if err != nil {
+			return nil, err
+		}
+		if !present {
+			// A required binding for a unique one lookup must never be dropped.
+			if fv.IsBinding && !fv.Binding.Optional {
+				return nil, ErrBadRequest
+			}
+			continue
+		}
+		filters[field] = val
+	}
+	if len(filters) == 0 {
+		return nil, errors.New("resolver: one query without an equality filter")
+	}
+
+	page, err := e.backend.List(ctx, sc.SiteID, q.Collection, ListParams{
+		Filter: filters,
+		Limit:  2, // uniqueness lookahead
+		Offset: 0,
+	})
+	if err != nil {
+		return nil, err
+	}
+	switch len(page.Items) {
+	case 0:
+		return nil, ErrNotFound
+	case 1:
+		return projectOne(page.Items[0], q.Fields), nil
+	default:
+		return nil, errors.New("resolver: one query matched multiple records (integrity)")
+	}
+}
+
+// resolveMany resolves a `many` query with pagination metadata.
+func (e *Evaluator) resolveMany(ctx context.Context, sc SiteContext, route *routes.Route, q routes.Query, alias string, resolved map[string]map[string]any) (*manyPage, error) {
+	filters := map[string]string{}
+	for field, fv := range q.Filter {
+		val, present, err := e.bindFilter(sc, fv, resolved)
+		if err != nil {
+			return nil, err
+		}
+		if !present {
+			// A missing optional binding must not broaden the query; a missing
+			// required binding is an error (validated by the router too).
+			if fv.IsBinding && !fv.Binding.Optional {
+				return nil, ErrBadRequest
+			}
+			continue
+		}
+		filters[field] = val
+	}
+
+	pageSize := 20
+	parameter := ""
+	if q.Limit != nil {
+		pageSize = *q.Limit
+	} else if q.Pagination != nil {
+		pageSize = q.Pagination.PageSize
+		parameter = q.Pagination.Parameter
+	}
+
+	// Determine the requested page from the declared pagination parameter.
+	page := int64(1)
+	if parameter != "" {
+		if pv, ok := sc.QueryParams[parameter]; ok && pv.Present {
+			if n, ok := pv.Value.(int64); ok {
+				page = n
+			}
+		}
+	}
+	if page < 1 {
+		return nil, ErrBadRequest
+	}
+	offset := (page - 1) * int64(pageSize)
+	if offset < 0 {
+		return nil, ErrBadRequest
+	}
+
+	// Lookahead one row to detect the next page. The backend caps the limit at
+	// its configured maximum (DATA_MAX_LIMIT, default 100); when page_size is
+	// already at that cap we must not request page_size+1, so has_next falls
+	// back to the backend's own truncation signal.
+	lookahead := pageSize + 1
+	hasNext := false
+	items := []map[string]any(nil)
+	if lookahead <= MaxBackendLimit {
+		pageResp, err := e.backend.List(ctx, sc.SiteID, q.Collection,
+			ListParams{Filter: filters, Sort: q.Sort, Limit: lookahead, Offset: int(offset)})
+		if err != nil {
+			return nil, err
+		}
+		hasNext = len(pageResp.Items) > pageSize
+		items = pageResp.Items
+		if hasNext {
+			items = items[:pageSize]
+		}
+	} else {
+		pageResp, err := e.backend.List(ctx, sc.SiteID, q.Collection,
+			ListParams{Filter: filters, Sort: q.Sort, Limit: pageSize, Offset: int(offset)})
+		if err != nil {
+			return nil, err
+		}
+		items = pageResp.Items
+		hasNext = pageResp.HasMore
+	}
+	if page > 1 && len(items) == 0 {
+		return nil, ErrNotFound // an empty page beyond the first is a 404
+	}
+
+	return &manyPage{
+		Items: items,
+		Pagination: map[string]any{
+			"page":         page,
+			"page_size":    pageSize,
+			"has_next":     hasNext,
+			"has_previous": page > 1,
+		},
+	}, nil
+}
+
+type manyPage struct {
+	Items      []map[string]any
+	Pagination map[string]any
+}
+
+// bindFilter converts a filter value (literal or binding) to its string form
+// for the ACL-aware backend. It resolves route.*, query.* and queries.*.<field>
+// references. The second result is false when the binding has no value (and may
+// be skipped only for explicitly optional bindings).
+func (e *Evaluator) bindFilter(sc SiteContext, fv routes.FilterValue, resolved map[string]map[string]any) (string, bool, error) {
+	if !fv.IsBinding {
+		return scalarString(fv.Literal), true, nil
+	}
+	from := fv.Binding.From
+	if len(from) > 6 && from[:6] == "route." {
+		if v, ok := sc.RouteParams[from[6:]]; ok {
+			return v, true, nil
+		}
+		return "", false, nil
+	}
+	if len(from) > 6 && from[:6] == "query." {
+		if v, ok := sc.QueryParams[from[6:]]; ok && v.Present {
+			return scalarString(v.rawValue()), true, nil
+		}
+		return "", false, nil
+	}
+	if len(from) > 8 && from[:8] == "queries." {
+		rest := from[8:]
+		dot := indexOfDot(rest)
+		if dot < 0 {
+			return "", false, errors.New("resolver: invalid queries binding")
+		}
+		alias, field := rest[:dot], rest[dot+1:]
+		rec, ok := resolved[alias]
+		if !ok {
+			return "", false, errors.New("resolver: queries binding references unresolved alias")
+		}
+		if v, present := rec[field]; present && v != nil {
+			return scalarString(v), true, nil
+		}
+		return "", false, nil
+	}
+	return "", false, errors.New("resolver: invalid binding reference")
+}
+
+func indexOfDot(s string) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '.' {
+			return i
+		}
+	}
+	return -1
+}
+
+func scalarString(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case int64:
+		return fmt.Sprintf("%d", t)
+	case float64:
+		return fmt.Sprintf("%v", t)
+	case bool:
+		if t {
+			return "true"
+		}
+		return "false"
+	default:
+		return fmt.Sprintf("%v", t)
+	}
+}
+
+// projectOne reduces a record to the declared projection, preserving a stable
+// shape for the template. The backend already projected to public fields; this
+// is a defensive subset to the route's declared projection.
+func projectOne(record map[string]any, fields []string) map[string]any {
+	if len(fields) == 0 {
+		return record
+	}
+	out := make(map[string]any, len(fields))
+	for _, f := range fields {
+		if v, ok := record[f]; ok {
+			out[f] = v
+		}
+	}
+	return out
+}
+
+// dependencyOrder returns query aliases in dependency (topological) order with
+// a deterministic lexicographic tie-break. It is the runtime counterpart of the
+// validator's DAG check; the resolver additionally detects cycles defensively.
+func dependencyOrder(queries map[string]routes.Query) ([]string, error) {
+	edges := map[string][]string{}
+	for alias, q := range queries {
+		for _, fv := range q.Filter {
+			if !fv.IsBinding {
+				continue
+			}
+			from := fv.Binding.From
+			if len(from) > 8 && from[:8] == "queries." {
+				dep := aliasOf(from)
+				if dep != "" {
+					edges[alias] = append(edges[alias], dep)
+				}
+			}
+		}
+	}
+	// Deterministic DFS topological sort.
+	const (
+		white = 0
+		gray  = 1
+		black = 2
+	)
+	color := map[string]int{}
+	order := make([]string, 0, len(queries))
+	var visit func(n string) error
+	visit = func(n string) error {
+		color[n] = gray
+		deps := edges[n]
+		sort.Strings(deps)
+		for _, d := range deps {
+			switch color[d] {
+			case gray:
+				return errors.New("resolver: query dependency cycle")
+			case white:
+				if err := visit(d); err != nil {
+					return err
+				}
+			}
+		}
+		color[n] = black
+		order = append(order, n)
+		return nil
+	}
+	names := sortedAliases(queries)
+	for _, n := range names {
+		if color[n] == white {
+			if err := visit(n); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return order, nil
+}
+
+// aliasOf extracts the alias from a queries.<alias>.<field> binding.
+func aliasOf(from string) string {
+	rest := from[8:]
+	dot := indexOfDot(rest)
+	if dot < 0 {
+		return ""
+	}
+	return rest[:dot]
+}
+
+// sortedAliases returns query aliases sorted lexicographically.
+func sortedAliases(queries map[string]routes.Query) []string {
+	names := make([]string, 0, len(queries))
+	for name := range queries {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// DataAPI is the minimal surface of the public Data API the adapter needs. It
+// is satisfied by *dataapi.Service without importing it here, which keeps the
+// resolver free of the transport package.
+type DataAPI interface {
+	List(ctx context.Context, siteID, collection string, params DataAPIParams) (DataAPIPage, error)
+	ListKeyset(ctx context.Context, siteID, collection string, filter map[string]string, afterID string, limit int) ([]DataAPIKeysetRecord, error)
+}
+
+// DataAPIParams mirrors dataapi.Params.
+type DataAPIParams struct {
+	Limit   int
+	Offset  int
+	Sort    string
+	Desc    bool
+	Filters map[string]string
+}
+
+// DataAPIPage mirrors dataapi.Page.
+type DataAPIPage struct {
+	Items   []map[string]any
+	HasMore bool
+}
+
+// DataAPIKeysetRecord mirrors dataapi.KeysetRecord.
+type DataAPIKeysetRecord struct {
+	ID     string
+	Values map[string]any
+}

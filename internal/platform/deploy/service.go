@@ -44,6 +44,12 @@ var (
 	ErrPreviewInvalid   = errors.New("deploy: invalid preview token")
 	ErrIntegrity        = errors.New("deploy: release integrity check failed")
 	ErrInvalidRequest   = errors.New("deploy: invalid request")
+	// ErrDynamicUnavailable is returned when a dynamic release is published or
+	// rolled back while the dynamic_pages capability is not wired.
+	ErrDynamicUnavailable = errors.New("deploy: dynamic_pages is not available")
+	// ErrDynamicIncompatible marks a rollback whose dynamic routes no longer fit
+	// the current schema or access policy (FR-273).
+	ErrDynamicIncompatible = errors.New("deploy: dynamic routes are incompatible with the current schema")
 )
 
 // Store is the persistence port of the deployment service.
@@ -115,6 +121,20 @@ type SchemaIntegrator interface {
 	AbandonSchemaTransition(ctx context.Context, siteID, deploymentID string) error
 }
 
+// DynamicChecker re-validates the declarative dynamic routes of a release
+// (backend/routes.json + templates) against the site's CURRENT effective schema
+// and public access policy. It is consulted at publish and rollback so a
+// release that no longer fits the schema/ACL is rejected (or fails closed)
+// instead of serving a broken page (FR-270, FR-272, FR-273).
+type DynamicChecker interface {
+	// CheckRoutes returns a non-nil error describing the first incompatibility,
+	// or nil when the routes/queries/templates are valid for the current state.
+	// desiredSchema, when non-empty, is the bundle's collections declaration:
+	// validation must check against the schema that will be effective after
+	// publish (FR-270), not only the current one.
+	CheckRoutes(ctx context.Context, siteID string, routes, desiredSchema []byte) error
+}
+
 type Service struct {
 	store      Store
 	signer     *preview.Signer
@@ -124,6 +144,7 @@ type Service struct {
 	uploads    chan struct{}
 	opMu       sync.Mutex
 	integrator SchemaIntegrator
+	dynamic    DynamicChecker
 
 	releasesMu sync.Mutex
 	releases   map[string]*Release
@@ -177,6 +198,25 @@ func New(store Store, signer *preview.Signer, cfg Config) (*Service, error) {
 // services exist (app wiring order: deploy, then content).
 func (s *Service) SetSchemaIntegrator(integrator SchemaIntegrator) {
 	s.integrator = integrator
+}
+
+// SetDynamicChecker installs the port that re-validates dynamic routes against
+// the current schema/ACL at publish and rollback.
+func (s *Service) SetDynamicChecker(checker DynamicChecker) {
+	s.dynamic = checker
+}
+
+// checkDynamicRoutes validates a release's routes against the current schema
+// when the port is installed. A dynamic release without the port is rejected
+// (fail closed): dynamic_pages is not available if the checker is missing.
+func (s *Service) checkDynamicRoutes(ctx context.Context, siteID string, routesJSON, desiredSchema []byte) error {
+	if len(routesJSON) == 0 {
+		return nil
+	}
+	if s.dynamic == nil {
+		return ErrDynamicUnavailable
+	}
+	return s.dynamic.CheckRoutes(ctx, siteID, routesJSON, desiredSchema)
 }
 
 // Idempotency carries the idempotency contract into the domain layer.
@@ -482,6 +522,22 @@ func (s *Service) Validate(ctx context.Context, actor security.Principal, siteID
 		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "release could not be materialized", report, siteDir)
 		return ValidateResult{}, err
 	}
+	// Dynamic templates and routes are part of the immutable release (FR-246,
+	// FR-247): templates materialize into a private dir, routes into a sibling
+	// file, both re-verified on load and never served via HTTP.
+	if len(plan.Templates) > 0 {
+		if _, err := bundle.ExtractTemplates(filepath.Join(releaseDir, "templates"), plan); err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "template materialization failed", report, siteDir)
+			return ValidateResult{}, err
+		}
+	}
+	if len(plan.Routes) > 0 {
+		routesPath := filepath.Join(releaseDir, releaseRoutesFilename)
+		if err := os.WriteFile(routesPath, plan.Routes, 0o640); err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "routes materialization failed", report, siteDir)
+			return ValidateResult{}, err
+		}
+	}
 	bundlePath := filepath.Join(releaseDir, "bundle.zip")
 	if err := os.Rename(uploadPath, bundlePath); err != nil {
 		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "original bundle could not be preserved", report, siteDir)
@@ -492,7 +548,7 @@ func (s *Service) Validate(ctx context.Context, actor security.Principal, siteID
 		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "release index could not be written", report, siteDir)
 		return ValidateResult{}, err
 	}
-	if err := bundle.VerifyRelease(publicDir, index); err != nil {
+	if err := bundle.VerifyDynamicRelease(publicDir, index, report.RoutesRoot); err != nil {
 		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "integrity_failed", "release integrity check failed", report, siteDir)
 		return ValidateResult{}, err
 	}
@@ -512,6 +568,19 @@ func (s *Service) Validate(ctx context.Context, actor security.Principal, siteID
 			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "forms_conflict",
 				"bundle forms declaration is invalid for the effective schema", report, siteDir)
 			return ValidateResult{Deployment: s.reload(ctx, dep.ID), Report: *report}, err
+		}
+	}
+	// Dynamic routes are validated against the effective schema/ACL so the
+	// agent gets a diagnostic report before publish (FR-270).
+	if len(report.DesiredRoutes) > 0 {
+		if err := s.checkDynamicRoutes(ctx, dep.SiteID, report.DesiredRoutes, report.DesiredSchema); err != nil {
+			report.Errors = append(report.Errors, model.ValidationIssue{
+				Code: "query_not_public", Path: "backend/routes.json",
+				Message: "dynamic routes are incompatible with the effective schema or access policy", Severity: "error"})
+			report.Valid = false
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "dynamic_incompatible",
+				"dynamic routes are incompatible with the effective schema", report, siteDir)
+			return ValidateResult{Deployment: s.reload(ctx, dep.ID), Report: *report}, nil
 		}
 	}
 

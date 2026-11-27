@@ -35,11 +35,13 @@ type Manifest struct {
 }
 
 // Backend references backend configuration. Stage 003 supports collections;
-// forms remain reserved for stage 005 and are rejected with
-// capability_unavailable (FR-021, FR-046).
+// forms are reserved for stage 005 (FR-021, FR-046) and routes for stage 010
+// (declarative SSR, ADR-0032). Routes are rejected with capability_unavailable
+// until the dynamic_pages capability is available.
 type Backend struct {
 	Collections string `json:"collections,omitempty"`
 	Forms       string `json:"forms,omitempty"`
+	Routes      string `json:"routes,omitempty"`
 }
 
 // Routing controls clean URL handling and the site 404 page.
@@ -77,6 +79,11 @@ func (m Manifest) NotFoundPath() string {
 		return ""
 	}
 	return m.Routing.NotFound
+}
+
+// SitemapEnabled reports whether the release declares the sitemap feature.
+func (m Manifest) SitemapEnabled() bool {
+	return m.Features != nil && m.Features.Sitemap
 }
 
 // ParseManifest strictly validates a manifest document. Errors are returned as
@@ -128,6 +135,11 @@ func ParseManifest(body []byte, maxBytes int64) (Manifest, []model.ValidationIss
 	if manifest.Backend != nil && strings.TrimSpace(manifest.Backend.Forms) != "" {
 		if manifest.Backend.Forms != "backend/forms.json" {
 			return fail("unsupported_field", `backend.forms must reference "backend/forms.json"`)
+		}
+	}
+	if manifest.Backend != nil && strings.TrimSpace(manifest.Backend.Routes) != "" {
+		if manifest.Backend.Routes != "backend/routes.json" {
+			return fail("unsupported_field", `backend.routes must reference "backend/routes.json"`)
 		}
 	}
 

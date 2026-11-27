@@ -236,6 +236,116 @@ func (s *Service) List(ctx context.Context, siteID, collectionName string, param
 	return Page{Items: projected, Pagination: Pagination{Limit: limit, Offset: offset, HasMore: hasMore}}, nil
 }
 
+// KeysetRecord is one projected public record plus its stable id, used by the
+// dynamic sitemap iterator (FR-258).
+type KeysetRecord struct {
+	ID     string
+	Values map[string]any
+}
+
+// ListKeyset returns a bounded, stable-ordered page of public records starting
+// after a cursor id. It applies the same predicate, projection and public media
+// policy as List, but uses keyset (stable id) pagination rather than offset so
+// a sitemap enumeration stays stable under concurrent writes. The projection is
+// the full public allowlist; callers further subset to a route's declared
+// fields.
+func (s *Service) ListKeyset(ctx context.Context, siteID, collectionName string, filter map[string]string, afterID string, limit int) ([]KeysetRecord, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
+	defer cancel()
+
+	schema, collection, err := s.publicSchema(ctx, siteID, collectionName)
+	if err != nil {
+		return nil, err
+	}
+	_ = schema
+	read := collection.Access.PublicRead
+
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > s.cfg.MaxLimit {
+		return nil, fmt.Errorf("%w: limit must not exceed %d", ErrInvalidPagination, s.cfg.MaxLimit)
+	}
+
+	allowedFilters := toSet(read.Filterable)
+	filters := make([]sitedb.Filter, 0, len(filter))
+	names := make([]string, 0, len(filter))
+	for name := range filter {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if _, ok := allowedFilters[name]; !ok {
+			return nil, fmt.Errorf("%w: %s", ErrUnknownFilter, name)
+		}
+		field, ok := collection.Fields[name]
+		if !ok {
+			if name == "id" {
+				filters = append(filters, sitedb.Filter{Field: name, Value: filter[name]})
+				continue
+			}
+			return nil, fmt.Errorf("%w: %s", ErrUnknownFilter, name)
+		}
+		value, problem := schemacontract.ParseFilterValue(field, filter[name])
+		if problem != nil {
+			return nil, fmt.Errorf("%w: %s", ErrFilterValue, name)
+		}
+		filters = append(filters, sitedb.Filter{Field: name, Value: value})
+	}
+
+	fields := make([]string, 0, len(read.Fields))
+	for _, name := range read.Fields {
+		if name == "id" || name == "created_at" || name == "updated_at" {
+			continue
+		}
+		if _, ok := collection.Fields[name]; !ok {
+			continue
+		}
+		fields = append(fields, name)
+	}
+
+	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer handle.Release()
+
+	query := sitedb.ListQuery{
+		Filters: filters,
+		Where:   read.Where,
+		Limit:   limit,
+		AfterID: afterID,
+		Fields:  fields,
+	}
+	records, err := sitedb.List(ctx, handle.DB, collection, query)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
+	out := make([]KeysetRecord, 0, len(records))
+	fileIDs := make([]string, 0)
+	for _, record := range records {
+		for name, value := range record.Values {
+			if collection.Fields[name].Type == schemacontract.TypeFile {
+				if id, ok := value.(string); ok && id != "" {
+					fileIDs = append(fileIDs, id)
+				}
+			}
+		}
+	}
+	publicFiles, err := s.publicFiles(ctx, handle.DB, fileIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, record := range records {
+		out = append(out, KeysetRecord{
+			ID:     record.ID,
+			Values: project(record.Values, collection, read.Fields, publicFiles),
+		})
+	}
+	return out, nil
+}
+
 // Get returns one public record, 404 when it is hidden or absent.
 func (s *Service) Get(ctx context.Context, siteID, collectionName, recordID string) (map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)

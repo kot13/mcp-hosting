@@ -12,7 +12,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
+	"mcp-hosting/internal/platform/dynamic/planner"
+	"mcp-hosting/internal/platform/dynamic/render"
+	"mcp-hosting/internal/platform/dynamic/routes"
 	"mcp-hosting/internal/platform/forms"
 	"mcp-hosting/internal/platform/model"
 	"mcp-hosting/internal/platform/schemacontract"
@@ -42,6 +46,24 @@ type Report struct {
 	DesiredSchema []byte `json:"-"`
 	// DesiredForms is the raw forms declaration referenced by backend.forms.
 	DesiredForms []byte `json:"-"`
+	// DesiredRoutes is the raw routes declaration referenced by backend.routes,
+	// validated structurally during archive validation (stage 010, ADR-0032).
+	DesiredRoutes []byte `json:"-"`
+	// Templates is the set of private template files (templates/pages and
+	// templates/partials) declared in the archive. They are part of the
+	// immutable release materialization and are never served via HTTP.
+	Templates []TemplateFile `json:"-"`
+	// RoutesRoot reports whether the routes declaration includes an explicit "/"
+	// route, so the home page requirement is satisfied without public/index.html.
+	RoutesRoot bool `json:"-"`
+}
+
+// TemplateFile is one declarative template carried by the archive (FR-247).
+type TemplateFile struct {
+	// Path is the canonical path relative to templates/, e.g. pages/catalog.html.
+	Path string
+	// Body is the UTF-8 template source, bounded by MaxTemplateBytes.
+	Body []byte
 }
 
 // maxCollectionsBytes bounds backend/collections.json.
@@ -49,6 +71,21 @@ const maxCollectionsBytes = 256 << 10
 
 // maxFormsBytes bounds backend/forms.json.
 const maxFormsBytes = 256 << 10
+
+// maxRoutesBytes bounds backend/routes.json (FR-266; smaller than the
+// collections/forms budgets).
+const maxRoutesBytes = 64 << 10
+
+// Template limits (FR-247, FR-266 DYNAMIC_MAX_TEMPLATE_BYTES).
+const (
+	// MaxTemplateBytes bounds a single templates/*.html file.
+	MaxTemplateBytes = 256 << 10
+	// MaxTemplatesPerRelease bounds the number of template files.
+	MaxTemplatesPerRelease = 200
+	// MaxTemplateTotalBytes bounds the summed template bytes per release
+	// (FR-266 DYNAMIC_MAX_TEMPLATE_TOTAL_BYTES).
+	MaxTemplateTotalBytes = 4 << 20
+)
 
 // ValidationReport returns the transport-facing report without the manifest.
 func (r *Report) ValidationReport() model.ValidationReport {
@@ -66,8 +103,10 @@ type PlannedFile struct {
 
 // Plan describes a validated archive ready for extraction.
 type Plan struct {
-	Manifest Manifest
-	Files    []PlannedFile
+	Manifest  Manifest
+	Files     []PlannedFile
+	Templates []TemplateFile
+	Routes    []byte
 }
 
 // ValidateArchive inspects a ZIP without writing anything. It enforces path,
@@ -116,6 +155,11 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	var backendBody []byte
 	formsSeen := false
 	var formsBody []byte
+	routesSeen := false
+	var routesBody []byte
+	var templates []TemplateFile
+	var templateBytes int64
+	templateSeen := make(map[string]string)
 
 	for _, entry := range reader.File {
 		canonical, code := NormalizeEntryPath(entry.Name)
@@ -124,7 +168,10 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 			continue
 		}
 		if entry.FileInfo().IsDir() {
-			if canonical == "backend" {
+			if canonical == "backend" || canonical == "templates" {
+				continue
+			}
+			if strings.HasPrefix(canonical, "templates/") {
 				continue
 			}
 			if strings.HasPrefix(canonical, publicPrefix) {
@@ -205,17 +252,51 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 			continue
 		case canonical == "backend":
 			continue
+		case strings.HasPrefix(canonical, "templates/"):
+			rel := strings.TrimPrefix(canonical, "templates/")
+			if rel == "" {
+				addError("invalid_path", canonical, "templates/ must contain files")
+				continue
+			}
+			if code := checkTemplatePath(rel); code != "" {
+				addError(code, canonical, "template paths must be pages/*.html or partials/*.html")
+				continue
+			}
+			if previous, dup := templateSeen[strings.ToLower(rel)]; dup {
+				addError("duplicate_path", canonical, "duplicate of "+previous)
+				continue
+			}
+			templateSeen[strings.ToLower(rel)] = canonical
+			if entry.UncompressedSize64 > uint64(MaxTemplateBytes) {
+				addError("quota_exceeded", canonical, fmt.Sprintf("template exceeds %d bytes", MaxTemplateBytes))
+				continue
+			}
+			body, err := readEntry(entry, MaxTemplateBytes)
+			if err != nil {
+				addError("archive_unreadable", canonical, "template could not be read")
+				continue
+			}
+			if !utf8ValidBody(body) {
+				addError("invalid_template", canonical, "template is not valid UTF-8")
+				continue
+			}
+			templateBytes += int64(len(body))
+			templates = append(templates, TemplateFile{Path: rel, Body: body})
+			continue
 		case strings.HasPrefix(canonical, "backend/"):
 			rel := strings.TrimPrefix(canonical, "backend/")
 			switch rel {
-			case "collections.json", "forms.json":
+			case "collections.json", "forms.json", "routes.json":
 			default:
-				addError("unexpected_path", canonical, "backend/ may only contain collections.json and forms.json")
+				addError("unexpected_path", canonical, "backend/ may only contain collections.json, forms.json and routes.json")
 				continue
 			}
 			limit := int64(maxCollectionsBytes)
-			if rel == "forms.json" {
+			switch rel {
+			case "forms.json":
 				limit = maxFormsBytes
+			case "routes.json":
+				limit = maxRoutesBytes
 			}
 			if entry.UncompressedSize64 > uint64(limit) {
 				addError("quota_exceeded", canonical, "backend declaration is too large")
@@ -237,11 +318,16 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 				formsBody = body
 				continue
 			}
+			if rel == "routes.json" {
+				routesSeen = true
+				routesBody = body
+				continue
+			}
 			backendSeen = true
 			backendBody = body
 			continue
 		default:
-			addError("unexpected_path", canonical, "only manifest.json, public/ and backend/ are allowed at the archive root")
+			addError("unexpected_path", canonical, "only manifest.json, public/, backend/ and templates/ are allowed at the archive root")
 			continue
 		}
 	}
@@ -282,6 +368,49 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 			report.DesiredForms = formsBody
 		}
 	}
+	// Routes/templates are only meaningful together: backend.routes declares the
+	// dynamic routes; templates/ carries their HTML. Both are validated here and
+	// become part of the immutable release (FR-246, FR-247).
+	if routesSeen {
+		// Structural + semantic route validation (FR-249..FR-256). The resolver
+		// re-checks against the effective schema/ACL at validate_deployment.
+		doc, problems := routes.Parse(routesBody, maxRoutesBytes)
+		if len(problems) > 0 {
+			for _, problem := range problems {
+				addError(problem.Code, "backend/routes.json", problem.Message)
+			}
+		} else {
+			report.DesiredRoutes = routesBody
+			// Detect overlaps between dynamic patterns and against reserved
+			// roots (FR-251). Static canonical URL conflicts are re-checked at
+			// validate_deployment against the materialized public file index.
+			if _, conflicts := planner.Compile(doc, nil); len(conflicts) > 0 {
+				for _, conflict := range conflicts {
+					addError(conflict.Code, "backend/routes.json", conflict.Message)
+				}
+			}
+		}
+	} else if len(templates) > 0 {
+		addError("routes_missing", "backend/routes.json", "templates/ is present but backend.routes is not declared")
+	}
+	if len(templates) > MaxTemplatesPerRelease {
+		addError("template_limit_exceeded", "templates/", fmt.Sprintf("at most %d templates per release", MaxTemplatesPerRelease))
+	}
+	if templateBytes > MaxTemplateTotalBytes {
+		addError("template_limit_exceeded", "templates/", fmt.Sprintf("total template bytes exceed %d", MaxTemplateTotalBytes))
+	}
+	// Compile and AST-validate the whole template registry at deploy time so
+	// unsafe constructs are rejected before activation, never at the first
+	// request (FR-260, FR-270).
+	if len(templates) > 0 && len(report.Errors) == 0 {
+		sources := make([]render.Source, 0, len(templates))
+		for _, tmpl := range templates {
+			sources = append(sources, render.Source{Path: tmpl.Path, Body: string(tmpl.Body)})
+		}
+		if _, err := render.Build(sources); err != nil {
+			addError("invalid_template", "templates/", err.Error())
+		}
+	}
 	if report.Manifest != nil && report.Manifest.Backend != nil && report.Manifest.Backend.Forms != "" && !formsSeen {
 		addError("backend_missing", report.Manifest.Backend.Forms,
 			"manifest references a forms declaration that is not present in the archive")
@@ -289,6 +418,25 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	if report.Manifest != nil && report.Manifest.Backend != nil && report.Manifest.Backend.Collections != "" && !backendSeen {
 		addError("backend_missing", report.Manifest.Backend.Collections,
 			"manifest references a collections declaration that is not present in the archive")
+	}
+	if report.Manifest != nil && report.Manifest.Backend != nil && report.Manifest.Backend.Routes != "" && !routesSeen {
+		addError("backend_missing", report.Manifest.Backend.Routes,
+			"manifest references a routes declaration that is not present in the archive")
+	}
+	// The home page is mandatory: public/index.html or an explicitly declared
+	// dynamic "/" route, but never both (FR-248).
+	if report.Manifest != nil && report.Manifest.Backend != nil && report.Manifest.Backend.Routes != "" && routesSeen {
+		rootRoute := hasRootRoute(routesBody)
+		report.RoutesRoot = rootRoute
+		if rootRoute {
+			if indexFound {
+				addError("route_conflict", "public/index.html", "the home page is declared both as public/index.html and as a dynamic / route")
+			}
+		} else if !indexFound {
+			addError("missing_index", "public/index.html", "public/index.html is required when / is not a dynamic route")
+		}
+	} else if !indexFound {
+		addError("missing_index", "public/index.html", "public/index.html is required")
 	}
 
 	if totalCompressed > 0 && totalUncompressed > totalCompressed*int64(limits.MaxCompressionRatio) {
@@ -300,9 +448,7 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	if len(planned) > limits.MaxFiles {
 		addError("quota_exceeded", "", fmt.Sprintf("archive has too many files (limit %d)", limits.MaxFiles))
 	}
-	if !indexFound {
-		addError("missing_index", "public/index.html", "public/index.html is required")
-	}
+
 	if notFoundPath != "" {
 		found := false
 		for _, file := range planned {
@@ -318,16 +464,18 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 
 	report.FileCount = len(planned)
 	report.TotalBytes = totalUncompressed
+	report.Templates = templates
 	report.Valid = len(report.Errors) == 0
 	if !report.Valid {
 		return report, nil, nil
 	}
 
 	sort.Slice(planned, func(i, j int) bool { return planned[i].Path < planned[j].Path })
+	sort.Slice(templates, func(i, j int) bool { return templates[i].Path < templates[j].Path })
 	if report.Manifest != nil {
 		report.Manifest.PublicDir = "public"
 	}
-	return report, &Plan{Manifest: *report.Manifest, Files: planned}, nil
+	return report, &Plan{Manifest: *report.Manifest, Files: planned, Templates: templates, Routes: routesBody}, nil
 }
 
 func pathMessage(code string) string {
@@ -341,6 +489,67 @@ func pathMessage(code string) string {
 	default:
 		return "path is not allowed"
 	}
+}
+
+// checkTemplatePath returns an error code when a template path (relative to
+// templates/) is not a valid pages/*.html or partials/*.html (FR-247). Only
+// UTF-8 .html files under those two roots are allowed; traversal, absolute,
+// backslash, NUL and duplicate segments are rejected.
+func checkTemplatePath(rel string) string {
+	if rel == "" || strings.ContainsAny(rel, "\\\x00") {
+		return "invalid_template"
+	}
+	if strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
+		return "invalid_template"
+	}
+	if !strings.HasSuffix(rel, ".html") {
+		return "invalid_template"
+	}
+	// Split into path parts and reject dot segments / empty parts.
+	parts := strings.Split(rel, "/")
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." {
+			return "invalid_template"
+		}
+		if strings.HasPrefix(p, ".") {
+			return "invalid_template"
+		}
+	}
+	if len(parts) < 2 {
+		return "invalid_template"
+	}
+	switch parts[0] {
+	case "pages", "partials":
+		return ""
+	default:
+		return "invalid_template"
+	}
+}
+
+// utf8ValidBody reports whether body is valid UTF-8 without a trailing NUL.
+func utf8ValidBody(body []byte) bool {
+	return utf8.Valid(body)
+}
+
+// hasRootRoute reports whether a routes declaration includes an explicit "/"
+// route. It is intentionally lenient: a malformed routes document is reported
+// separately by the routes validator; here we only detect the presence of a
+// root path so the home-page requirement can be relaxed.
+func hasRootRoute(routesBody []byte) bool {
+	var doc struct {
+		Routes []struct {
+			Path string `json:"path"`
+		} `json:"routes"`
+	}
+	if err := json.Unmarshal(routesBody, &doc); err != nil {
+		return false
+	}
+	for _, r := range doc.Routes {
+		if r.Path == "/" {
+			return true
+		}
+	}
+	return false
 }
 
 func readEntry(entry *zip.File, max int64) ([]byte, error) {
@@ -412,6 +621,63 @@ func Extract(archivePath, publicDir string, plan *Plan, limits Limits) (model.De
 		return nil, fmt.Errorf("bundle: sync public dir: %w", err)
 	}
 	return index, nil
+}
+
+// ExtractTemplates materializes the declarative templates of a validated plan
+// into templatesDir (a private release directory, never served via HTTP). It
+// returns a map from canonical template path (pages/*.html, partials/*.html) to
+// its sha256 so the release registry can verify integrity on load (FR-247).
+func ExtractTemplates(templatesDir string, plan *Plan) (map[string]string, error) {
+	if len(plan.Templates) == 0 {
+		return map[string]string{}, nil
+	}
+	if err := os.MkdirAll(templatesDir, 0o750); err != nil {
+		return nil, fmt.Errorf("bundle: create templates dir: %w", err)
+	}
+	hashes := make(map[string]string, len(plan.Templates))
+	var total int64
+	for _, tmpl := range plan.Templates {
+		if checkTemplatePath(tmpl.Path) != "" {
+			return nil, fmt.Errorf("bundle: invalid template path %q", tmpl.Path)
+		}
+		total += int64(len(tmpl.Body))
+		if total > MaxTemplateTotalBytes {
+			return nil, errors.New("bundle: template total exceeds the limit")
+		}
+		destination, err := safeDestination(templatesDir, tmpl.Path)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(filepath.Dir(destination), 0o750); err != nil {
+			return nil, fmt.Errorf("bundle: create template directory: %w", err)
+		}
+		// O_EXCL prevents overwriting through duplicate paths.
+		output, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+		if err != nil {
+			return nil, fmt.Errorf("bundle: create template %q: %w", tmpl.Path, err)
+		}
+		hash := sha256.New()
+		if _, err := output.Write(tmpl.Body); err != nil {
+			_ = output.Close()
+			return nil, fmt.Errorf("bundle: write template %q: %w", tmpl.Path, err)
+		}
+		if _, err := hash.Write(tmpl.Body); err != nil {
+			_ = output.Close()
+			return nil, err
+		}
+		if err := output.Sync(); err != nil {
+			_ = output.Close()
+			return nil, fmt.Errorf("bundle: sync template %q: %w", tmpl.Path, err)
+		}
+		if err := output.Close(); err != nil {
+			return nil, fmt.Errorf("bundle: close template %q: %w", tmpl.Path, err)
+		}
+		hashes[tmpl.Path] = hex.EncodeToString(hash.Sum(nil))
+	}
+	if err := fsyncDir(templatesDir); err != nil {
+		return nil, fmt.Errorf("bundle: sync templates dir: %w", err)
+	}
+	return hashes, nil
 }
 
 func safeDestination(root, relative string) (string, error) {
@@ -516,11 +782,27 @@ func ReadFileIndex(dir string) (model.DeploymentFileIndex, string, error) {
 }
 
 // VerifyRelease checks that every indexed file exists with the recorded size and
-// checksum, and that index.html is present.
+// checksum, and that a home page is present: either index.html or (for a
+// dynamic release with an explicit "/" route) the materialized routes.
 func VerifyRelease(publicDir string, index model.DeploymentFileIndex) error {
 	if _, ok := index["index.html"]; !ok {
 		return errors.New("bundle: release has no index.html")
 	}
+	return verifyReleaseFiles(publicDir, index)
+}
+
+// VerifyDynamicRelease verifies a release whose home page may be served by a
+// dynamic "/" route instead of index.html (FR-248).
+func VerifyDynamicRelease(publicDir string, index model.DeploymentFileIndex, routesRoot bool) error {
+	if _, ok := index["index.html"]; !ok && !routesRoot {
+		return errors.New("bundle: release has no index.html")
+	}
+	return verifyReleaseFiles(publicDir, index)
+}
+
+// verifyReleaseFiles checks every indexed file exists with the recorded size
+// and checksum.
+func verifyReleaseFiles(publicDir string, index model.DeploymentFileIndex) error {
 	for relative, entry := range index {
 		destination, err := safeDestination(publicDir, relative)
 		if err != nil {

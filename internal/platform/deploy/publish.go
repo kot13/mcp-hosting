@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"mcp-hosting/internal/platform/audit"
@@ -23,6 +24,13 @@ type Release struct {
 	OverlayDir   string
 	Manifest     bundle.Manifest
 	Index        model.DeploymentFileIndex
+	// TemplatesDir is the private directory holding the release's declarative
+	// templates (pages/*.html, partials/*.html), empty for static releases. It
+	// is never served via HTTP (FR-247).
+	TemplatesDir string
+	// RoutesJSON is the raw backend/routes.json of this release, empty for
+	// static releases (FR-246).
+	RoutesJSON []byte
 }
 
 // PreviewLink is an issued preview capability.
@@ -89,6 +97,16 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 		_ = s.store.MarkFailed(ctx, dep.ID, model.DeploymentStateReady, "schema_conflict",
 			"bundle backend declarations could not be read", "", s.now().UTC())
 		return model.Deployment{}, model.Site{}, schemaErr
+	}
+	// Dynamic releases are re-checked against the CURRENT schema and public ACL
+	// before activation (FR-270, FR-272). An incompatible release is rejected
+	// and the active release is untouched.
+	if routesJSON := s.releaseRoutes(dep); len(routesJSON) > 0 {
+		if err := s.checkDynamicRoutes(ctx, siteID, routesJSON, desiredSchema); err != nil {
+			_ = s.store.MarkFailed(ctx, dep.ID, model.DeploymentStateReady, "dynamic_incompatible",
+				"dynamic routes are incompatible with the current schema or access policy", "", s.now().UTC())
+			return model.Deployment{}, model.Site{}, err
+		}
 	}
 	if len(desiredSchema) > 0 && s.integrator != nil {
 		if err := s.integrator.ApplyBundleSchema(ctx, siteID, dep.ID, desiredSchema); err != nil {
@@ -219,6 +237,14 @@ func (s *Service) Rollback(ctx context.Context, actor security.Principal, siteID
 	_, rollbackForms, formsErr := s.bundleDeclarations(dep)
 	if formsErr != nil {
 		return model.Deployment{}, model.Site{}, formsErr
+	}
+	// A rollback must re-validate its dynamic routes against the CURRENT schema
+	// and ACL; an incompatible rollback is rejected as a conflict and never
+	// restores access rights automatically (FR-273).
+	if routesJSON := s.releaseRoutes(dep); len(routesJSON) > 0 {
+		if err := s.checkDynamicRoutes(ctx, siteID, routesJSON, nil); err != nil {
+			return model.Deployment{}, model.Site{}, fmt.Errorf("%w: %v", ErrDynamicIncompatible, err)
+		}
 	}
 	if s.integrator != nil && len(rollbackForms) > 0 {
 		if _, err := s.integrator.ApplyBundleForms(ctx, siteID, dep.ID, rollbackForms); err != nil {
@@ -367,6 +393,17 @@ func (s *Service) releaseFor(dep model.Deployment) (*Release, error) {
 		Manifest:     manifest,
 		Index:        index,
 	}
+
+	// Dynamic releases materialize their private templates and routes alongside
+	// the public files (FR-246). Absence of backend.routes means a static
+	// release: no templates register is built.
+	if manifest.Backend != nil && strings.TrimSpace(manifest.Backend.Routes) != "" {
+		templatesDir := filepath.Join(releaseDir, "templates")
+		if info, statErr := os.Stat(templatesDir); statErr == nil && info.IsDir() {
+			release.TemplatesDir = templatesDir
+		}
+		release.RoutesJSON = readReleaseRoutesFile(releaseDir)
+	}
 	s.releasesMu.Lock()
 	if len(s.releases) > 128 {
 		s.releases = make(map[string]*Release)
@@ -389,10 +426,40 @@ func (s *Service) verifyRelease(dep model.Deployment) error {
 	if dep.FilesChecksum != "" && checksum != dep.FilesChecksum {
 		return ErrIntegrity
 	}
-	if err := bundle.VerifyRelease(publicDir, index); err != nil {
+	// A dynamic release may satisfy the home-page requirement with a "/" route.
+	routesRoot := false
+	if routes := readReleaseRoutesFile(releaseDir); len(routes) > 0 {
+		var doc struct {
+			Routes []struct {
+				Path string `json:"path"`
+			} `json:"routes"`
+		}
+		if err := json.Unmarshal(routes, &doc); err == nil {
+			for _, r := range doc.Routes {
+				if r.Path == "/" {
+					routesRoot = true
+				}
+			}
+		}
+	}
+	if err := bundle.VerifyDynamicRelease(publicDir, index, routesRoot); err != nil {
 		return err
 	}
 	return nil
+}
+
+// releaseRoutesFilename is the materialized routes declaration inside a release
+// directory (sibling of public/ and files.json), matching the templates dir.
+const releaseRoutesFilename = "routes.json"
+
+// readReleaseRoutesFile returns the raw routes declaration materialized during
+// validation, or nil when this release is static.
+func readReleaseRoutesFile(releaseDir string) []byte {
+	body, err := os.ReadFile(filepath.Join(releaseDir, releaseRoutesFilename))
+	if err != nil {
+		return nil
+	}
+	return body
 }
 
 func (s *Service) idempotentReplay(ctx context.Context, siteID string, idem *Idempotency) (*model.Deployment, error) {
@@ -452,3 +519,11 @@ func releaseDirExists(publicDir string) bool {
 
 // PreviewPathPrefix is the URL path prefix used by the HTTP adapter.
 const PreviewPathPrefix = "/_platform/preview/"
+
+// releaseRoutes returns the materialized dynamic routes declaration of a
+// deployment, or nil for a static release. It reads the immutable release
+// directory (never a staging copy).
+func (s *Service) releaseRoutes(dep model.Deployment) []byte {
+	releaseDir := filepath.Join(s.siteDir(dep.SiteID), "deployments", dep.ID)
+	return readReleaseRoutesFile(releaseDir)
+}

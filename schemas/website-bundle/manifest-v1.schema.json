@@ -28,9 +28,10 @@
       "additionalProperties": false,
       "properties": {
         "collections": { "type": "string" },
-        "forms": { "type": "string" }
+        "forms": { "type": "string" },
+        "routes": { "type": "string" }
       },
-      "description": "Reserved for collections (003) and forms (005). Non-empty references are rejected with capability_unavailable in 002."
+      "description": "Reserved for collections (003), forms (005) and routes (010). Non-empty references are rejected with capability_unavailable until their capability is available."
     },
     "routing": {
       "type": "object",
