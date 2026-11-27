@@ -11,7 +11,9 @@ fi
 COMMIT="${GIT_COMMIT:-unknown}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUNDLE="$OUTDIR/mcp-hosting-$VERSION"
-export CGO_ENABLED=0 GOFLAGS=-mod=mod
+# Read-only module mode: packaging must never rewrite go.mod/go.sum, so the
+# release is provably built from the committed dependency set.
+export CGO_ENABLED=0 GOFLAGS=-mod=readonly
 
 rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/bin/linux-amd64" "$BUNDLE/bin/linux-arm64" "$BUNDLE/docs/runbooks"

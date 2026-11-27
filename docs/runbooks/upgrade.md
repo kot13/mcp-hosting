@@ -71,13 +71,15 @@ systemd (ADR-0030). См. [bare-metal.md](bare-metal.md) и
    проверьте, что ни у одного сайта нет нескольких `active` доменов (ADR-0032):
 
    ```bash
-   sudo -u www-user sqlite3 /var/lib/mcp-hosting/platform.db \
+   sudo -u www-user sqlite3 /var/lib/mcp-hosting/platform.sqlite \
      "SELECT site_id, COUNT(*) FROM domains WHERE status='active' GROUP BY site_id HAVING COUNT(*)>1;"
    ```
 
    Пустой результат — обновляться можно как обычно. Если строки есть, оставьте
-   по одному `active` домену на сайт до перезапуска, иначе старт остановится на
-   миграции. После обновления у каждого сайта один публичный адрес: активный
+   по одному `active` домену на сайт до перезапуска: иначе миграция `0006`
+   завершится ошибкой `UNIQUE constraint failed: domains.site_id`, сервис не
+   поднимется (данные не изменятся), и придётся откатываться на прежние
+   бинарники. После обновления у каждого сайта один публичный адрес: активный
    custom-домен **или** `<slug>.<site_base_domain>`, но не оба.
 
 ## Обновление (Compose/Caddy — deprecated)
