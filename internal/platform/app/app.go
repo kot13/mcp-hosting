@@ -681,11 +681,13 @@ func certAllowed(ctx context.Context, raw string, cfg config.Config, domains *do
 	suffix := "." + base
 	if base != "" && strings.HasSuffix(host, suffix) {
 		slug := strings.TrimSuffix(host, suffix)
-		// A retired slug host still needs a certificate: it answers 301 to the
-		// site's public domain, and without TLS the handshake fails before the
-		// redirect can be served. Routing stays closed (unknown slug), so the
-		// certificate does not expose a second copy of the site.
-		if _, err := deployments.ResolveActive(ctx, slug); err == nil {
+		// Any existing site is cert-eligible, published or not. The host always
+		// has something to serve over TLS: the release, a 301 to the site's own
+		// domain for a retired slug host, or the 404 page of an unpublished
+		// site. Without the certificate the handshake fails before any of that,
+		// so <slug>.<base> answered nothing at all. Eligibility is bounded by
+		// the registry (an unknown slug is refused, so no ACME for random names).
+		if _, err := deployments.SiteIDBySlug(ctx, slug); err == nil {
 			return true
 		}
 	}

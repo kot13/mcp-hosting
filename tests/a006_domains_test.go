@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"mcp-hosting/internal/platform/app"
+	"mcp-hosting/internal/platform/config"
 	"mcp-hosting/internal/platform/domain"
 )
 
@@ -226,6 +227,38 @@ func TestA006_01_DomainLifecycle(t *testing.T) {
 	// With the custom domain gone the site is served under its slug host again.
 	if page := h.request(http.MethodGet, "domain-site.localhost", "/", nil); page.Status != http.StatusOK {
 		t.Fatalf("slug origin after removal = %d", page.Status)
+	}
+}
+
+// TestA006_01_UnpublishedSiteHostServes404Page proves a <slug>.<base> host needs a
+// certificate even before the site is published: without TLS the handshake
+// fails and the address answers nothing at all, instead of the 404 page that
+// every visitor of a mistyped or unfinished site URL should see.
+func TestA006_01_UnpublishedSiteHostServes404Page(t *testing.T) {
+	h := newHarness(t, func(cfg *config.Config) { cfg.TLSEnable = true; cfg.ACMEEmail = "ops@example.com" })
+	admin := h.bootstrapAdmin()
+	// A site that exists but has no active release.
+	h.newSite(admin, "Unpublished", "unpublished-site")
+	if page := h.sendNoRedirectWithHeaders(http.MethodGet, "unpublished-site.localhost", "/",
+		map[string]string{"Accept": "text/html"}); page.Status != http.StatusNotFound {
+		t.Fatalf("unpublished site page = %d", page.Status)
+	}
+	// A slug that never existed behaves the same way.
+	unknown := h.sendNoRedirectWithHeaders(http.MethodGet, "asdasdasd.localhost", "/",
+		map[string]string{"Accept": "text/html"})
+	if unknown.Status != http.StatusNotFound {
+		t.Fatalf("unknown slug page = %d", unknown.Status)
+	}
+	if !strings.HasPrefix(unknown.Header.Get("Content-Type"), "text/html") {
+		t.Fatalf("unknown slug content type = %q", unknown.Header.Get("Content-Type"))
+	}
+	// Certificates: an existing site is eligible even unpublished (its host has
+	// a page to show), an unknown slug is not (it must not trigger ACME).
+	if !h.certAllowed("unpublished-site.localhost") {
+		t.Fatal("published-less site host must be cert-eligible to serve its 404 page")
+	}
+	if h.certAllowed("asdasdasd.localhost") {
+		t.Fatal("unknown slug must not be cert-eligible")
 	}
 }
 
