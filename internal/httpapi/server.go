@@ -328,10 +328,17 @@ func (s *Server) withHost(next http.Handler) http.Handler {
 			s.writeError(w, r, errNotFound("unknown host"))
 			return
 		}
-		if info.Custom && s.deps.Domains != nil {
-			if site, _, err := s.deps.Domains.ResolveSite(r.Context(), info.Host); err == nil {
-				info.Slug = site.Slug
-				info.SiteID = site.ID
+		if s.deps.Domains != nil {
+			if info.Custom {
+				if site, _, err := s.deps.Domains.ResolveSite(r.Context(), info.Host); err == nil {
+					info.Slug = site.Slug
+					info.SiteID = site.ID
+				}
+			} else if info.Slug != "" && s.deps.Domains.SlugShadowed(r.Context(), info.Slug) {
+				// One site, one domain: once a site is served under its own
+				// custom domain, its slug host is retired (FR-105).
+				info.Slug = ""
+				info.SiteID = ""
 			}
 		}
 		next.ServeHTTP(w, r.WithContext(withHostInfo(r.Context(), info)))

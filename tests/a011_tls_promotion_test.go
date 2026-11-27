@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"mcp-hosting/internal/platform/app"
+	"mcp-hosting/internal/platform/config"
 	"mcp-hosting/internal/platform/domain"
 )
 
@@ -23,11 +24,11 @@ import (
 // Host header preserved. The core answers through its real handler, so custom
 // host routing is exercised end to end without DNS.
 type tlsTerminator struct {
-	core       *httptest.Server
-	server     *httptest.Server
-	host       string
-	port       int
-	pool       *x509.CertPool
+	core   *httptest.Server
+	server *httptest.Server
+	host   string
+	port   int
+	pool   *x509.CertPool
 }
 
 func newTLSTerminator(t *testing.T, core *httptest.Server) *tlsTerminator {
@@ -108,7 +109,11 @@ func (p *recordingProbe) Probe(ctx context.Context, hostname string) error {
 func TestA011_TLSValidButSite404IsActive(t *testing.T) {
 	probe := newRecordingProbe(nil, 0) // port filled in after the stack starts
 	resolver := &fakeResolver{values: map[string][]string{}}
-	h := newHarnessWithOptions(t, app.Options{DomainResolver: resolver, DomainTLS: probe})
+	h := newHarnessWithOptions(t, app.Options{DomainResolver: resolver, DomainTLS: probe}, func(cfg *config.Config) {
+		// The site is served on a public port, so relative URLs would carry it.
+		// Pin the default port to keep canonical URLs comparable.
+		cfg.PublicPort = 443
+	})
 	admin := h.bootstrapAdmin()
 	siteID := h.newSite(admin, "TLS Custom", "tls-custom")
 	depID := h.prepareAndUpload(admin, siteID, makeZip(t, []zipEntry{
@@ -183,7 +188,7 @@ func TestA011_TLSValidButSite404IsActive(t *testing.T) {
 	if !strings.Contains(after.Body, "custom landing") {
 		t.Fatalf("post-activation body = %q", after.Body)
 	}
-	if h.askAllowed(customHost) != true {
+	if !h.askAllowed(customHost) {
 		t.Fatal("active domain must stay TLS-eligible")
 	}
 
@@ -210,6 +215,26 @@ func TestA011_TLSValidButSite404IsActive(t *testing.T) {
 	again.decode(t, &verifyEnvelope)
 	if verifyEnvelope.Domain.Status != "active" {
 		t.Fatalf("second verify status = %q", verifyEnvelope.Domain.Status)
+	}
+
+	// The site now lives on talumi.ru only: the slug host is retired for both
+	// routing and certificate issuance, so one site has exactly one domain.
+	if page := h.request(http.MethodGet, "tls-custom.localhost", "/", nil); page.Status != http.StatusNotFound {
+		t.Fatalf("slug host after activation = %d, want 404", page.Status)
+	}
+	if h.app.TLS != nil && h.app.TLS.Allowed(context.Background(), "tls-custom.localhost") {
+		t.Fatal("in-core TLS gate must not issue for the retired slug host")
+	}
+	// Remove the custom domain: the site falls back to its slug host.
+	if response := h.request(http.MethodDelete, managementHost,
+		"/management/v1/sites/"+siteID+"/domains/"+customHost, nil, withToken(admin)); response.Status != http.StatusNoContent {
+		t.Fatalf("remove domain: %s", response)
+	}
+	if page := h.request(http.MethodGet, "tls-custom.localhost", "/", nil); page.Status != http.StatusOK {
+		t.Fatalf("slug host after removal = %d, want 200", page.Status)
+	}
+	if page := customGet(t, term, customHost); page.StatusCode != http.StatusNotFound {
+		t.Fatalf("removed custom domain = %d, want 404", page.StatusCode)
 	}
 }
 

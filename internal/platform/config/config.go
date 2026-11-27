@@ -1036,14 +1036,25 @@ func (c Config) ACMEStoragePath() string {
 	return filepath.Join(c.DataDir, "certs")
 }
 
-// SiteURL builds the potential URL of a site for the management API. Stage 002
-// will serve it; stage 001 only reports it.
+// SiteURL builds the slug-host URL of a site. It is the address a site uses
+// until it is served under its own domain; once a custom domain is active the
+// public URL is computed from that domain (domain.Service.CanonicalHost).
 func (c Config) SiteURL(slug string) string {
+	return c.HostURL(slug + "." + c.SiteBaseDomain)
+}
+
+// HostURL builds the public URL of an absolute hostname, omitting the port only
+// for the default 80/443 of the configured scheme.
+func (c Config) HostURL(host string) string {
+	scheme := c.PublicScheme
+	if scheme == "" {
+		scheme = "http"
+	}
 	port := ""
-	if !(c.PublicScheme == "http" && c.PublicPort == 80) && !(c.PublicScheme == "https" && c.PublicPort == 443) {
+	if !(scheme == "http" && c.PublicPort == 80) && !(scheme == "https" && c.PublicPort == 443) {
 		port = ":" + strconv.Itoa(c.PublicPort)
 	}
-	return c.PublicScheme + "://" + slug + "." + c.SiteBaseDomain + port
+	return scheme + "://" + host + port
 }
 
 var secretKeyPattern = regexp.MustCompile(`(?i)(token|secret|password|passwd|private[_-]?key|credential)`)

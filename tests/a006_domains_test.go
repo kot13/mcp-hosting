@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -169,10 +170,14 @@ func TestA006_01_DomainLifecycle(t *testing.T) {
 	if page.Status != http.StatusOK {
 		t.Fatalf("custom domain page = %d", page.Status)
 	}
-	// The same content is available through the slug origin.
+	// One site, one domain: the slug host is retired once the custom domain
+	// serves, and no certificate is issued for it any more.
 	slugPage := h.request(http.MethodGet, "domain-site.localhost", "/", nil)
-	if slugPage.Status != http.StatusOK {
-		t.Fatalf("slug origin = %d", slugPage.Status)
+	if slugPage.Status != http.StatusNotFound {
+		t.Fatalf("slug origin after activation = %d, want 404", slugPage.Status)
+	}
+	if h.askAllowed("domain-site.localhost") {
+		t.Fatal("retired slug host must not be TLS-eligible")
 	}
 
 	// An active domain is TLS-eligible (the in-process on-demand gate).
@@ -194,6 +199,118 @@ func TestA006_01_DomainLifecycle(t *testing.T) {
 	}
 	if page := h.request(http.MethodGet, "shop.example.com", "/", nil); page.Status != http.StatusNotFound {
 		t.Fatalf("removed domain still routes: %d", page.Status)
+	}
+	// With the custom domain gone the site is served under its slug host again.
+	if page := h.request(http.MethodGet, "domain-site.localhost", "/", nil); page.Status != http.StatusOK {
+		t.Fatalf("slug origin after removal = %d", page.Status)
+	}
+}
+
+// TestA006_01_OneActiveCustomDomainPerSite proves a second custom domain cannot
+// take over a site that is already served on one: extra attachments stay
+// verified/provisioning_tls so a migration never serves two domains at once.
+func TestA006_01_OneActiveCustomDomainPerSite(t *testing.T) {
+	h, resolver, probe := newDomainHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Single Domain", "single-domain")
+	depID := h.prepareAndUpload(admin, siteID, makeZip(t, []zipEntry{
+		{Name: "manifest.json", Body: []byte(`{"schema_version":1,"name":"Single Domain","public_dir":"public"}`)},
+		{Name: "public/index.html", Body: []byte(`<!doctype html><h1>single</h1>`)},
+	}))
+	if response := h.validateDeployment(admin, siteID, depID); response.Status != http.StatusOK {
+		t.Fatalf("validate: %s", response)
+	}
+	if response := h.publishDeployment(admin, siteID, depID, ""); response.Status != http.StatusOK {
+		t.Fatalf("publish: %s", response)
+	}
+	addAndVerify := func(host string) struct {
+		Status    string `json:"status"`
+		LastError string `json:"last_error"`
+	} {
+		t.Helper()
+		added := h.request(http.MethodPost, managementHost, "/management/v1/sites/"+siteID+"/domains",
+			map[string]string{"hostname": host}, withToken(admin))
+		if added.Status != http.StatusCreated {
+			t.Fatalf("add %s: %s", host, added)
+		}
+		var envelope struct {
+			DNS struct {
+				TXTName  string `json:"txt_name"`
+				TXTValue string `json:"txt_value"`
+			} `json:"dns"`
+		}
+		added.decode(t, &envelope)
+		resolver.set(envelope.DNS.TXTName, envelope.DNS.TXTValue)
+		probe.enable(host)
+		verified := h.request(http.MethodPost, managementHost,
+			"/management/v1/sites/"+siteID+"/domains/"+host+"/verify", nil, withToken(admin))
+		if verified.Status != http.StatusOK {
+			t.Fatalf("verify %s: %s", host, verified)
+		}
+		var out struct {
+			Domain struct {
+				Status    string `json:"status"`
+				LastError string `json:"last_error"`
+			} `json:"domain"`
+		}
+		verified.decode(t, &out)
+		return out.Domain
+	}
+
+	if first := addAndVerify("one.example.com"); first.Status != "active" {
+		t.Fatalf("first domain status = %q", first.Status)
+	}
+	second := addAndVerify("two.example.com")
+	if second.Status != "provisioning_tls" {
+		t.Fatalf("second domain status = %q, want provisioning_tls", second.Status)
+	}
+	if !strings.Contains(second.LastError, "one.example.com") {
+		t.Fatalf("second domain last_error does not name the active domain: %q", second.LastError)
+	}
+	// The active domain keeps routing; the newcomer does not.
+	if page := h.request(http.MethodGet, "one.example.com", "/", nil); page.Status != http.StatusOK {
+		t.Fatalf("active domain page = %d", page.Status)
+	}
+	if page := h.request(http.MethodGet, "two.example.com", "/", nil); page.Status != http.StatusNotFound {
+		t.Fatalf("pending domain served a page: %d", page.Status)
+	}
+	// The canonical URL names the active domain only.
+	site := h.request(http.MethodGet, managementHost, "/management/v1/sites/"+siteID, nil, withToken(admin))
+	var envelope struct {
+		Site struct {
+			PotentialURL string `json:"potential_url"`
+		} `json:"site"`
+	}
+	site.decode(t, &envelope)
+	if !strings.Contains(envelope.Site.PotentialURL, "one.example.com") || strings.Contains(envelope.Site.PotentialURL, "single-domain") {
+		t.Fatalf("potential_url = %q, want the custom domain", envelope.Site.PotentialURL)
+	}
+
+	// Removing the active domain hands the site back to the slug host; only
+	// then may the stand-by domain be verified into active.
+	if response := h.request(http.MethodDelete, managementHost,
+		"/management/v1/sites/"+siteID+"/domains/one.example.com", nil, withToken(admin)); response.Status != http.StatusNoContent {
+		t.Fatalf("remove active: %s", response)
+	}
+	if page := h.request(http.MethodGet, "single-domain.localhost", "/", nil); page.Status != http.StatusOK {
+		t.Fatalf("slug host after removal = %d", page.Status)
+	}
+	takeover := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/domains/two.example.com/verify", nil, withToken(admin))
+	var taken struct {
+		Domain struct {
+			Status string `json:"status"`
+		} `json:"domain"`
+	}
+	takeover.decode(t, &taken)
+	if taken.Domain.Status != "active" {
+		t.Fatalf("stand-by domain status after takeover verify = %q", taken.Domain.Status)
+	}
+	if page := h.request(http.MethodGet, "two.example.com", "/", nil); page.Status != http.StatusOK {
+		t.Fatalf("taken-over domain page = %d", page.Status)
+	}
+	if page := h.request(http.MethodGet, "single-domain.localhost", "/", nil); page.Status != http.StatusNotFound {
+		t.Fatalf("slug host after takeover = %d", page.Status)
 	}
 }
 

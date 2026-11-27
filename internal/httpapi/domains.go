@@ -132,6 +132,9 @@ func domainError(err error) error {
 		return newAPIError(http.StatusConflict, CodeConflict, "too many domains for this site")
 	case errors.Is(err, domain.ErrVerification):
 		return newAPIError(http.StatusUnprocessableEntity, CodeValidation, err.Error())
+	case errors.Is(err, domain.ErrDomainInUse):
+		return newAPIError(http.StatusConflict, CodeConflict,
+			"another custom domain is already active for this site; remove it first")
 	case errors.Is(err, domain.ErrNotVerified):
 		return newAPIError(http.StatusConflict, CodeInvalidState, "domain must be verified first")
 	case errors.Is(err, domain.ErrNotFound), errors.Is(err, model.ErrNotFound):

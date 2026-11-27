@@ -456,7 +456,7 @@ func (s *Service) registerSiteTools(server *mcp.Server, principal security.Princ
 			return nil, err
 		}
 		return map[string]any{
-			"site":     s.siteDTO(result.Site),
+			"site":     s.siteDTO(ctx, result.Site),
 			"replayed": result.Replayed,
 		}, nil
 	})
@@ -492,7 +492,7 @@ func (s *Service) registerSiteTools(server *mcp.Server, principal security.Princ
 		}
 		items := make([]map[string]any, 0, end-start)
 		for _, item := range sites[start:end] {
-			items = append(items, s.siteDTO(item))
+			items = append(items, s.siteDTO(ctx, item))
 		}
 		return map[string]any{
 			"items": items,
@@ -511,7 +511,7 @@ func (s *Service) registerSiteTools(server *mcp.Server, principal security.Princ
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"site": s.siteDTO(found)}, nil
+		return map[string]any{"site": s.siteDTO(ctx, found)}, nil
 	})
 
 	addTool(s, server, principal, security.ScopeSitesWrite, &mcp.Tool{
@@ -535,7 +535,7 @@ func (s *Service) registerSiteTools(server *mcp.Server, principal security.Princ
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"site": s.siteDTO(result.Site), "replayed": result.Replayed}, nil
+		return map[string]any{"site": s.siteDTO(ctx, result.Site), "replayed": result.Replayed}, nil
 	})
 }
 

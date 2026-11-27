@@ -51,7 +51,7 @@ func TestMigration0002PreservesStageOneData(t *testing.T) {
 	if err := Migrate(ctx, store.DB(), migrations.FS); err != nil {
 		t.Fatalf("apply 0002: %v", err)
 	}
-	if version, _ := SchemaVersion(ctx, store.DB()); version != 5 {
+	if version, _ := SchemaVersion(ctx, store.DB()); version != 6 {
 		t.Fatalf("schema version after all migrations = %d", version)
 	}
 

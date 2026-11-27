@@ -183,17 +183,19 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		return nil, fmt.Errorf("app: preview signer: %w", err)
 	}
 	var domainService *domain.Service
-	seoPublicURL := func(siteID, slug string) string {
+	// Canonical URLs (sitemap, robots, <link rel=canonical>) name the single
+	// public domain of the site, never a secondary one.
+	seoPublicURL := func(site model.Site) string {
+		host := ""
 		if domainService != nil {
-			if host, hostErr := domainService.PrimaryHost(ctx, siteID); hostErr == nil && host != "" {
-				return "https://" + host
-			}
+			host = domainService.CanonicalHost(ctx, site)
+		} else if cfg.SiteBaseDomain != "" {
+			host = site.Slug + "." + cfg.SiteBaseDomain
 		}
-		scheme := cfg.PublicScheme
-		if scheme == "" {
-			scheme = "http"
+		if host == "" {
+			return ""
 		}
-		return scheme + "://" + slug + "." + cfg.SiteBaseDomain
+		return cfg.HostURL(host)
 	}
 	deployments, err := deploy.New(store, signer, deploy.Config{
 		DataDir: cfg.DataDir,
@@ -220,7 +222,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 			if siteErr != nil {
 				return siteErr
 			}
-			_, seoErr := seo.Process(release.PublicDir, release.OverlayDir, release.Manifest, seoPublicURL(siteID, site.Slug))
+			_, seoErr := seo.Process(release.PublicDir, release.OverlayDir, release.Manifest, seoPublicURL(site))
 			return seoErr
 		},
 	})
@@ -663,6 +665,10 @@ func certAllowed(ctx context.Context, raw string, cfg config.Config, domains *do
 	suffix := "." + base
 	if base != "" && strings.HasSuffix(host, suffix) {
 		slug := strings.TrimSuffix(host, suffix)
+		// A retired slug host gets no certificate: the site lives elsewhere.
+		if domains.SlugShadowed(ctx, slug) {
+			return false
+		}
 		if _, err := deployments.ResolveActive(ctx, slug); err == nil {
 			return true
 		}

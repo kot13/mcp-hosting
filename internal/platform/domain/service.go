@@ -44,9 +44,14 @@ var (
 	ErrTLS             = errors.New("domain: TLS is not ready")
 	// ErrInvalidTransition means the domain row changed between read and write.
 	ErrInvalidTransition = errors.New("domain: status changed concurrently")
+	// ErrDomainInUse means the site already serves another custom domain.
+	ErrDomainInUse = errors.New("domain: site already has an active custom domain")
 )
 
-// MaxDomainsPerSite bounds custom domains per site.
+// MaxDomainsPerSite bounds the custom domains *attached* to a site. A site has
+// exactly one public domain: its slug host <slug>.<base> or one custom domain.
+// Extra attachments exist only to migrate: they stay verified/provisioning_tls
+// and never serve, while the active one is removed they take over on verify.
 const MaxDomainsPerSite = 20
 
 // Store is the persistence port.
@@ -59,6 +64,19 @@ type Store interface {
 	SetPrimaryDomain(ctx context.Context, siteID, domainID string, now time.Time) error
 	CountDomainsBySite(ctx context.Context, siteID string) (int, error)
 	GetSite(ctx context.Context, id string) (model.Site, error)
+}
+
+// The optional Store capabilities below keep the domain service decoupled from
+// deployment storage.
+
+// siteLookup resolves a slug to its site for canonical URL decisions.
+type siteLookup interface {
+	SiteBySlug(ctx context.Context, slug string) (model.Site, error)
+}
+
+// servingIndex maintains per-site routing keys of the domains that serve.
+type servingIndex interface {
+	SetDomainServing(ctx context.Context, siteID, hostname string, serving bool, now time.Time) error
 }
 
 // DomainRecord mirrors the storage row.
@@ -284,6 +302,23 @@ func (s *Service) promote(ctx context.Context, record DomainRecord) (DomainRecor
 			return record, nil
 		}
 	}
+	// One public domain per site: the slug host and a custom domain must never
+	// serve the same site at the same time.
+	if other, err := s.activeOther(ctx, record); err != nil {
+		return DomainRecord{}, err
+	} else if other != "" {
+		reason := "another custom domain is already active for this site: " + other
+		if moved, err := s.cfg.Store.UpdateDomainStatus(ctx, record.ID, record.Status,
+			StatusProvisioningTLS, reason, true, now); err != nil {
+			return DomainRecord{}, err
+		} else if !moved {
+			return DomainRecord{}, fmt.Errorf("%w: status changed concurrently while checking %s",
+				ErrInvalidTransition, record.Hostname)
+		}
+		record.Status = StatusProvisioningTLS
+		record.LastError = reason
+		return record, nil
+	}
 	moved, err := s.cfg.Store.UpdateDomainStatus(ctx, record.ID, record.Status, StatusActive, "", true, now)
 	if err != nil {
 		return DomainRecord{}, err
@@ -292,9 +327,32 @@ func (s *Service) promote(ctx context.Context, record DomainRecord) (DomainRecor
 		return DomainRecord{}, fmt.Errorf("%w: status changed concurrently while promoting %s",
 			ErrInvalidTransition, record.Hostname)
 	}
+	if index, ok := s.cfg.Store.(servingIndex); ok {
+		if err := index.SetDomainServing(ctx, record.SiteID, record.Hostname, true, now); err != nil {
+			return DomainRecord{}, err
+		}
+	}
 	record.Status = StatusActive
 	record.LastError = ""
 	return record, nil
+}
+
+// activeOther returns the hostname of another custom domain of the same site
+// that already serves it, or "" when this domain may become the one.
+func (s *Service) activeOther(ctx context.Context, record DomainRecord) (string, error) {
+	records, err := s.cfg.Store.ListDomainsBySite(ctx, record.SiteID)
+	if err != nil {
+		return "", err
+	}
+	for _, candidate := range records {
+		if candidate.ID == record.ID {
+			continue
+		}
+		if candidate.Status == StatusActive {
+			return candidate.Hostname, nil
+		}
+	}
+	return "", nil
 }
 
 // tlsReason turns a probe failure into the operator-facing last_error. The
@@ -331,6 +389,14 @@ func (s *Service) Remove(ctx context.Context, actor security.Principal, siteID, 
 	record, err := s.cfg.Store.DomainByHostname(ctx, host)
 	if err != nil || record.SiteID != siteID {
 		return ErrNotFound
+	}
+	if record.Status == StatusActive {
+		if index, ok := s.cfg.Store.(servingIndex); ok {
+			// Fail closed: the slug host must never take over silently.
+			if err := index.SetDomainServing(ctx, record.SiteID, record.Hostname, false, s.cfg.Now().UTC()); err != nil {
+				return err
+			}
+		}
 	}
 	return s.cfg.Store.DeleteDomain(ctx, record.ID)
 }
@@ -519,6 +585,49 @@ func (p HTTPSTLSProbe) Probe(ctx context.Context, hostname string) error {
 		return fmt.Errorf("%w: certificate chain for %s is not trusted: %v", ErrTLS, serverName, err)
 	}
 	return nil
+}
+
+// CanonicalHost returns the single public hostname a site is served under: its
+// active custom domain when one exists, otherwise <slug>.<base>. A site never
+// answers on the slug host while a custom domain serves it.
+func (s *Service) CanonicalHost(ctx context.Context, site model.Site) string {
+	if host := s.ActiveHost(ctx, site.ID); host != "" {
+		return host
+	}
+	base := strings.ToLower(strings.TrimSpace(s.cfg.BaseDomain))
+	if base == "" {
+		return ""
+	}
+	return site.Slug + "." + base
+}
+
+// ActiveHost returns the custom domain that currently serves the site, if any.
+func (s *Service) ActiveHost(ctx context.Context, siteID string) string {
+	records, err := s.cfg.Store.ListDomainsBySite(ctx, siteID)
+	if err != nil {
+		return ""
+	}
+	for _, record := range records {
+		if record.Status == StatusActive {
+			return record.Hostname
+		}
+	}
+	return ""
+}
+
+// SlugShadowed reports whether <slug>.<base> belongs to a site that is served
+// under its own custom domain instead. Requests to that host are answered as
+// unknown so one site is never reachable under two domains.
+func (s *Service) SlugShadowed(ctx context.Context, slug string) bool {
+	lookup, ok := s.cfg.Store.(siteLookup)
+	if !ok || s.cfg.BaseDomain == "" {
+		return false
+	}
+	site, err := lookup.SiteBySlug(ctx, strings.ToLower(slug))
+	if err != nil {
+		return false
+	}
+	return s.ActiveHost(ctx, site.ID) != ""
 }
 
 // PrimaryHost returns the active primary hostname of a site, if any.
