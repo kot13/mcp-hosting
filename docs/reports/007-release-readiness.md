@@ -1,4 +1,4 @@
-# Release readiness — self-hosted MVP 1.0.0
+# Release readiness — self-hosted MVP 0.1.0
 
 **Дата:** 2026-11-25 · **Статус:** release candidate; известные ограничения перечислены и блокируют только заявленные возможности, не базовый self-hosted сценарий.
 
@@ -7,7 +7,7 @@
 | Артефакт | Где | Проверка |
 |---|---|---|
 | Installer | `install.sh` | `bash -n`, `./install.sh --check` (macOS), preflight disk/Docker/Compose/DNS |
-| Release bundle | `scripts/package-release.sh` | собран `1.0.0-test` (`57bd11…`): бинарники linux/amd64+arm64, compose, Caddy, runbooks, `.env.example`, `sbom.json`, `SHA256SUMS`; `sha256sum -c` — ok |
+| Release bundle | `scripts/package-release.sh` | собран `0.1.0-test` (`57bd11…`): бинарники linux/amd64+arm64, compose, Caddy, runbooks, `.env.example`, `sbom.json`, `SHA256SUMS`; `sha256sum -c` — ok |
 | SBOM | `sbom.json` в bundle и `scripts/gates.sh` | 40 модулей, формат `mch-sbom-1` |
 | Checksums | `SHA256SUMS`, `<tarball>.sha256` | проверены |
 | Подпись | `verify.md` | cosign подключается при `SIGNING_KEY`; в этой среде ключа нет, шаг пропущен и задокументирован |

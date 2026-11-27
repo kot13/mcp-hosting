@@ -22,7 +22,7 @@
 - **MCP discovery**: `/mcp` при 401 отдаёт `WWW-Authenticate` с `resource_metadata` (RFC 9728), чтобы клиенты обнаруживали OAuth/DCR без угадывания.
 - **Документация для агента**: правило бандла «каждый сайт содержит `404.html` + `routing.not_found`»; порядок OAuth-подключения MCP-клиента задокументирован.
 
-## 1.0.0 — self-hosted MVP
+## 0.1.0 — self-hosted MVP
 
 Первый публичный self-hosted релиз. Все этапы 001–007 реализованы.
 

@@ -23,7 +23,7 @@
 #   ./install.sh --uninstall --purge --yes  # destroy data (explicit)
 set -euo pipefail
 
-VERSION="1.0.0"
+VERSION="0.1.0"
 MODE="install"
 DOMAIN=""
 MANAGEMENT=""
