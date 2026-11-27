@@ -295,9 +295,25 @@ func (h *harness) newSite(token, name, slug string) string {
 // getNoRedirect performs a GET without following redirects.
 func (h *harness) getNoRedirect(host, path string) apiResponse {
 	h.t.Helper()
-	request, err := http.NewRequest(http.MethodGet, h.server.URL+path, nil)
+	return h.sendNoRedirect(http.MethodGet, host, path)
+}
+
+// sendNoRedirect performs a request with an explicit Host and method without
+// following redirects.
+func (h *harness) sendNoRedirect(method, host, path string) apiResponse {
+	h.t.Helper()
+	return h.sendNoRedirectWithHeaders(method, host, path, nil)
+}
+
+// sendNoRedirectWithHeaders is sendNoRedirect with extra request headers.
+func (h *harness) sendNoRedirectWithHeaders(method, host, path string, headers map[string]string) apiResponse {
+	h.t.Helper()
+	request, err := http.NewRequest(method, h.server.URL+path, nil)
 	if err != nil {
 		h.t.Fatalf("build request: %v", err)
+	}
+	for key, value := range headers {
+		request.Header.Set(key, value)
 	}
 	request.Host = host
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {

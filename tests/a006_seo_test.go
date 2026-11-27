@@ -159,8 +159,8 @@ func TestA006_07_PrimaryDomainUpdatesCanonical(t *testing.T) {
 	}
 	// The slug host is retired: one site is reachable under one domain only,
 	// and its sitemap no longer mentions the old host.
-	if page := h.request(http.MethodGet, "seo-domain.localhost", "/", nil); page.Status != http.StatusNotFound {
-		t.Fatalf("retired slug host = %d, want 404", page.Status)
+	if page := h.getNoRedirect("seo-domain.localhost", "/"); page.Status != http.StatusMovedPermanently {
+		t.Fatalf("retired slug host = %d, want 301", page.Status)
 	}
 	if strings.Contains(string(sitemap.Body), "seo-domain.localhost") {
 		t.Fatalf("sitemap still mentions the retired slug host: %s", sitemap.Body)

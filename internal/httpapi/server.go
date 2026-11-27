@@ -325,6 +325,13 @@ func (s *Server) withHost(next http.Handler) http.Handler {
 				"host", r.Host,
 				"client_ip", s.policy.ClientIP(r),
 			)
+			if wantsHTML(r) {
+				// A visitor reached a URL that is not a site. Answer with a page;
+				// a JSON envelope looks like a broken deployment to a human.
+				w.Header().Set("X-MCP-Hosting", "1")
+				s.serveDefaultNotFound(w, r, false)
+				return
+			}
 			s.writeError(w, r, errNotFound("unknown host"))
 			return
 		}
@@ -334,15 +341,44 @@ func (s *Server) withHost(next http.Handler) http.Handler {
 					info.Slug = site.Slug
 					info.SiteID = site.ID
 				}
-			} else if info.Slug != "" && s.deps.Domains.SlugShadowed(r.Context(), info.Slug) {
-				// One site, one domain: once a site is served under its own
-				// custom domain, its slug host is retired (FR-105).
-				info.Slug = ""
-				info.SiteID = ""
+			} else if info.Slug != "" {
+				// One site, one domain (ADR-0032): once the site is served under
+				// its own custom domain, the slug host redirects there instead of
+				// serving a second copy — or answering with a JSON error that
+				// meant nothing to a visitor.
+				if shadowed := s.deps.Domains.ShadowedHost(r.Context(), info.Slug); shadowed != "" {
+					s.redirectRetiredHost(w, r, shadowed)
+					return
+				}
 			}
 		}
 		next.ServeHTTP(w, r.WithContext(withHostInfo(r.Context(), info)))
 	})
+}
+
+// wantsHTML reports whether the client is a browser navigation rather than an
+// API client, judged from the Accept header alone (no User-Agent sniffing).
+func wantsHTML(r *http.Request) bool {
+	accept := r.Header.Get("Accept")
+	return strings.Contains(accept, "text/html")
+}
+
+// redirectRetiredHost answers a slug host whose site moved to a custom domain
+// with a permanent redirect to that single public domain (ADR-0032). The path
+// and query are preserved; only GET/HEAD are redirected, because a 301 on a
+// POST would silently drop the submission (browsers replay it as GET).
+func (s *Server) redirectRetiredHost(w http.ResponseWriter, r *http.Request, host string) {
+	w.Header().Set("X-MCP-Hosting", "1")
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		target := s.deps.Config.HostURL(host) + r.URL.RequestURI()
+		// Canonicalisation only: never let a redirect become a cacheable copy of
+		// a page that the custom domain serves itself.
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		http.Redirect(w, r, target, http.StatusMovedPermanently)
+		return
+	}
+	w.Header().Set("Allow", "GET, HEAD")
+	s.writeError(w, r, errNotFound("site moved to its own domain; use "+s.deps.Config.HostURL(host)))
 }
 
 // withCrossOriginGuard rejects browser requests from site origins to the

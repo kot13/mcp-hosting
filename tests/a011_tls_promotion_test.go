@@ -110,8 +110,9 @@ func TestA011_TLSValidButSite404IsActive(t *testing.T) {
 	probe := newRecordingProbe(nil, 0) // port filled in after the stack starts
 	resolver := &fakeResolver{values: map[string][]string{}}
 	h := newHarnessWithOptions(t, app.Options{DomainResolver: resolver, DomainTLS: probe}, func(cfg *config.Config) {
-		// The site is served on a public port, so relative URLs would carry it.
-		// Pin the default port to keep canonical URLs comparable.
+		// The site is reached over HTTPS; default ports keep generated URLs free
+		// of a :443 suffix, matching production.
+		cfg.PublicScheme = "https"
 		cfg.PublicPort = 443
 	})
 	admin := h.bootstrapAdmin()
@@ -219,8 +220,9 @@ func TestA011_TLSValidButSite404IsActive(t *testing.T) {
 
 	// The site now lives on talumi.ru only: the slug host is retired for both
 	// routing and certificate issuance, so one site has exactly one domain.
-	if page := h.request(http.MethodGet, "tls-custom.localhost", "/", nil); page.Status != http.StatusNotFound {
-		t.Fatalf("slug host after activation = %d, want 404", page.Status)
+	if page := h.getNoRedirect("tls-custom.localhost", "/"); page.Status != http.StatusMovedPermanently ||
+		page.Header.Get("Location") != "https://talumi.example.com/" {
+		t.Fatalf("slug host after activation = %d %q", page.Status, page.Header.Get("Location"))
 	}
 	if h.app.TLS != nil && h.app.TLS.Allowed(context.Background(), "tls-custom.localhost") {
 		t.Fatal("in-core TLS gate must not issue for the retired slug host")

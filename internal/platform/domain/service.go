@@ -615,19 +615,26 @@ func (s *Service) ActiveHost(ctx context.Context, siteID string) string {
 	return ""
 }
 
-// SlugShadowed reports whether <slug>.<base> belongs to a site that is served
-// under its own custom domain instead. Requests to that host are answered as
-// unknown so one site is never reachable under two domains.
-func (s *Service) SlugShadowed(ctx context.Context, slug string) bool {
+// ShadowedHost returns the custom domain that has replaced <slug>.<base>, or ""
+// while the site is still served under its slug host. A retired slug host never
+// serves the site: requests to it are redirected to the single public domain, so
+// one site is never reachable — or indexed — under two addresses.
+func (s *Service) ShadowedHost(ctx context.Context, slug string) string {
 	lookup, ok := s.cfg.Store.(siteLookup)
 	if !ok || s.cfg.BaseDomain == "" {
-		return false
+		return ""
 	}
 	site, err := lookup.SiteBySlug(ctx, strings.ToLower(slug))
 	if err != nil {
-		return false
+		return ""
 	}
-	return s.ActiveHost(ctx, site.ID) != ""
+	return s.ActiveHost(ctx, site.ID)
+}
+
+// SlugShadowed reports whether <slug>.<base> has been retired in favour of a
+// custom domain.
+func (s *Service) SlugShadowed(ctx context.Context, slug string) bool {
+	return s.ShadowedHost(ctx, slug) != ""
 }
 
 // PrimaryHost returns the active primary hostname of a site, if any.

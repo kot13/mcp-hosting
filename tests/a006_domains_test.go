@@ -171,10 +171,24 @@ func TestA006_01_DomainLifecycle(t *testing.T) {
 		t.Fatalf("custom domain page = %d", page.Status)
 	}
 	// One site, one domain: the slug host is retired once the custom domain
-	// serves, and no certificate is issued for it any more.
-	slugPage := h.request(http.MethodGet, "domain-site.localhost", "/", nil)
-	if slugPage.Status != http.StatusNotFound {
-		t.Fatalf("slug origin after activation = %d, want 404", slugPage.Status)
+	// serves. It answers with a permanent redirect to the site's address (so
+	// visitors and search engines follow it), keeping path and query, and no
+	// certificate is issued for it any more.
+	slugPage := h.getNoRedirect("domain-site.localhost", "/pricing?ref=old")
+	if slugPage.Status != http.StatusMovedPermanently {
+		t.Fatalf("slug origin after activation = %d, want 301", slugPage.Status)
+	}
+	if location := slugPage.Header.Get("Location"); location != "http://shop.example.com:8080/pricing?ref=old" {
+		t.Fatalf("redirect Location = %q", location)
+	}
+	// A 301 on a write would be replayed by browsers as GET and lose the body,
+	// so only safe methods are redirected; the body names the real address.
+	post := h.sendNoRedirect(http.MethodPost, "domain-site.localhost", "/_forms/v1/contact")
+	if post.Status != http.StatusNotFound {
+		t.Fatalf("POST to retired host = %d, want 404", post.Status)
+	}
+	if !strings.Contains(post.String(), "shop.example.com") {
+		t.Fatalf("POST rejection does not name the moved address: %s", post)
 	}
 	if h.askAllowed("domain-site.localhost") {
 		t.Fatal("retired slug host must not be TLS-eligible")
@@ -203,6 +217,53 @@ func TestA006_01_DomainLifecycle(t *testing.T) {
 	// With the custom domain gone the site is served under its slug host again.
 	if page := h.request(http.MethodGet, "domain-site.localhost", "/", nil); page.Status != http.StatusOK {
 		t.Fatalf("slug origin after removal = %d", page.Status)
+	}
+}
+
+// TestA006_01_VanityHostCannotBeRegistered proves a site cannot claim the
+// platform's own hostnames: a slug "demo" would make <site>.localhost the
+// management origin of the whole installation.
+func TestA006_01_VanityHostCannotBeRegistered(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Protected", "protected-site")
+	for _, host := range []string{"localhost", "demo.localhost", "sub.demo.localhost"} {
+		response := h.request(http.MethodPost, managementHost, "/management/v1/sites/"+siteID+"/domains",
+			map[string]string{"hostname": host}, withToken(admin))
+		if response.Status != http.StatusBadRequest {
+			t.Fatalf("domain %q = %d %s, want 400", host, response.Status, response)
+		}
+	}
+}
+
+// TestA006_01_UnknownHostServesPage proves a host that is not a site answers with
+// a human-readable 404 page, not a JSON API error: visitors and crawlers land on
+// these URLs, and an API envelope is indistinguishable from a broken site.
+func TestA006_01_UnknownHostServesPage(t *testing.T) {
+	h := newHarness(t)
+	for _, victim := range []string{"evil.example.com", "talumi.ru"} {
+		page := h.sendNoRedirectWithHeaders(http.MethodGet, victim, "/pricing",
+			map[string]string{"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"})
+		if page.Status != http.StatusNotFound {
+			t.Fatalf("%s: status = %d, want 404", victim, page.Status)
+		}
+		contentType := page.Header.Get("Content-Type")
+		if !strings.HasPrefix(contentType, "text/html") {
+			t.Fatalf("%s: content type = %q, want text/html", victim, contentType)
+		}
+		if strings.Contains(page.String(), `"error"`) {
+			t.Fatalf("%s: leaked an API error envelope: %s", victim, page)
+		}
+		if !strings.Contains(page.String(), "404") {
+			t.Fatalf("%s: page does not mention 404: %s", victim, page)
+		}
+	}
+	// Management must stay an API surface: the same 404 there is JSON, because it
+	// is consumed by clients, not browsers.
+	api := h.request(http.MethodGet, managementHost, "/management/v1/nope", nil,
+		withHeader("Accept", "application/json"))
+	if api.Status != http.StatusNotFound || api.errorCode() != "not_found" {
+		t.Fatalf("management 404 = %d %s", api.Status, api)
 	}
 }
 
@@ -271,7 +332,7 @@ func TestA006_01_OneActiveCustomDomainPerSite(t *testing.T) {
 	if page := h.request(http.MethodGet, "one.example.com", "/", nil); page.Status != http.StatusOK {
 		t.Fatalf("active domain page = %d", page.Status)
 	}
-	if page := h.request(http.MethodGet, "two.example.com", "/", nil); page.Status != http.StatusNotFound {
+	if page := h.getNoRedirect("two.example.com", "/"); page.Status != http.StatusNotFound {
 		t.Fatalf("pending domain served a page: %d", page.Status)
 	}
 	// The canonical URL names the active domain only.
@@ -309,8 +370,9 @@ func TestA006_01_OneActiveCustomDomainPerSite(t *testing.T) {
 	if page := h.request(http.MethodGet, "two.example.com", "/", nil); page.Status != http.StatusOK {
 		t.Fatalf("taken-over domain page = %d", page.Status)
 	}
-	if page := h.request(http.MethodGet, "single-domain.localhost", "/", nil); page.Status != http.StatusNotFound {
-		t.Fatalf("slug host after takeover = %d", page.Status)
+	if page := h.getNoRedirect("single-domain.localhost", "/"); page.Status != http.StatusMovedPermanently ||
+		page.Header.Get("Location") != "http://two.example.com:8080/" {
+		t.Fatalf("slug host after takeover = %d %q", page.Status, page.Header.Get("Location"))
 	}
 }
 
