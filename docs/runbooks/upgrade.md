@@ -23,7 +23,7 @@ systemd (ADR-0030). См. [bare-metal.md](bare-metal.md) и
 2. Скачать release bundle нужной версии и проверить контрольную сумму:
 
    ```bash
-   VERSION=0.1.3
+   VERSION=0.1.4
    ARCH=amd64   # или arm64
    cd /tmp
    curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \

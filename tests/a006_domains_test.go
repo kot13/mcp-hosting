@@ -59,6 +59,12 @@ func (h *harness) askAllowed(domain string) bool {
 	return h.app.Domains.AskAllowed(context.Background(), domain)
 }
 
+// certAllowed reports the composed on-demand TLS decision the server uses.
+func (h *harness) certAllowed(hostname string) bool {
+	h.t.Helper()
+	return h.app.CertAllowed(context.Background(), hostname)
+}
+
 func newDomainHarness(t *testing.T) (*harness, *fakeResolver, *fakeTLS) {
 	t.Helper()
 	resolver := &fakeResolver{values: map[string][]string{}}
@@ -190,8 +196,11 @@ func TestA006_01_DomainLifecycle(t *testing.T) {
 	if !strings.Contains(post.String(), "shop.example.com") {
 		t.Fatalf("POST rejection does not name the moved address: %s", post)
 	}
-	if h.askAllowed("domain-site.localhost") {
-		t.Fatal("retired slug host must not be TLS-eligible")
+	// The redirect is only reachable over TLS, so the retired host must still be
+	// cert-eligible: without a certificate the handshake fails before the 301
+	// and the address answers nothing at all (regression in 0.1.3).
+	if !h.certAllowed("domain-site.localhost") {
+		t.Fatal("retired slug host must stay cert-eligible to serve its redirect")
 	}
 
 	// An active domain is TLS-eligible (the in-process on-demand gate).

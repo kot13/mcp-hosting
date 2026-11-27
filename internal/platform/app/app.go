@@ -119,6 +119,18 @@ type App struct {
 	logger *slog.Logger
 	now    func() time.Time
 	closed bool
+	// certGate is the composed in-core TLS decision (nil without TLSEnable),
+	// kept so tests assert eligibility exactly as production decides it.
+	certGate func(ctx context.Context, hostname string) bool
+}
+
+// CertAllowed reports whether a certificate may be issued for hostname: the same
+// composed decision wired into certmagic (ADR-0030).
+func (a *App) CertAllowed(ctx context.Context, hostname string) bool {
+	if a.certGate == nil {
+		return false
+	}
+	return a.certGate(ctx, hostname)
 }
 
 // Open opens storage, applies migrations and wires all services. A migration
@@ -374,14 +386,17 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 	// the public listeners; the local profile keeps certmagic uninitialized so no
 	// CA is ever contacted and nothing tries to bind 80/443.
 	var tlsMagic *tlsmagic.Magic
+	// certGate is the single in-core TLS decision; exposed for tests via
+	// App.CertAllowed so eligibility is asserted, not re-derived.
+	certGate := func(ctx context.Context, hostname string) bool {
+		return certAllowed(ctx, hostname, cfg, domainService, deployments)
+	}
 	if cfg.TLSEnable {
 		tlsMagic, err = tlsmagic.New(tlsmagic.Config{
 			StorageDir: cfg.ACMEStoragePath(),
 			Email:      cfg.ACMEEmail,
 			CA:         cfg.ACMECA,
-			Allowed: func(ctx context.Context, hostname string) bool {
-				return certAllowed(ctx, hostname, cfg, domainService, deployments)
-			},
+			Allowed:    certGate,
 		})
 		if err != nil {
 			_ = siteDatabases.Close()
@@ -546,6 +561,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		TLS:          tlsMagic,
 		Readiness:    readiness,
 		MigrationErr: migrationErr,
+		certGate:     certGate,
 		logger:       logger,
 		now:          now,
 	}
@@ -665,10 +681,10 @@ func certAllowed(ctx context.Context, raw string, cfg config.Config, domains *do
 	suffix := "." + base
 	if base != "" && strings.HasSuffix(host, suffix) {
 		slug := strings.TrimSuffix(host, suffix)
-		// A retired slug host gets no certificate: the site lives elsewhere.
-		if domains.SlugShadowed(ctx, slug) {
-			return false
-		}
+		// A retired slug host still needs a certificate: it answers 301 to the
+		// site's public domain, and without TLS the handshake fails before the
+		// redirect can be served. Routing stays closed (unknown slug), so the
+		// certificate does not expose a second copy of the site.
 		if _, err := deployments.ResolveActive(ctx, slug); err == nil {
 			return true
 		}
