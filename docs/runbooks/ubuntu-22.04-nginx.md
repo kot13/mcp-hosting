@@ -36,7 +36,7 @@
 скачайте архив под вашу архитектуру (amd64):
 
 ```bash
-VERSION=0.1.2
+VERSION=0.1.3
 ARCH=amd64
 curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
   "https://github.com/kot13/mcp-hosting/releases/download/v${VERSION}/mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz"
