@@ -233,3 +233,60 @@ func TestA003_02_PrivateCollectionIsInvisible(t *testing.T) {
 		t.Fatalf("management list failed: %s", list)
 	}
 }
+
+// F10: a stored public policy may still name filterable/sortable fields that
+// are no longer in public_read.fields. Those must not be usable, otherwise a
+// visitor can filter on a field whose publication was withdrawn: even with an
+// empty result, a filterable-but-unpublished field confirms record existence.
+func TestPublicPolicyCannotFilterOrSortWithdrawnFields(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	const slug = "withdrawn-fields"
+	siteID := h.newSite(admin, "Catalog", slug)
+	h.applySchema(admin, siteID, collectionSchema(""))
+	response := h.upsert(admin, siteID, "products", []map[string]any{
+		product("Featured", "featured", true),
+	})
+	if response.Status != http.StatusOK {
+		t.Fatalf("create products: %s", response)
+	}
+
+	// public_read.fields no longer includes `price`, but the stored text keeps
+	// it filterable/sortable: this is the "unfinished transition" state.
+	policy := map[string]any{
+		"confirm": true,
+		"public_read": map[string]any{
+			"fields":     []string{"id", "title", "published"},
+			"where":      map[string]any{"published": true},
+			"filterable": []string{"id", "price"},
+			"sortable":   []string{"title", "price"},
+		},
+	}
+	response = h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/collections/products/access", policy, withToken(admin))
+	if response.Status != http.StatusOK {
+		t.Fatalf("set policy: %s", response)
+	}
+
+	const path = "/_api/v1/collections/products"
+	var page struct {
+		Items []map[string]any `json:"items"`
+	}
+	// Sorting by the withdrawn field must be refused, not silently honoured.
+	if status := h.publicJSON(t, slug, path+"?sort=price", &page); status != http.StatusBadRequest {
+		t.Fatalf("sort by withdrawn field: status %d, want 400", status)
+	}
+	// Filtering by it must be refused as well.
+	if status := h.publicJSON(t, slug, path+"?price=10", &page); status != http.StatusBadRequest {
+		t.Fatalf("filter by withdrawn field: status %d, want 400", status)
+	}
+	// The still-public fields keep working.
+	if status := h.publicJSON(t, slug, path+"?sort=title", &page); status != http.StatusOK || len(page.Items) != 1 {
+		t.Fatalf("sort by public field: %d %+v", status, page)
+	}
+	for _, item := range page.Items {
+		if _, leaked := item["price"]; leaked {
+			t.Fatalf("withdrawn field leaked into the projection: %+v", item)
+		}
+	}
+}

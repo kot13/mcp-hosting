@@ -144,7 +144,8 @@ func (s *Service) List(ctx context.Context, siteID, collectionName string, param
 		return Page{}, fmt.Errorf("%w: offset must be between 0 and %d", ErrInvalidPagination, s.cfg.MaxOffset)
 	}
 
-	allowedFilters := toSet(read.Filterable)
+	publicFields := toSet(read.Fields)
+	allowedFilters := usableListFields(read.Filterable, publicFields)
 	filters := make([]sitedb.Filter, 0, len(params.Filters))
 	names := make([]string, 0, len(params.Filters))
 	for name := range params.Filters {
@@ -172,7 +173,7 @@ func (s *Service) List(ctx context.Context, siteID, collectionName string, param
 
 	sortField := params.Sort
 	if sortField != "" {
-		if _, ok := toSet(read.Sortable)[sortField]; !ok {
+		if _, ok := usableListFields(read.Sortable, publicFields)[sortField]; !ok {
 			return Page{}, fmt.Errorf("%w: %s", ErrUnknownSort, sortField)
 		}
 	}
@@ -225,7 +226,8 @@ func (s *Service) ListKeyset(ctx context.Context, siteID, collectionName string,
 		return nil, fmt.Errorf("%w: limit must not exceed %d", ErrInvalidPagination, s.cfg.MaxLimit)
 	}
 
-	allowedFilters := toSet(read.Filterable)
+	publicFields := toSet(read.Fields)
+	allowedFilters := usableListFields(read.Filterable, publicFields)
 	filters := make([]sitedb.Filter, 0, len(filter))
 	names := make([]string, 0, len(filter))
 	for name := range filter {
@@ -443,6 +445,21 @@ func (s *Service) publicFiles(ctx context.Context, db *sql.DB, ids []string) (ma
 		out[id] = struct{}{}
 	}
 	return out, rows.Err()
+}
+
+// usableListFields returns the fields of a set that are also in the current
+// public projection. A stored policy may name a field that is no longer in
+// public_read.fields: those must not be filterable, sortable or projected,
+// because that would re-expose a field whose publication was withdrawn
+// (FR-254). The current policy wins over the stored list.
+func usableListFields(values []string, public map[string]struct{}) map[string]struct{} {
+	out := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		if _, ok := public[value]; ok {
+			out[value] = struct{}{}
+		}
+	}
+	return out
 }
 
 func toSet(values []string) map[string]struct{} {

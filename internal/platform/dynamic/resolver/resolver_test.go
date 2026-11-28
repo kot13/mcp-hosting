@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -17,7 +18,12 @@ type mockBackend struct {
 	collections map[string][]map[string]any
 }
 
+// lastParams records the params of the most recent List call so tests can
+// assert the projection passed to the backend.
+var lastParams ListParams
+
 func (m *mockBackend) List(_ context.Context, _ string, collection string, params ListParams) (ListPage, error) {
+	lastParams = params
 	records, ok := m.collections[collection]
 	if !ok {
 		return ListPage{Items: []map[string]any{}}, nil
@@ -386,5 +392,54 @@ func TestManyAtBackendLimit(t *testing.T) {
 	}
 	if res.Status != 200 {
 		t.Fatalf("status = %d", res.Status)
+	}
+}
+
+// F10: a many query must pass its declared projection to the backend. Without
+// it the template received every public field of the collection.
+func TestManyQueryPassesProjection(t *testing.T) {
+	be := &mockBackend{collections: map[string][]map[string]any{
+		"products": {
+			{"id": "p1", "title": "Bike", "price_minor": int64(100), "internal_note": "secret"},
+			{"id": "p2", "title": "Pump", "price_minor": int64(20), "internal_note": "secret"},
+		},
+	}}
+	e := New(be, 500)
+	route := routes.Route{
+		Name: "catalog", Path: "/catalog/", Template: "pages/c.html",
+		Queries: map[string]routes.Query{
+			"products": {Collection: "products", Mode: "many", Fields: []string{"id", "title"}},
+		},
+	}
+	sc := SiteContext{SiteID: "s"}
+	if _, err := e.Eval(context.Background(), sc, &route); err != nil {
+		t.Fatalf("Eval: %v", err)
+	}
+	if !reflect.DeepEqual(lastParams.Fields, []string{"id", "title"}) {
+		t.Fatalf("many query projection = %v, want the declared fields", lastParams.Fields)
+	}
+}
+
+// F10: the resolver forwards exactly the declared filter and sort; the public
+// policy check itself lives in Data API and is covered there.
+func TestManyQueryForwardsFilterAndSort(t *testing.T) {
+	be := &mockBackend{collections: map[string][]map[string]any{
+		"products": {{"id": "p1", "title": "Bike", "slug": "bike"}},
+	}}
+	e := New(be, 500)
+	route := routes.Route{
+		Name: "catalog", Path: "/catalog/", Template: "pages/c.html",
+		Queries: map[string]routes.Query{
+			"products": {Collection: "products", Mode: "many", Fields: []string{"id"},
+				Sort:   "title",
+				Filter: map[string]routes.FilterValue{"slug": {Literal: "bike"}},
+			},
+		},
+	}
+	if _, err := e.Eval(context.Background(), SiteContext{SiteID: "s"}, &route); err != nil {
+		t.Fatalf("Eval: %v", err)
+	}
+	if lastParams.Sort != "title" || lastParams.Filter["slug"] != "bike" {
+		t.Fatalf("params = %+v", lastParams)
 	}
 }

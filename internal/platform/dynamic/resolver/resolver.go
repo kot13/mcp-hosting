@@ -42,6 +42,10 @@ type ListParams struct {
 	Desc   bool
 	Limit  int
 	Offset int
+	// Fields is the projection a query declared. The backend still applies the
+	// public allowlist; this only narrows it, so a template never sees a
+	// public field the query did not ask for (FR-254).
+	Fields []string
 }
 
 // ListPage is a bounded public page.
@@ -421,7 +425,7 @@ func (e *Evaluator) resolveMany(ctx context.Context, sc SiteContext, route *rout
 	items := []map[string]any(nil)
 	if lookahead <= MaxBackendLimit {
 		pageResp, err := e.backend.List(ctx, sc.SiteID, q.Collection,
-			ListParams{Filter: filters, Sort: q.Sort, Limit: lookahead, Offset: int(offset)})
+			ListParams{Filter: filters, Sort: q.Sort, Limit: lookahead, Offset: int(offset), Fields: q.Fields})
 		if err != nil {
 			return nil, err
 		}
@@ -432,7 +436,7 @@ func (e *Evaluator) resolveMany(ctx context.Context, sc SiteContext, route *rout
 		}
 	} else {
 		pageResp, err := e.backend.List(ctx, sc.SiteID, q.Collection,
-			ListParams{Filter: filters, Sort: q.Sort, Limit: pageSize, Offset: int(offset)})
+			ListParams{Filter: filters, Sort: q.Sort, Limit: pageSize, Offset: int(offset), Fields: q.Fields})
 		if err != nil {
 			return nil, err
 		}
