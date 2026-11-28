@@ -600,9 +600,13 @@ func (s *Service) Validate(ctx context.Context, actor security.Principal, siteID
 		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "release index could not be written", report, siteDir)
 		return ValidateResult{}, err
 	}
-	// Fold the integrity manifest into the recorded checksum so it is covered by
-	// the same value the deployment row keeps.
-	checksum = sha256OfChecksum(checksum, manifestHash)
+	// Only a dynamic release folds the manifest into the recorded checksum: it
+	// carries a private part that must be covered. A static release keeps the
+	// bare files.json hash that v0.1.8 recorded and compares, so an older binary
+	// can still run startup recovery over this data directory (rollback).
+	if integrity.Dynamic || integrity.TemplateCount > 0 {
+		checksum = sha256OfChecksum(checksum, manifestHash)
+	}
 	if err := bundle.VerifyDynamicRelease(publicDir, index, report.RoutesRoot); err != nil {
 		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "integrity_failed", "release integrity check failed", report, siteDir)
 		return ValidateResult{}, err

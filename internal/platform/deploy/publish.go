@@ -405,18 +405,8 @@ func (s *Service) releaseFor(dep model.Deployment) (*Release, error) {
 	if _, statErr := os.Stat(filepath.Join(releaseDir, integrityManifestFilename)); errors.Is(statErr, fs.ErrNotExist) {
 		legacy = true
 	}
-	if legacy {
-		if dep.FilesChecksum != "" && checksum != dep.FilesChecksum {
-			return nil, ErrIntegrity
-		}
-	} else {
-		manifestHash, _, hashErr := hashFile(filepath.Join(releaseDir, integrityManifestFilename))
-		if hashErr != nil {
-			return nil, ErrIntegrity
-		}
-		if dep.FilesChecksum != "" && sha256OfChecksum(checksum, manifestHash) != dep.FilesChecksum {
-			return nil, ErrIntegrity
-		}
+	if err := s.checkReleaseChecksum(releaseDir, checksum, legacy, dep.FilesChecksum); err != nil {
+		return nil, err
 	}
 	var manifest bundle.Manifest
 	if dep.ManifestJSON != "" {
@@ -496,12 +486,8 @@ func (s *Service) verifyRelease(dep model.Deployment) error {
 	if err != nil {
 		return err
 	}
-	manifestHash, _, hashErr := hashFile(filepath.Join(releaseDir, integrityManifestFilename))
-	if hashErr != nil {
-		return fmt.Errorf("%w: integrity manifest is unreadable", ErrIntegrity)
-	}
-	if dep.FilesChecksum != "" && sha256OfChecksum(checksum, manifestHash) != dep.FilesChecksum {
-		return ErrIntegrity
+	if err := s.checkReleaseChecksum(releaseDir, checksum, false, dep.FilesChecksum); err != nil {
+		return err
 	}
 	routesRoot := false
 	routes, err := readReleaseRoutes(releaseDir)
@@ -843,6 +829,46 @@ const PreviewPathPrefix = "/_platform/preview/"
 func (s *Service) releaseRoutes(dep model.Deployment) ([]byte, error) {
 	releaseDir := filepath.Join(s.siteDir(dep.SiteID), "deployments", dep.ID)
 	return readReleaseRoutes(releaseDir)
+}
+
+// checkReleaseChecksum verifies a release's recorded checksum.
+//
+// A static release records the bare files.json hash, exactly the format v0.1.8
+// used, so an older binary can still verify and serve the data directory. A
+// dynamic release folds the integrity manifest hash in, because it carries a
+// private part that must be covered.
+func (s *Service) checkReleaseChecksum(releaseDir, fileIndexChecksum string, legacy bool, recorded string) error {
+	if recorded == "" {
+		return nil
+	}
+	if legacy {
+		if fileIndexChecksum != recorded {
+			return ErrIntegrity
+		}
+		return nil
+	}
+	integrity, err := readIntegrityManifest(releaseDir)
+	if err != nil {
+		// A release without a manifest is static: compare the bare hash.
+		if fileIndexChecksum == recorded {
+			return nil
+		}
+		return ErrIntegrity
+	}
+	if integrity.Dynamic || integrity.TemplateCount > 0 {
+		manifestHash, _, hashErr := hashFile(filepath.Join(releaseDir, integrityManifestFilename))
+		if hashErr != nil {
+			return fmt.Errorf("%w: integrity manifest is unreadable", ErrIntegrity)
+		}
+		if sha256OfChecksum(fileIndexChecksum, manifestHash) != recorded {
+			return ErrIntegrity
+		}
+		return nil
+	}
+	if fileIndexChecksum != recorded {
+		return ErrIntegrity
+	}
+	return nil
 }
 
 // sha256OfChecksum combines the file index checksum with the integrity manifest

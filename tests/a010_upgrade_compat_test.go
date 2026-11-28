@@ -72,3 +72,69 @@ func makeReleaseLegacy(t *testing.T, h *harness, siteID string) legacyRelease {
 	}
 	return legacyRelease{releaseDir: releaseDir}
 }
+
+// Review P1 (binary rollback): a static release published by this build must
+// keep the FilesChecksum format v0.1.8 recorded — the bare files.json hash —
+// because that build compares the field with exactly that value. Folding the
+// integrity manifest into it made an older binary decide the active release
+// was corrupted and silently restore the previous one.
+func TestStaticReleaseChecksumStaysV018Compatible(t *testing.T) {
+	h := newHarnessWithOptions(t, app.Options{})
+	admin := h.bootstrapAdmin()
+	const slug = "rollback-chain"
+	siteID := h.newSite(admin, "Rollback Chain", slug)
+	h.deployBundle(admin, siteID, zipFixture(t, "plain"))
+
+	var publicPath, checksum string
+	if err := h.cfgStore().QueryRowContext(context.Background(),
+		`SELECT public_path, files_checksum FROM deployments WHERE site_id = ? AND state = 'active'`, siteID).
+		Scan(&publicPath, &checksum); err != nil {
+		t.Fatalf("read active deployment: %v", err)
+	}
+	releaseDir := filepath.Dir(filepath.Join(h.cfg.DataDir, "sites", siteID, filepath.FromSlash(publicPath)))
+	_, fileIndexChecksum, err := bundle.ReadFileIndex(releaseDir)
+	if err != nil {
+		t.Fatalf("read file index: %v", err)
+	}
+	if checksum != fileIndexChecksum {
+		t.Fatalf("FilesChecksum is not the v0.1.8 format:\n got %s\nwant %s", checksum, fileIndexChecksum)
+	}
+	// The site still works after the check.
+	if response := h.publicGet(slug, "/"); response.Status != http.StatusOK {
+		t.Fatalf("site: %d", response.Status)
+	}
+}
+
+// The whole chain the review exercised: publish with this build, then let an
+// older binary run startup recovery over the same data directory. The older
+// binary's only integrity check for a static release is "FilesChecksum equals
+// the files.json hash", so this asserts that invariant on a second generation
+// release, after a first one already exists.
+func TestSecondStaticReleaseStaysServableByAnOlderBinary(t *testing.T) {
+	h := newHarnessWithOptions(t, app.Options{})
+	admin := h.bootstrapAdmin()
+	const slug = "second-gen"
+	siteID := h.newSite(admin, "Second Gen", slug)
+	firstDeployment, _ := h.deployBundle(admin, siteID, zipFixture(t, "plain"))
+
+	// Change the site so the second release has different content.
+	secondDeployment, _ := h.deployBundle(admin, siteID, zipFixture(t, "astro"))
+
+	active := h.activeDeployment(admin, siteID)
+	if active == "" || active == firstDeployment.ID {
+		t.Fatalf("second release is not active (first=%s second=%s active=%s)", firstDeployment.ID, secondDeployment.ID, active)
+	}
+	var publicPath, checksum string
+	if err := h.cfgStore().QueryRowContext(context.Background(),
+		`SELECT public_path, files_checksum FROM deployments WHERE id = ?`, active).Scan(&publicPath, &checksum); err != nil {
+		t.Fatal(err)
+	}
+	releaseDir := filepath.Dir(filepath.Join(h.cfg.DataDir, "sites", siteID, filepath.FromSlash(publicPath)))
+	_, fileIndexChecksum, err := bundle.ReadFileIndex(releaseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checksum != fileIndexChecksum {
+		t.Fatalf("older binary would reject this release as corrupted:\n got %s\nwant %s", checksum, fileIndexChecksum)
+	}
+}
