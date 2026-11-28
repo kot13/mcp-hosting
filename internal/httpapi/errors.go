@@ -26,15 +26,16 @@ type ErrorCode string
 
 // Stable error codes. Message text may change; codes may not.
 const (
-	CodeValidation   ErrorCode = "validation_failed"
-	CodeUnauthorized ErrorCode = "unauthorized"
-	CodeForbidden    ErrorCode = "forbidden"
-	CodeNotFound     ErrorCode = "not_found"
-	CodeConflict     ErrorCode = "conflict"
-	CodeTooLarge     ErrorCode = "too_large"
-	CodeRateLimit    ErrorCode = "rate_limit"
-	CodeUnavailable  ErrorCode = "unavailable"
-	CodeInternal     ErrorCode = "internal"
+	CodeValidation            ErrorCode = "validation_failed"
+	CodeUnauthorized          ErrorCode = "unauthorized"
+	CodeForbidden             ErrorCode = "forbidden"
+	CodeNotFound              ErrorCode = "not_found"
+	CodeConflict              ErrorCode = "conflict"
+	CodeTooLarge              ErrorCode = "too_large"
+	CodeRateLimit             ErrorCode = "rate_limit"
+	CodeUnavailable           ErrorCode = "unavailable"
+	CodeCapabilityUnavailable ErrorCode = "capability_unavailable"
+	CodeInternal              ErrorCode = "internal"
 
 	// Stage 003 data codes.
 	CodeStaleSchemaRevision  ErrorCode = "stale_schema_revision"
@@ -162,6 +163,13 @@ func mapError(err error) *APIError {
 		return newAPIError(http.StatusConflict, CodeStaleActive, "active deployment changed; refresh and retry")
 	case errors.Is(err, deploy.ErrIntegrity):
 		return newAPIError(http.StatusConflict, CodeIntegrity, "release integrity check failed")
+	case errors.Is(err, deploy.ErrDynamicUnavailable):
+		// The runtime switch is closed: the same code the bundle validator and
+		// the capability catalog report, so an agent sees one answer everywhere.
+		e := newAPIError(http.StatusConflict, CodeCapabilityUnavailable,
+			"declarative dynamic pages are not available in this build")
+		e.Details = map[string]any{"capability": "core.dynamic_pages"}
+		return e
 	case errors.Is(err, deploy.ErrDynamicIncompatible):
 		// A rollback whose dynamic routes no longer fit the current schema or
 		// access policy (FR-273): a conflict the operator must resolve, never a

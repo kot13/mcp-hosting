@@ -102,6 +102,10 @@ func toAPIError(err error, requestID string) apiError {
 	case errors.Is(err, deploy.ErrIntegrity):
 		base.Code = "integrity_failed"
 		base.Message = "release integrity check failed"
+	case errors.Is(err, deploy.ErrDynamicUnavailable):
+		base.Code = "capability_unavailable"
+		base.Message = "declarative dynamic pages are not available in this build"
+		base.Details = map[string]any{"capability": "core.dynamic_pages"}
 	case errors.Is(err, deploy.ErrDynamicIncompatible):
 		// A rollback whose dynamic routes no longer fit the current schema or
 		// access policy (FR-273) (F15).
@@ -192,7 +196,7 @@ func httpStatusOf(code string) int {
 		return http.StatusUnauthorized
 	case "conflict", "invalid_state", "stale_active_deployment", "stale_schema_revision",
 		"plan_invalid", "checksum_mismatch", "media_referenced", "schema_conflict",
-		"dynamic_incompatible":
+		"dynamic_incompatible", "capability_unavailable":
 		return http.StatusConflict
 	case "validation_failed", "unsupported_change", "access_change_requires_explicit_apply",
 		"confirmation_required", "confirmation_invalid", "unsupported_media_type":

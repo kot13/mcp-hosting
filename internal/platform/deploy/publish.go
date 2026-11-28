@@ -112,6 +112,12 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 	}
 	if len(routesJSON) > 0 {
 		if err := s.checkDynamicRoutes(ctx, siteID, routesJSON, desiredSchema); err != nil {
+			if errors.Is(err, ErrDynamicUnavailable) {
+				// The capability is not available in this build. The release is
+				// not damaged: refuse to activate it and leave it ready, so it can
+				// be published once the capability returns.
+				return model.Deployment{}, model.Site{}, err
+			}
 			_ = s.store.MarkFailed(ctx, dep.ID, model.DeploymentStateReady, "dynamic_incompatible",
 				"dynamic routes are incompatible with the current schema or access policy", "", s.now().UTC())
 			return model.Deployment{}, model.Site{}, err

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"mcp-hosting/internal/platform/capabilities"
 	"mcp-hosting/internal/platform/dataapi"
 	"mcp-hosting/internal/platform/deploy"
 	"mcp-hosting/internal/platform/dynamic/planner"
@@ -50,6 +51,10 @@ type dynamicSite struct {
 	routesDoc routes.Doc
 }
 
+// errDynamicUnavailable marks a dynamic release that cannot be served because
+// the capability is switched off in this build.
+var errDynamicUnavailable = errors.New("dynamic pages are not available in this build")
+
 // dynamicRequestError reports a non-leaking status for a dynamic request.
 type dynamicRequestError struct {
 	status int
@@ -63,6 +68,12 @@ func (e *dynamicRequestError) Error() string { return e.reason }
 func (s *Server) dynamicSiteFor(release *deploy.Release) (*dynamicSite, error) {
 	if len(release.RoutesJSON) == 0 {
 		return nil, nil
+	}
+	// The serving path honours the runtime switch too: a dynamic release that
+	// exists on disk (published preview, prepared deployment) must not reach
+	// template compilation while the capability is unavailable (review P1).
+	if !capabilities.DynamicPagesAvailable() {
+		return nil, errDynamicUnavailable
 	}
 	if s.deps.DataAPI == nil {
 		return nil, errors.New("dynamic_pages requires the public data service")

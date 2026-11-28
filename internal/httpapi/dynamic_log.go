@@ -77,6 +77,8 @@ func errorCode(err error) string {
 		return "render_failed"
 	case errors.Is(err, resolver.ErrSitemapLimitExceeded):
 		return "sitemap_limit_exceeded"
+	case errors.Is(err, errDynamicUnavailable):
+		return "capability_unavailable"
 	case errors.Is(err, errDynamicReleaseInvalid):
 		return "release_invalid"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):

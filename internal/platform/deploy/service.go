@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mcp-hosting/internal/platform/capabilities"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -208,11 +209,19 @@ func (s *Service) SetDynamicChecker(checker DynamicChecker) {
 }
 
 // checkDynamicRoutes validates a release's routes against the current schema
-// when the port is installed. A dynamic release without the port is rejected
-// (fail closed): dynamic_pages is not available if the checker is missing.
+// when the port is installed. A dynamic release is refused when the runtime
+// switch is closed or the port is missing (fail closed).
+//
+// The switch is checked here, not only in bundle validation, because publish
+// and rollback can act on a release prepared before the switch was closed
+// (review P1): a dynamic release must never be activated while the capability
+// is not available, even if it was validated earlier.
 func (s *Service) checkDynamicRoutes(ctx context.Context, siteID string, routesJSON, desiredSchema []byte) error {
 	if len(routesJSON) == 0 {
 		return nil
+	}
+	if !capabilities.DynamicPagesAvailable() {
+		return ErrDynamicUnavailable
 	}
 	if s.dynamic == nil {
 		return ErrDynamicUnavailable
