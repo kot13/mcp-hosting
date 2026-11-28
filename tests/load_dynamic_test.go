@@ -5,7 +5,10 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"runtime"
@@ -86,7 +89,9 @@ func TestLoadDynamicPages(t *testing.T) {
 	}
 
 	var requests, failures, status5xx, status429 atomic.Int64
-	var sitemapHits, sitemapFailures atomic.Int64
+	var sitemapHits, sitemapFailures, sitemapInvalid atomic.Int64
+	var sitemapMu sync.Mutex
+	var sitemapFirstErr string
 	var statusMu sync.Mutex
 	statusCodes := map[int]int{}
 	var latencyMu sync.Mutex
@@ -144,6 +149,13 @@ func TestLoadDynamicPages(t *testing.T) {
 				failures.Add(1)
 				continue
 			}
+			var sitemapBody []byte
+			sitemapDocument := path == "/sitemap.xml" && resp.StatusCode == http.StatusOK && method == http.MethodGet
+			if sitemapDocument {
+				// The document itself is the deliverable (A010-17): read it so the
+				// scenario validates XML, not just the status.
+				sitemapBody, _ = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+			}
 			_ = resp.Body.Close()
 			statusMu.Lock()
 			statusCodes[resp.StatusCode]++
@@ -163,6 +175,20 @@ func TestLoadDynamicPages(t *testing.T) {
 					sitemapFailures.Add(1)
 				} else {
 					sitemapHits.Add(1)
+					// A HEAD response legitimately has no body; only GET documents
+					// are validated.
+					err := error(nil)
+					if sitemapDocument {
+						err = validateSitemapDocument(sitemapBody)
+					}
+					if err != nil {
+						sitemapInvalid.Add(1)
+						sitemapMu.Lock()
+						if sitemapFirstErr == "" {
+							sitemapFirstErr = err.Error()
+						}
+						sitemapMu.Unlock()
+					}
 				}
 			}
 			latencyMu.Lock()
@@ -295,6 +321,7 @@ func TestLoadDynamicPages(t *testing.T) {
 			"failures_client_4xx": failures.Load(), "http_429": status429.Load(), "http_5xx": status5xx.Load(),
 			"p50_ms": percentile(0.50), "p95_ms": percentile(0.95), "p99_ms": percentile(0.99),
 			"sitemap_ok": sitemapHits.Load(), "sitemap_failed": sitemapFailures.Load(),
+			"sitemap_invalid": sitemapInvalid.Load(), "sitemap_first_error": sitemapFirstErr,
 		},
 		"status_codes": statusCodesSnapshot(&statusMu, statusCodes),
 		"sqlite": map[string]any{
@@ -309,6 +336,9 @@ func TestLoadDynamicPages(t *testing.T) {
 	t.Logf("DYN_BENCH_RESULT %s", encoded)
 	if path := os.Getenv("LOAD_REPORT"); path != "" {
 		_ = os.WriteFile(path, append(encoded, '\n'), 0o600)
+	}
+	if sitemapInvalid.Load() > 0 {
+		t.Fatalf("the merged sitemap was malformed %d times, first: %s", sitemapInvalid.Load(), sitemapFirstErr)
 	}
 	if sitemapFailures.Load() > 0 {
 		t.Fatalf("the merged sitemap failed %d times under load (A010-17)", sitemapFailures.Load())
@@ -427,4 +457,79 @@ func dynamicLoadBundle(t *testing.T) []byte {
 		{Name: "templates/partials/header.html", Body: []byte(header)},
 		{Name: "templates/partials/card.html", Body: []byte(card)},
 	})
+}
+
+// validateSitemapDocument checks the merged sitemap is a well-formed urlset with
+// absolute URLs and no duplicates, and that it carries the dynamic entries the
+// reference catalogue must produce (A010-17).
+func validateSitemapDocument(body []byte) error {
+	if len(body) == 0 {
+		return errors.New("empty sitemap body")
+	}
+	var doc struct {
+		XMLName xml.Name `xml:"urlset"`
+		URLs    []struct {
+			Loc string `xml:"loc"`
+		} `xml:"url"`
+	}
+	if err := xml.Unmarshal(body, &doc); err != nil {
+		return fmt.Errorf("malformed XML: %w", err)
+	}
+	if doc.XMLName.Local != "urlset" {
+		return fmt.Errorf("root element is %q, want urlset", doc.XMLName.Local)
+	}
+	if len(doc.URLs) == 0 {
+		return errors.New("sitemap has no entries")
+	}
+	seen := make(map[string]struct{}, len(doc.URLs))
+	for _, entry := range doc.URLs {
+		loc := strings.TrimSpace(entry.Loc)
+		if loc == "" {
+			return errors.New("empty <loc>")
+		}
+		if !strings.HasPrefix(loc, "http://") && !strings.HasPrefix(loc, "https://") {
+			return fmt.Errorf("relative <loc> %q", loc)
+		}
+		if _, dup := seen[loc]; dup {
+			return fmt.Errorf("duplicate <loc> %q", loc)
+		}
+		seen[loc] = struct{}{}
+	}
+	// The merged document must include the dynamic routes, not only static
+	// files: a static-only document is a silent partial answer.
+	var products int
+	for _, entry := range doc.URLs {
+		if strings.Contains(entry.Loc, "/products/") {
+			products++
+		}
+	}
+	if products == 0 {
+		return errors.New("sitemap has no dynamic product URLs")
+	}
+	return nil
+}
+
+// The sitemap validator must reject what it claims to reject, otherwise the
+// load scenario only re-checks the HTTP status.
+func TestValidateSitemapDocumentRejectsBadDocuments(t *testing.T) {
+	good := `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` +
+		`<url><loc>https://x.example/products/a/</loc></url><url><loc>https://x.example/about/</loc></url></urlset>`
+	if err := validateSitemapDocument([]byte(good)); err != nil {
+		t.Fatalf("a valid document was rejected: %v", err)
+	}
+	cases := map[string]string{
+		"empty":        "",
+		"malformed":    `<urlset><url>`,
+		"no urls":      `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>`,
+		"relative loc": `<urlset><url><loc>/products/a/</loc></url></urlset>`,
+		"duplicate": `<urlset><url><loc>https://x.example/products/a/</loc></url>` +
+			`<url><loc>https://x.example/products/a/</loc></url></urlset>`,
+		"static only": `<urlset><url><loc>https://x.example/about/</loc></url></urlset>`,
+		"wrong root":  `<sitemapindex><url><loc>https://x.example/products/a/</loc></url></sitemapindex>`,
+	}
+	for name, body := range cases {
+		if err := validateSitemapDocument([]byte(body)); err == nil {
+			t.Fatalf("%s: invalid document accepted", name)
+		}
+	}
 }

@@ -157,3 +157,32 @@ func TestRenderStopsOnCancellation(t *testing.T) {
 		t.Fatal("a cancelled request rendered to completion")
 	}
 }
+
+// Review P1: a panic must never become an empty 200. The renderer recovered
+// from any panic and returned the partial buffer as success, so a template that
+// crashed mid-render produced a silently truncated page.
+func TestRenderPanicBecomesAnError(t *testing.T) {
+	reg := buildRegistry(t, map[string]string{
+		"pages/p.html": `<!doctype html><body>{{ .boom }}</body>`,
+	}, nil)
+	// html/template turns a helper panic into an error by itself, so that path
+	// is covered without us. The dangerous case is a panic from the writer or a
+	// helper that escapes recovery: it must surface as an error, never as a
+	// truncated document with a nil error.
+	reg2, err := Build([]Source{{Path: "pages/q.html", Body: `<!doctype html><body>{{ .x }}</body>`}})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	_ = reg
+	if err := executeTemplate(reg2.root, panicWriter{}, "pages/q.html", map[string]any{"x": "y"}); err == nil {
+		t.Fatal("a panic inside the writer was not reported")
+	} else if !errors.Is(err, ErrRenderPanicked) && !strings.Contains(err.Error(), "execute") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// panicWriter panics on the first write, simulating a failure below the template
+// engine's own recovery.
+type panicWriter struct{}
+
+func (panicWriter) Write([]byte) (int, error) { panic("writer failed") }

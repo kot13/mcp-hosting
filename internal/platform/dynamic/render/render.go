@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"path"
 	"regexp"
 	"strings"
@@ -938,7 +939,7 @@ func (r *Registry) VerifyPage(pageName string, helpers *HelperContext) error {
 	}
 	var buf bytes.Buffer
 	w := &boundedWriter{w: &buf, remaining: MaxHTMLBytes}
-	if err := clone.ExecuteTemplate(w, pageName, verificationData()); err != nil {
+	if err := executeTemplate(clone, w, pageName, verificationData()); err != nil {
 		// A page is verified for its shape, not for its data. Helpers and field
 		// lookups legitimately fail on the empty synthetic context (money on a
 		// nil price, a missing route parameter), so only failures that are not
@@ -1012,25 +1013,35 @@ func (r *Registry) ExecuteWithFuncsContext(ctx context.Context, pageName string,
 		clone = clone.Funcs(extra)
 	}
 	var deadline time.Time
-	cancelled := false
 	if ctx != nil {
 		deadline, _ = ctx.Deadline()
-		// A cancelled request must stop the render even when the context carries
-		// no deadline; the writer is the only place the renderer can observe it.
-		done := ctx.Done()
-		cancelled = done != nil
-		if cancelled {
-			defer func() { _ = recover() }()
-		}
 	}
 	var buf bytes.Buffer
 	w := &boundedWriter{w: &buf, remaining: MaxHTMLBytes, deadline: deadline,
 		steps: MaxRenderSteps, trackSteps: true, ctx: ctx}
-	if err := clone.ExecuteTemplate(w, pageName, data); err != nil {
+	if err := executeTemplate(clone, w, pageName, data); err != nil {
 		return nil, fmt.Errorf("render: execute %q: %w", pageName, err)
 	}
 	return buf.Bytes(), nil
 }
+
+// executeTemplate runs a page and converts a panic into an error.
+//
+// A panic in a helper or in hostile template data must never become an empty
+// 200: it is a render failure, reported as such. The panic value is not
+// included, because it may carry data the caller must not see.
+func executeTemplate(t *template.Template, w io.Writer, pageName string, data any) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = ErrRenderPanicked
+		}
+	}()
+	return t.ExecuteTemplate(w, pageName, data)
+}
+
+// ErrRenderPanicked reports a template that panicked while rendering. The
+// request fails; no partial document is served.
+var ErrRenderPanicked = errors.New("render: template panicked")
 
 // boundedWriter caps output bytes, wall time, total steps and template nesting
 // while the page renders.
