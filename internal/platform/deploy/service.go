@@ -530,8 +530,21 @@ func (s *Service) Validate(ctx context.Context, actor security.Principal, siteID
 	// FR-247): templates materialize into a private dir, routes into a sibling
 	// file, both re-verified on load and never served via HTTP.
 	if len(plan.Templates) > 0 {
-		if _, err := bundle.ExtractTemplates(filepath.Join(releaseDir, "templates"), plan); err != nil {
+		templatesDir := filepath.Join(releaseDir, "templates")
+		if _, err := bundle.ExtractTemplates(templatesDir, plan); err != nil {
 			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "template materialization failed", report, siteDir)
+			return ValidateResult{}, err
+		}
+		// Record the template hashes with the release so load and rollback can
+		// verify that the private templates are the ones that were validated
+		// (F5). Without it a mixed release could lose its templates unnoticed.
+		hashes, err := templateHashes(templatesDir)
+		if err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "template hashing failed", report, siteDir)
+			return ValidateResult{}, err
+		}
+		if err := writeTemplateIndex(releaseDir, hashes); err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "template index could not be written", report, siteDir)
 			return ValidateResult{}, err
 		}
 	}

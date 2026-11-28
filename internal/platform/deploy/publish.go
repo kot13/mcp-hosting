@@ -2,9 +2,12 @@ package deploy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,7 +104,13 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 	// Dynamic releases are re-checked against the CURRENT schema and public ACL
 	// before activation (FR-270, FR-272). An incompatible release is rejected
 	// and the active release is untouched.
-	if routesJSON := s.releaseRoutes(dep); len(routesJSON) > 0 {
+	routesJSON, routesErr := s.releaseRoutes(dep)
+	if routesErr != nil {
+		_ = s.store.MarkFailed(ctx, dep.ID, model.DeploymentStateReady, "integrity_failed",
+			"release routes declaration could not be read", "", s.now().UTC())
+		return model.Deployment{}, model.Site{}, routesErr
+	}
+	if len(routesJSON) > 0 {
 		if err := s.checkDynamicRoutes(ctx, siteID, routesJSON, desiredSchema); err != nil {
 			_ = s.store.MarkFailed(ctx, dep.ID, model.DeploymentStateReady, "dynamic_incompatible",
 				"dynamic routes are incompatible with the current schema or access policy", "", s.now().UTC())
@@ -241,8 +250,12 @@ func (s *Service) Rollback(ctx context.Context, actor security.Principal, siteID
 	// A rollback must re-validate its dynamic routes against the CURRENT schema
 	// and ACL; an incompatible rollback is rejected as a conflict and never
 	// restores access rights automatically (FR-273).
-	if routesJSON := s.releaseRoutes(dep); len(routesJSON) > 0 {
-		if err := s.checkDynamicRoutes(ctx, siteID, routesJSON, nil); err != nil {
+	rollbackRoutes, routesErr := s.releaseRoutes(dep)
+	if routesErr != nil {
+		return model.Deployment{}, model.Site{}, routesErr
+	}
+	if len(rollbackRoutes) > 0 {
+		if err := s.checkDynamicRoutes(ctx, siteID, rollbackRoutes, nil); err != nil {
 			return model.Deployment{}, model.Site{}, fmt.Errorf("%w: %v", ErrDynamicIncompatible, err)
 		}
 	}
@@ -401,11 +414,22 @@ func (s *Service) releaseFor(dep model.Deployment) (*Release, error) {
 	// the public files (FR-246). Absence of backend.routes means a static
 	// release: no templates register is built.
 	if manifest.Backend != nil && strings.TrimSpace(manifest.Backend.Routes) != "" {
+		templateRecord, err := readTemplateIndex(releaseDir)
+		if err != nil {
+			return nil, err
+		}
 		templatesDir := filepath.Join(releaseDir, "templates")
 		if info, statErr := os.Stat(templatesDir); statErr == nil && info.IsDir() {
 			release.TemplatesDir = templatesDir
 		}
-		release.RoutesJSON = readReleaseRoutesFile(releaseDir)
+		routes, routesErr := readReleaseRoutes(releaseDir)
+		if routesErr != nil {
+			return nil, routesErr
+		}
+		release.RoutesJSON = routes
+		if err := verifyTemplateIndex(release.TemplatesDir, templateRecord); err != nil {
+			return nil, err
+		}
 	}
 	s.releasesMu.Lock()
 	if len(s.releases) > 128 {
@@ -431,7 +455,18 @@ func (s *Service) verifyRelease(dep model.Deployment) error {
 	}
 	// A dynamic release may satisfy the home-page requirement with a "/" route.
 	routesRoot := false
-	if routes := readReleaseRoutesFile(releaseDir); len(routes) > 0 {
+	dynamic := false
+	routes, err := readReleaseRoutes(releaseDir)
+	if err != nil {
+		return err
+	}
+	if len(routes) > 0 {
+		dynamic = true
+		if !json.Valid(routes) {
+			// A declaration we cannot parse would silently change the home-page
+			// rule and drop the dynamic pages: treat it as corruption (F5).
+			return fmt.Errorf("%w: routes declaration is malformed", ErrIntegrity)
+		}
 		var doc struct {
 			Routes []struct {
 				Path string `json:"path"`
@@ -448,6 +483,15 @@ func (s *Service) verifyRelease(dep model.Deployment) error {
 	if err := bundle.VerifyDynamicRelease(publicDir, index, routesRoot); err != nil {
 		return err
 	}
+	if dynamic {
+		recorded, err := readTemplateIndex(releaseDir)
+		if err != nil {
+			return err
+		}
+		if err := verifyTemplateIndex(filepath.Join(releaseDir, "templates"), recorded); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -455,14 +499,124 @@ func (s *Service) verifyRelease(dep model.Deployment) error {
 // directory (sibling of public/ and files.json), matching the templates dir.
 const releaseRoutesFilename = "routes.json"
 
-// readReleaseRoutesFile returns the raw routes declaration materialized during
-// validation, or nil when this release is static.
-func readReleaseRoutesFile(releaseDir string) []byte {
+// readReleaseRoutes returns the raw routes declaration materialized during
+// validation. A release without the file is static and yields (nil, nil); any
+// other read failure is an integrity error. Treating every error as "static"
+// let a mixed release with a damaged declaration pass verification and lose
+// its dynamic pages (F5).
+func readReleaseRoutes(releaseDir string) ([]byte, error) {
 	body, err := os.ReadFile(filepath.Join(releaseDir, releaseRoutesFilename))
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("%w: routes declaration is unreadable", ErrIntegrity)
+	}
+	return body, nil
+}
+
+// readReleaseRoutesFile is the load-time variant used by releaseFor: a release
+// whose declaration cannot be read is reported to the caller instead of being
+// silently downgraded to a static one.
+func readReleaseRoutesFile(releaseDir string) ([]byte, error) {
+	return readReleaseRoutes(releaseDir)
+}
+
+// templateIndexFilename records the sha256 of every materialized template.
+const templateIndexFilename = "templates.json"
+
+// templateHashes computes the sha256 of every template file under templatesDir,
+// keyed by its canonical path relative to templates/ (pages/*.html,
+// partials/*.html).
+func templateHashes(templatesDir string) (map[string]string, error) {
+	hashes := map[string]string{}
+	if templatesDir == "" {
+		return hashes, nil
+	}
+	info, err := os.Stat(templatesDir)
+	if err != nil || !info.IsDir() {
+		return hashes, nil
+	}
+	err = filepath.WalkDir(templatesDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		relative, err := filepath.Rel(templatesDir, path)
+		if err != nil {
+			return err
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(body)
+		hashes[filepath.ToSlash(relative)] = hex.EncodeToString(sum[:])
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: templates could not be hashed", ErrIntegrity)
+	}
+	return hashes, nil
+}
+
+// writeTemplateIndex persists the template hashes next to the release index.
+func writeTemplateIndex(releaseDir string, hashes map[string]string) error {
+	body, err := json.Marshal(map[string]any{"templates": hashes})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(releaseDir, templateIndexFilename), body, 0o640)
+}
+
+// readTemplateIndex loads the recorded template hashes. A missing file means
+// the release carries no templates.
+func readTemplateIndex(releaseDir string) (map[string]string, error) {
+	body, err := os.ReadFile(filepath.Join(releaseDir, templateIndexFilename))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return map[string]string{}, nil
+		}
+		return nil, fmt.Errorf("%w: template index is unreadable", ErrIntegrity)
+	}
+	var doc struct {
+		Templates map[string]string `json:"templates"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, fmt.Errorf("%w: template index is malformed", ErrIntegrity)
+	}
+	if doc.Templates == nil {
+		return map[string]string{}, nil
+	}
+	return doc.Templates, nil
+}
+
+// verifyTemplateIndex checks that every recorded template is present with its
+// recorded hash. Templates that carry dynamic pages are as immutable as public
+// files: losing or swapping one must fail the release.
+func verifyTemplateIndex(templatesDir string, recorded map[string]string) error {
+	if len(recorded) == 0 {
 		return nil
 	}
-	return body
+	actual, err := templateHashes(templatesDir)
+	if err != nil {
+		return err
+	}
+	if len(actual) != len(recorded) {
+		return fmt.Errorf("%w: template set does not match the release record", ErrIntegrity)
+	}
+	for name, want := range recorded {
+		got, ok := actual[name]
+		if !ok {
+			return fmt.Errorf("%w: template %q is missing", ErrIntegrity, name)
+		}
+		if got != want {
+			return fmt.Errorf("%w: template %q was modified", ErrIntegrity, name)
+		}
+	}
+	return nil
 }
 
 func (s *Service) idempotentReplay(ctx context.Context, siteID string, idem *Idempotency) (*model.Deployment, error) {
@@ -526,7 +680,7 @@ const PreviewPathPrefix = "/_platform/preview/"
 // releaseRoutes returns the materialized dynamic routes declaration of a
 // deployment, or nil for a static release. It reads the immutable release
 // directory (never a staging copy).
-func (s *Service) releaseRoutes(dep model.Deployment) []byte {
+func (s *Service) releaseRoutes(dep model.Deployment) ([]byte, error) {
 	releaseDir := filepath.Join(s.siteDir(dep.SiteID), "deployments", dep.ID)
-	return readReleaseRoutesFile(releaseDir)
+	return readReleaseRoutes(releaseDir)
 }

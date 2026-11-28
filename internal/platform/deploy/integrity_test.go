@@ -1,0 +1,93 @@
+package deploy
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// F5: integrity verification must read the routes declaration it validates.
+// readReleaseRoutesFile swallowed every read error as "static release", and an
+// unparsable declaration was treated as "no root route" without complaint, so a
+// corrupted mixed release could pass verification and silently lose its dynamic
+// pages (or be published under the wrong home-page rule).
+func TestReadReleaseRoutesDistinguishesStaticFromCorrupt(t *testing.T) {
+	dir := t.TempDir()
+
+	// Static release: no declaration at all. That is legitimate.
+	routes, err := readReleaseRoutes(dir)
+	if err != nil {
+		t.Fatalf("static release: unexpected error %v", err)
+	}
+	if routes != nil {
+		t.Fatalf("static release: routes = %q, want nil", routes)
+	}
+
+	// Dynamic release: the declaration is present and readable.
+	body := []byte(`{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"home","path":"/","template":"pages/home.html"}]}`)
+	if err := os.WriteFile(filepath.Join(dir, releaseRoutesFilename), body, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	routes, err = readReleaseRoutes(dir)
+	if err != nil || string(routes) != string(body) {
+		t.Fatalf("dynamic release: routes = %q, err = %v", routes, err)
+	}
+
+	// A declaration that cannot be read is an integrity failure, never "static".
+	if err := os.Remove(filepath.Join(dir, releaseRoutesFilename)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, releaseRoutesFilename), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readReleaseRoutes(dir); err == nil {
+		t.Fatal("unreadable routes declaration must be reported as an error")
+	}
+}
+
+// F5: template integrity is part of the release. The hashes computed while
+// materializing templates must be recorded next to the release and verified on
+// load, so a mixed release cannot lose or swap its templates unnoticed.
+func TestTemplatesAreCoveredByTheReleaseIntegrityRecord(t *testing.T) {
+	dir := t.TempDir()
+	templatesDir := filepath.Join(dir, "templates")
+	if err := os.MkdirAll(filepath.Join(templatesDir, "pages"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	page := filepath.Join(templatesDir, "pages", "home.html")
+	if err := os.WriteFile(page, []byte("<h1>hi</h1>"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	hashes, err := templateHashes(templatesDir)
+	if err != nil {
+		t.Fatalf("templateHashes: %v", err)
+	}
+	if len(hashes) != 1 || hashes["pages/home.html"] == "" {
+		t.Fatalf("hashes = %+v", hashes)
+	}
+	if err := writeTemplateIndex(dir, hashes); err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := readTemplateIndex(dir)
+	if err != nil {
+		t.Fatalf("readTemplateIndex: %v", err)
+	}
+	if err := verifyTemplateIndex(templatesDir, recorded); err != nil {
+		t.Fatalf("verify untouched release: %v", err)
+	}
+
+	// Tampering with a template must be detected.
+	if err := os.WriteFile(page, []byte("<h1>changed</h1>"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyTemplateIndex(templatesDir, recorded); err == nil {
+		t.Fatal("modified template passed verification")
+	}
+	// A missing template must be detected too.
+	if err := os.Remove(page); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyTemplateIndex(templatesDir, recorded); err == nil {
+		t.Fatal("missing template passed verification")
+	}
+}
