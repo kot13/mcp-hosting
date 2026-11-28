@@ -197,7 +197,7 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 		PaginationParam: paginationParam(cr),
 		QueryValues:     rawQueryValues(queryValues),
 	}
-	html, err := site.registry.ExecuteWithFuncs(cr.Template, result.Data, template.FuncMap(helper.FuncMap()))
+	html, err := site.registry.ExecuteWithFuncsContext(ctx, cr.Template, result.Data, template.FuncMap(helper.FuncMap()))
 	if err != nil {
 		s.deps.Logger.Error("dynamic_render_failed", "request_id", requestIDFrom(r.Context()),
 			"site_id", release.SiteID, "route", cr.Name, "error", err.Error())

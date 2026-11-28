@@ -8,6 +8,7 @@ package render
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"html/template"
@@ -15,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"text/template/parse"
+	"time"
 )
 
 // Limits for one release registry (FR-266).
@@ -48,6 +50,9 @@ var (
 	ErrUnsafeTemplate = errors.New("render: template uses a disallowed construct")
 	// ErrBudgetExceeded is returned when a template exceeds the work budget.
 	ErrBudgetExceeded = errors.New("render: template exceeds the render budget")
+	// ErrDeadlineExceeded is returned when a render passes its wall-clock
+	// budget (FR-267).
+	ErrDeadlineExceeded = errors.New("render: template exceeded the render deadline")
 )
 
 var (
@@ -179,6 +184,9 @@ func validateTemplate(t *template.Template) error {
 				if err := validateRangePipe(node.Pipe, t.Name()); err != nil {
 					return err
 				}
+				if err := validateRangeBodyCost(node.List, t.Name()); err != nil {
+					return err
+				}
 				rangeDepth++
 				if err := walk(node.List.Nodes, d); err != nil {
 					return err
@@ -243,6 +251,131 @@ func validatePipe(pipe *parse.PipeNode, name string) error {
 	return nil
 }
 
+// maxRangeBodyBytes bounds the text and action values produced by one range
+// iteration. Output is capped at MaxHTMLBytes, so a body that can emit more than
+// this per iteration can only be stopped by the wall-clock guard; rejecting the
+// shape at deploy time keeps the per-request failure from ever being reachable
+// (FR-267: conservative upper bound on work built before publish).
+const maxRangeBodyBytes = 16 << 10
+
+// expensiveArrayHelpers rebind a string channel and are therefore unbounded in
+// their output when the input comes from a record.
+var expensiveArrayHelpers = map[string]struct{}{"upper": {}, "lower": {}}
+
+// validateRangeBodyCost conservatively bounds the output an iteration can
+// produce so that MaxHTMLBytes is reachable within the render deadline.
+// Expensive helpers are only refused at the top level of an action with a
+// record-derived input; any surrounding operation (e.g. truncate, which is
+// capped at 4096 code points) counts as a bound.
+func validateRangeBodyCost(n *parse.ListNode, name string) error {
+	if n == nil {
+		return nil
+	}
+	cost := 0
+	var walk func(nodes []parse.Node, depth int) error
+	walk = func(nodes []parse.Node, depth int) error {
+		if depth > MaxASTDepth {
+			return nil // validateTemplate reports depth
+		}
+		for _, node := range nodes {
+			switch node := node.(type) {
+			case *parse.TextNode:
+				cost += len(node.Text)
+			case *parse.ActionNode:
+				if err := checkActionCost(node.Pipe, name); err != nil {
+					return err
+				}
+				cost += actionSourceLen(node)
+			case *parse.TemplateNode:
+				// Include arguments are values, not output; the partial's own
+				// body is validated where it is defined.
+			case *parse.IfNode:
+				if err := walk(node.List.Nodes, depth+1); err != nil {
+					return err
+				}
+				if node.ElseList != nil {
+					if err := walk(node.ElseList.Nodes, depth+1); err != nil {
+						return err
+					}
+				}
+			case *parse.WithNode:
+				if err := walk(node.List.Nodes, depth+1); err != nil {
+					return err
+				}
+				if node.ElseList != nil {
+					if err := walk(node.ElseList.Nodes, depth+1); err != nil {
+						return err
+					}
+				}
+			case *parse.ListNode:
+				if err := walk(node.Nodes, depth+1); err != nil {
+					return err
+				}
+			}
+			if cost > maxRangeBodyBytes {
+				return fmt.Errorf("%w: a range body can produce more than %d bytes per iteration (%q)",
+					ErrUnsafeTemplate, maxRangeBodyBytes, name)
+			}
+		}
+		return nil
+	}
+	return walk(n.Nodes, 0)
+}
+
+// checkActionCost refuses expensive string helpers applied directly to a
+// record-derived value inside a range body.
+func checkActionCost(pipe *parse.PipeNode, name string) error {
+	if pipe == nil || len(pipe.Cmds) == 0 {
+		return nil
+	}
+	for i, cmd := range pipe.Cmds {
+		if len(cmd.Args) == 0 {
+			continue
+		}
+		ident, ok := cmd.Args[0].(*parse.IdentifierNode)
+		if !ok {
+			continue
+		}
+		if _, expensive := expensiveArrayHelpers[ident.Ident]; !expensive {
+			continue
+		}
+		// A later command in the pipeline (e.g. `| truncate 200`) bounds the
+		// result, as does an earlier one that already produced a bounded value.
+		if i < len(pipe.Cmds)-1 {
+			continue
+		}
+		if len(cmd.Args) < 2 {
+			continue
+		}
+		if isRecordValue(cmd.Args[1]) {
+			return fmt.Errorf("%w: %s over a record value needs an explicit bound such as truncate (%q)",
+				ErrUnsafeTemplate, ident.Ident, name)
+		}
+	}
+	return nil
+}
+
+// isRecordValue reports whether an argument reads site data (dot, field,
+// variable or index).
+func isRecordValue(n parse.Node) bool {
+	switch n.(type) {
+	case *parse.DotNode, *parse.FieldNode, *parse.VariableNode, *parse.ChainNode, *parse.PipeNode:
+		return true
+	default:
+		return false
+	}
+}
+
+// actionSourceLen estimates the bytes an action can emit: the literal length
+// for a constant, a short placeholder for data (bounded by truncate limits and
+// the collection field limits) and nothing for declarations.
+func actionSourceLen(node *parse.ActionNode) int {
+	if node.Pipe == nil || len(node.Pipe.Decl) > 0 {
+		return 0
+	}
+	return 64
+}
+
 // validateRangePipe enforces that range iterates a single .alias.items value.
 func validateRangePipe(pipe *parse.PipeNode, name string) error {
 	if pipe.IsAssign {
@@ -268,78 +401,96 @@ func validateRangePipe(pipe *parse.PipeNode, name string) error {
 // {{ template }} from within a range, that is a transitive nested range and is
 // rejected (FR-261). The direct n-range case is caught per template; this pass
 // resolves the include graph for the whole registry.
+//
+// The walk is memoized on (template name, insideRange, active invocation stack).
+// Without the memo the same subtree is re-walked once per distinct path that
+// reaches it, which is exponential for a template included twice: 24 small
+// templates took ~18s of server CPU. Every state is visited at most once and
+// the walk is linear in the size of the include graph.
 func validateTransitiveRangeNesting(root *template.Template) error {
-	// For each template, list the top-level {{ template "name" }} includes and
-	// whether it contains a range.
-	includes := map[string]map[string]struct{}{}
 	hasRange := map[string]bool{}
-
 	for _, t := range root.Templates() {
-		if t.Tree == nil {
-			continue
+		if t.Tree != nil {
+			hasRange[t.Name()] = templateHasRange(t.Tree.Root)
 		}
-		name := t.Name()
-		includes[name] = map[string]struct{}{}
-		hasRange[name] = templateHasRange(t.Tree.Root)
-		collectTemplateIncludes(t.Tree.Root, includes[name])
 	}
 
-	// Reject any template that both (a) is included from within a range in some
-	// caller and (b) itself contains a range. We compute "included from within
-	// a range" by walking every template, tracking whether the current walk is
-	// inside a range, and recording whether a template-include node is reached
-	// inside a range. Templates reached inside a range must not contain ranges.
-	var walker func(n *parse.ListNode, insideRange bool, path map[string]bool) error
-	walker = func(n *parse.ListNode, insideRange bool, path map[string]bool) error {
+	type state struct {
+		name        string
+		insideRange bool
+		// stack is the set of templates active on the invocation path. It is
+		// identity-keyed by the interned *invocationStack pointer so the memo
+		// deduplicates genuinely identical states only.
+		stack *invocationStack
+	}
+	type result struct {
+		err  error
+		done bool
+	}
+	memo := map[state]*result{}
+
+	var walkList func(n *parse.ListNode, insideRange bool, stack *invocationStack) error
+	var walkTemplate func(name string, insideRange bool, stack *invocationStack) error
+
+	walkTemplate = func(name string, insideRange bool, stack *invocationStack) error {
+		if insideRange && hasRange[name] {
+			return fmt.Errorf("%w: partial %q contains a range and is used inside another range", ErrUnsafeTemplate, name)
+		}
+		if stack.contains(name) {
+			// A template invoked recursively would be a cycle; the call graph
+			// must be acyclic (FR-261 forbids recursion).
+			return fmt.Errorf("%w: recursive/cyclic template include of %q", ErrUnsafeTemplate, name)
+		}
+		t := root.Lookup(name)
+		if t == nil || t.Tree == nil {
+			return nil
+		}
+		key := state{name: name, insideRange: insideRange, stack: stack}
+		if r, ok := memo[key]; ok {
+			return r.err
+		}
+		res := &result{done: true}
+		memo[key] = res
+		res.err = walkList(t.Tree.Root, insideRange, stack.push(name))
+		return res.err
+	}
+
+	walkList = func(n *parse.ListNode, insideRange bool, stack *invocationStack) error {
 		if n == nil {
 			return nil
 		}
 		for _, node := range n.Nodes {
 			switch node := node.(type) {
 			case *parse.RangeNode:
-				r := true
-				if err := walker(node.List, true, path); err != nil {
+				if err := walkList(node.List, true, stack); err != nil {
 					return err
 				}
 				if node.ElseList != nil {
-					if err := walker(node.ElseList, r, path); err != nil {
+					if err := walkList(node.ElseList, true, stack); err != nil {
 						return err
 					}
 				}
 			case *parse.IfNode:
-				if err := walker(node.List, insideRange, path); err != nil {
+				if err := walkList(node.List, insideRange, stack); err != nil {
 					return err
 				}
 				if node.ElseList != nil {
-					if err := walker(node.ElseList, insideRange, path); err != nil {
+					if err := walkList(node.ElseList, insideRange, stack); err != nil {
 						return err
 					}
 				}
 			case *parse.WithNode:
-				if err := walker(node.List, insideRange, path); err != nil {
+				if err := walkList(node.List, insideRange, stack); err != nil {
 					return err
 				}
 				if node.ElseList != nil {
-					if err := walker(node.ElseList, insideRange, path); err != nil {
+					if err := walkList(node.ElseList, insideRange, stack); err != nil {
 						return err
 					}
 				}
 			case *parse.TemplateNode:
-				if insideRange && hasRange[node.Name] {
-					return fmt.Errorf("%w: partial %q contains a range and is used inside another range", ErrUnsafeTemplate, node.Name)
-				}
-				if path[node.Name] {
-					// A template invoked recursively would be a cycle; the
-					// call graph must be acyclic (FR-261 forbids recursion).
-					return fmt.Errorf("%w: recursive/cyclic template include of %q", ErrUnsafeTemplate, node.Name)
-				}
-				next := clonePath(path)
-				next[node.Name] = true
-				dep := root.Lookup(node.Name)
-				if dep != nil && dep.Tree != nil {
-					if err := walker(dep.Tree.Root, insideRange, next); err != nil {
-						return err
-					}
+				if err := walkTemplate(node.Name, insideRange, stack); err != nil {
+					return err
 				}
 			}
 		}
@@ -350,11 +501,33 @@ func validateTransitiveRangeNesting(root *template.Template) error {
 		if t.Tree == nil {
 			continue
 		}
-		if err := walker(t.Tree.Root, false, map[string]bool{t.Name(): true}); err != nil {
+		if err := walkTemplate(t.Name(), false, emptyStack); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// invocationStack is a persistent singly linked list of active template names
+// used to detect include cycles without copying a set per include.
+type invocationStack struct {
+	parent *invocationStack
+	name   string
+}
+
+var emptyStack = &invocationStack{}
+
+func (s *invocationStack) push(name string) *invocationStack {
+	return &invocationStack{parent: s, name: name}
+}
+
+func (s *invocationStack) contains(name string) bool {
+	for cur := s; cur != nil && cur != emptyStack; cur = cur.parent {
+		if cur.name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // templateHasRange reports whether a template's AST contains any RangeNode.
@@ -383,44 +556,6 @@ func templateHasRange(n *parse.ListNode) bool {
 	return false
 }
 
-// collectTemplateIncludes records the literal {{ template "name" }} includes.
-func collectTemplateIncludes(n *parse.ListNode, out map[string]struct{}) {
-	if n == nil {
-		return
-	}
-	for _, node := range n.Nodes {
-		switch node := node.(type) {
-		case *parse.TemplateNode:
-			out[node.Name] = struct{}{}
-		case *parse.ListNode:
-			collectTemplateIncludes(node, out)
-		case *parse.IfNode:
-			collectTemplateIncludes(node.List, out)
-			if node.ElseList != nil {
-				collectTemplateIncludes(node.ElseList, out)
-			}
-		case *parse.WithNode:
-			collectTemplateIncludes(node.List, out)
-			if node.ElseList != nil {
-				collectTemplateIncludes(node.ElseList, out)
-			}
-		case *parse.RangeNode:
-			collectTemplateIncludes(node.List, out)
-			if node.ElseList != nil {
-				collectTemplateIncludes(node.ElseList, out)
-			}
-		}
-	}
-}
-
-func clonePath(in map[string]bool) map[string]bool {
-	out := make(map[string]bool, len(in)+1)
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-
 // validateArg validates one pipeline argument node.
 func validateArg(n parse.Node, name string) error {
 	switch node := n.(type) {
@@ -442,7 +577,8 @@ func validateArg(n parse.Node, name string) error {
 }
 
 // validateTemplateNode ensures {{ template "literal-name" . }} uses a literal
-// name (never a dynamic include).
+// name (never a dynamic include) and that the argument passes the same
+// allowlist as any other pipeline (FR-261).
 func validateTemplateNode(node *parse.TemplateNode, name string) error {
 	// parse.TemplateNode.Name is already the unquoted name; dynamic includes
 	// would appear as a non-literal in the pipe, which is not expressible in
@@ -453,6 +589,12 @@ func validateTemplateNode(node *parse.TemplateNode, name string) error {
 			if len(cmd.Args) > 1 {
 				return fmt.Errorf("%w: template include takes one argument (%q)", ErrUnsafeTemplate, name)
 			}
+		}
+		// The argument is an ordinary pipeline: validate it exactly like an
+		// action so `{{ template "p" (printf ...) }}` cannot smuggle a
+		// disallowed function past the allowlist.
+		if err := validatePipe(node.Pipe, name); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -722,6 +864,19 @@ func (r *Registry) Execute(pageName string, data any) ([]byte, error) {
 // optional request-specific helper map installed before execution. The cached
 // registry is never mutated (FR-260). Output is bounded (FR-266).
 func (r *Registry) ExecuteWithFuncs(pageName string, data any, extra template.FuncMap) ([]byte, error) {
+	return r.ExecuteWithFuncsContext(context.Background(), pageName, data, extra)
+}
+
+// ExecuteWithFuncsContext is ExecuteWithFuncs with wall-time enforcement.
+//
+// html/template.Execute cannot be interrupted by a context, so the bound is
+// applied where the FR-267 budget is observable in-process: on the output
+// writer, which every chunk of produced output passes through. The deadline is
+// an upper bound, not a precise timer: a template that emits output checks it
+// on every write, so an unresponsive render is stopped at the first write
+// after the deadline. Callers must still treat the HTTP timeout as the outer
+// guard.
+func (r *Registry) ExecuteWithFuncsContext(ctx context.Context, pageName string, data any, extra template.FuncMap) ([]byte, error) {
 	if _, ok := r.pages[pageName]; !ok {
 		return nil, fmt.Errorf("render: unknown page %q", pageName)
 	}
@@ -733,23 +888,31 @@ func (r *Registry) ExecuteWithFuncs(pageName string, data any, extra template.Fu
 		// Install request-specific helpers on the clone only.
 		clone = clone.Funcs(extra)
 	}
+	var deadline time.Time
+	if ctx != nil {
+		deadline, _ = ctx.Deadline()
+	}
 	var buf bytes.Buffer
-	w := &boundedWriter{w: &buf, remaining: MaxHTMLBytes}
+	w := &boundedWriter{w: &buf, remaining: MaxHTMLBytes, deadline: deadline}
 	if err := clone.ExecuteTemplate(w, pageName, data); err != nil {
 		return nil, fmt.Errorf("render: execute %q: %w", pageName, err)
 	}
 	return buf.Bytes(), nil
 }
 
-// boundedWriter caps output bytes, checking before each write.
+// boundedWriter caps output bytes and wall time, checking before each write.
 type boundedWriter struct {
 	w         *bytes.Buffer
 	remaining int
+	deadline  time.Time
 }
 
 func (b *boundedWriter) Write(p []byte) (int, error) {
 	if len(p) > b.remaining {
 		return 0, ErrBudgetExceeded
+	}
+	if !b.deadline.IsZero() && time.Now().After(b.deadline) {
+		return 0, ErrDeadlineExceeded
 	}
 	b.remaining -= len(p)
 	return b.w.Write(p)
