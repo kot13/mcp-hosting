@@ -18,7 +18,7 @@ export CGO_ENABLED=0 GOFLAGS=-mod=readonly
 rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/bin/linux-amd64" "$BUNDLE/bin/linux-arm64" "$BUNDLE/docs/runbooks"
 cp "$ROOT/LICENSE" "$ROOT/LICENSE-APACHE-2.0" "$ROOT/NOTICE" "$BUNDLE/"
-cp "$ROOT/docs/runbooks/upgrade.md" "$ROOT/docs/runbooks/restore.md" "$BUNDLE/docs/runbooks/" 2>/dev/null || true
+cp "$ROOT"/docs/runbooks/*.md "$BUNDLE/docs/runbooks/"
 
 for arch in amd64 arm64; do
   for cmd in server cli; do
