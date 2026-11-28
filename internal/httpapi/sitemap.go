@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,9 +51,12 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 	defer cancel()
 
 	baseURL := s.siteBaseURL(release, r)
-	evaluator := resolver.New(dataAPIBackend{svc: s.deps.DataAPI}, limits.MaxRows)
+	// The sitemap has its own row budget (FR-277): it enumerates whole
+	// collections, so the per-page SSR row limit would cap a normal catalogue
+	// at a few hundred URLs and turn it into a 503.
+	evaluator := resolver.New(dataAPIBackend{svc: s.deps.DataAPI}, limits.SitemapMaxURLs)
 
-	urls := map[string]struct{}{}
+	var dynamicURLs []string
 	for _, rt := range enumerable {
 		sc := resolver.SiteContext{
 			SiteID:    release.SiteID,
@@ -74,22 +78,16 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 				"site_id", release.SiteID, "route", rt.Name, "error", iterErr.Error())
 			return false
 		}
-		for _, u := range result.URLs {
-			urls[u] = struct{}{}
-		}
-	}
-	if len(urls) == 0 {
-		return false
+		dynamicURLs = append(dynamicURLs, result.URLs...)
 	}
 
-	merged := make([]string, 0, len(urls))
-	for u := range urls {
-		merged = append(merged, u)
-	}
-	sort.Strings(merged)
-
-	body, buildErr := buildSitemapXML(merged)
-	if buildErr != nil {
+	// Static pages and literal routes are part of the same document: dropping
+	// them would replace a complete sitemap with a partial one (FR-276).
+	body, err := mergeSitemap(baseURL, s.readStaticSitemap(release), dynamicURLs,
+		literalSitemapURLs(baseURL, &site.routesDoc))
+	if err != nil {
+		s.deps.Logger.Error("sitemap_merge_failed", "request_id", requestIDFrom(r.Context()),
+			"site_id", release.SiteID, "error", err.Error())
 		s.writeDynamicError(w, r, http.StatusInternalServerError, preview)
 		return true
 	}
@@ -103,6 +101,81 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 		_, _ = w.Write(body)
 	}
 	return true
+}
+
+// readStaticSitemap returns the release's derived sitemap.xml, or "" when the
+// release ships none.
+func (s *Server) readStaticSitemap(release *deploy.Release) string {
+	for _, root := range []string{release.OverlayDir, release.PublicDir} {
+		if root == "" {
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join(root, "sitemap.xml"))
+		if err == nil {
+			return string(body)
+		}
+	}
+	return ""
+}
+
+// literalSitemapURLs lists the absolute canonical URLs of routes whose path has
+// no parameters and which declare sitemap: true. Parameterized routes are
+// enumerated from data and must never be emitted as a literal.
+func literalSitemapURLs(baseURL string, doc *routes.Doc) []string {
+	if doc == nil {
+		return nil
+	}
+	var out []string
+	for i := range doc.Routes {
+		rt := &doc.Routes[i]
+		if rt.Sitemap == nil || !rt.Sitemap.Enabled || rt.Sitemap.IsObject {
+			continue
+		}
+		if strings.Contains(rt.Path, "{") {
+			continue
+		}
+		out = append(out, strings.TrimSuffix(baseURL, "/")+rt.Path)
+	}
+	return out
+}
+
+// mergeSitemap combines the static document with the dynamic and literal URLs
+// into one deduplicated, stably ordered urlset. A malformed static document is
+// an error: silently dropping it would publish a partial sitemap.
+func mergeSitemap(baseURL, staticXML string, dynamicURLs, literalURLs []string) ([]byte, error) {
+	urls := map[string]struct{}{}
+	if strings.TrimSpace(staticXML) != "" {
+		var doc struct {
+			URLs []struct {
+				Loc string `xml:"loc"`
+			} `xml:"url"`
+		}
+		if err := xml.Unmarshal([]byte(staticXML), &doc); err != nil {
+			return nil, fmt.Errorf("static sitemap is malformed: %w", err)
+		}
+		for _, u := range doc.URLs {
+			if loc := strings.TrimSpace(u.Loc); loc != "" {
+				urls[loc] = struct{}{}
+			}
+		}
+	}
+	for _, u := range literalURLs {
+		if u != "" {
+			urls[u] = struct{}{}
+		}
+	}
+	for _, u := range dynamicURLs {
+		if u != "" {
+			urls[u] = struct{}{}
+		}
+	}
+	merged := make([]string, 0, len(urls))
+	for u := range urls {
+		merged = append(merged, u)
+	}
+	sort.Strings(merged)
+	_ = baseURL // URLs are already absolute; kept for call-site clarity
+	return buildSitemapXML(merged)
 }
 
 // buildSitemapXML renders a urlset with XML-escaped, verified base URLs.
