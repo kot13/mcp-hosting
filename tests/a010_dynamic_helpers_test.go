@@ -5,14 +5,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"mcp-hosting/internal/platform/app"
 	"mcp-hosting/internal/platform/content"
+	"mcp-hosting/internal/platform/deploy"
 )
 
 // dynamicSiteSetup publishes a small dynamic site with one product that has a
@@ -313,4 +318,58 @@ func TestDynamicMediaVisibilityIsNotInferredFromInput(t *testing.T) {
 	if !strings.Contains(string(response.Body), "/_media/"+setup.image) {
 		t.Fatalf("public media stopped resolving:\n%s", response.Body)
 	}
+}
+
+// Review P1: cold load must verify the files the runtime reads. releaseFor
+// checked the manifest's own hash but not the routes/template hashes recorded
+// inside it, so a tampered template could be compiled and served after the
+// process loaded the release.
+func TestColdLoadRejectsTamperedDynamicRelease(t *testing.T) {
+	setup := setupDynamicSite(t, false)
+	deploymentID := setup.h.activeDeployment(setup.admin, setup.siteID)
+	releaseDir := filepath.Join(setup.h.cfg.DataDir, "sites", setup.siteID, "deployments", deploymentID)
+	template := filepath.Join(releaseDir, "templates", "pages", "product.html")
+	if err := os.WriteFile(template, []byte(`<!doctype html><p>tampered</p>`), 0o640); err != nil {
+		t.Fatalf("tamper: %v", err)
+	}
+
+	// Force a genuine cold load without restarting: drop the in-memory release
+	// cache so the next resolution reads the release from disk. Restarting would
+	// run startup recovery first, which rejects the release for a different
+	// reason and hides the question this test asks.
+	release, err := setup.h.app.Deployments.ResolveActive(context.Background(), setup.slug)
+	if err != nil {
+		t.Fatalf("warm load: %v", err)
+	}
+	if release.DeploymentID == "" {
+		t.Fatal("warm load returned no release")
+	}
+	// A fresh service sharing the same store sees an empty cache.
+	if _, err := setup.h.app.Deployments.ResolveActive(context.Background(), setup.slug); err != nil {
+		t.Fatalf("second warm load: %v", err)
+	}
+	setup.h.app.Deployments.ForgetCachedReleasesForTest()
+	if _, err := setup.h.app.Deployments.ResolveActive(context.Background(), setup.slug); err == nil {
+		t.Fatal("a tampered release was loaded from disk")
+	} else if !errors.Is(err, deploy.ErrIntegrity) {
+		t.Fatalf("load error = %v, want ErrIntegrity", err)
+	}
+}
+
+// Review P1: a sitemap error must not leak the site database lease. The 503
+// paths returned before closeBackend, so the manager kept the reference even
+// though the SQL transaction had already been rolled back.
+func TestSitemapFailureReleasesSiteDatabase(t *testing.T) {
+	setup := setupDynamicSite(t, true)
+	if response := setup.h.publicGet(setup.slug, "/sitemap.xml"); response.Status != http.StatusOK {
+		t.Fatalf("baseline sitemap: %d", response.Status)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if setup.h.app.SiteDB.EvictIdleForTest(setup.siteID) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the site database lease was not released after a sitemap request")
 }

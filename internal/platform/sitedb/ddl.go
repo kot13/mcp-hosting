@@ -330,12 +330,7 @@ func mergePendingAccess(base, current *schemacontract.Schema) *schemacontract.Sc
 		return base
 	}
 	merged := base.Clone()
-	for index := range merged.Collections {
-		if live, ok := current.Find(merged.Collections[index].Name); ok {
-			merged.Collections[index].Access.PublicRead = live.Access.PublicRead
-			merged.Collections[index].Access.PublicWrite = live.Access.PublicWrite
-		}
-	}
+	schemacontract.CarryAccess(merged, current)
 	return merged
 }
 

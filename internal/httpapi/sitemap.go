@@ -65,6 +65,11 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
 		return true
 	}
+	// Every early return below (budget overflow, iterator failure) must release
+	// the session: the manager reference is only returned by Close, and an
+	// aborted transaction does not do it. Closing twice is harmless, so the
+	// success path still closes the session before building XML.
+	defer closeBackend()
 	evaluator := resolver.New(backend, limits.SitemapMaxURLs)
 
 	// One budget for the whole document (FR-277): every route, and the static

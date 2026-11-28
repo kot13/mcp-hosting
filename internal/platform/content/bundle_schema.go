@@ -171,6 +171,28 @@ func (s *Service) AbandonSchemaTransition(ctx context.Context, siteID, deploymen
 		return nil
 	}
 
+	// Restore the pre-transition schema while keeping access changes that were
+	// committed explicitly after it started (SetAccess is a separate, audited
+	// revision). Writing the base schema wholesale silently reverted a
+	// revocation the operator had already made and the read path honoured.
+	restored, err := json.Marshal(payload.BaseSchema)
+	if err != nil {
+		return fmt.Errorf("content: decode base schema: %w", err)
+	}
+	var baseSchema schemacontract.Schema
+	if err := json.Unmarshal(restored, &baseSchema); err != nil {
+		return fmt.Errorf("content: decode base schema: %w", err)
+	}
+	current, err := sitedb.LoadRevision(ctx, handle.DB)
+	if err != nil {
+		return fmt.Errorf("content: read current schema: %w", err)
+	}
+	schemacontract.CarryAccess(&baseSchema, current.Schema)
+	encoded, err := baseSchema.Encode()
+	if err != nil {
+		return fmt.Errorf("content: encode restored schema: %w", err)
+	}
+
 	tx, err := handle.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("content: begin schema rollback: %w", err)
@@ -179,7 +201,7 @@ func (s *Service) AbandonSchemaTransition(ctx context.Context, siteID, deploymen
 	now := s.now().UTC()
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE _schema SET revision = ?, collections_json = ?, updated_at = ? WHERE id = 1`,
-		baseRevision, string(payload.BaseSchema), formatTime(now)); err != nil {
+		baseRevision, string(encoded), formatTime(now)); err != nil {
 		return fmt.Errorf("content: restore schema revision: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,

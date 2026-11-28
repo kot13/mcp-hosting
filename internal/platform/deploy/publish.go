@@ -438,8 +438,9 @@ func (s *Service) releaseFor(dep model.Deployment) (*Release, error) {
 		if !integrity.Dynamic {
 			return nil, fmt.Errorf("%w: integrity manifest disagrees with the release manifest", ErrIntegrity)
 		}
-		templateRecord, err := readTemplateIndex(releaseDir, integrity.TemplateCount)
-		if err != nil {
+		// One shared check with publish/rollback: the manifest's recorded hashes
+		// must match the files the runtime is about to read.
+		if _, err := verifyPrivateRelease(releaseDir, integrity); err != nil {
 			return nil, err
 		}
 		templatesDir := filepath.Join(releaseDir, "templates")
@@ -451,9 +452,6 @@ func (s *Service) releaseFor(dep model.Deployment) (*Release, error) {
 			return nil, routesErr
 		}
 		release.RoutesJSON = routes
-		if err := verifyTemplateIndex(release.TemplatesDir, templateRecord); err != nil {
-			return nil, err
-		}
 	}
 	s.releasesMu.Lock()
 	if len(s.releases) > 128 {
@@ -504,17 +502,14 @@ func (s *Service) verifyRelease(dep model.Deployment) error {
 	if err != nil {
 		return err
 	}
-	if integrity.Dynamic {
-		hash, size, hashErr := hashFile(filepath.Join(releaseDir, releaseRoutesFilename))
-		if hashErr != nil {
-			return fmt.Errorf("%w: routes declaration is missing", ErrIntegrity)
-		}
-		if hash != integrity.RoutesHash || size != integrity.RoutesSize {
-			return fmt.Errorf("%w: routes declaration does not match the integrity manifest", ErrIntegrity)
-		}
-	} else if len(routes) > 0 {
-		return fmt.Errorf("%w: a static release carries a routes declaration", ErrIntegrity)
+	// One shared check for the files the runtime will read.
+	if _, err := verifyPrivateRelease(releaseDir, integrity); err != nil {
+		return err
 	}
+	if integrity.Dynamic && len(routes) == 0 {
+		return fmt.Errorf("%w: routes declaration is missing", ErrIntegrity)
+	}
+	_ = routes
 	if len(routes) > 0 {
 		if !json.Valid(routes) {
 			// A declaration we cannot parse would silently change the home-page
@@ -537,23 +532,49 @@ func (s *Service) verifyRelease(dep model.Deployment) error {
 	if err := bundle.VerifyDynamicRelease(publicDir, index, routesRoot); err != nil {
 		return err
 	}
-	if integrity.TemplateCount > 0 {
-		indexHash, _, hashErr := hashFile(filepath.Join(releaseDir, templateIndexFilename))
-		if hashErr != nil {
-			return fmt.Errorf("%w: template index is missing", ErrIntegrity)
-		}
-		if indexHash != integrity.TemplatesHash {
-			return fmt.Errorf("%w: template index does not match the integrity manifest", ErrIntegrity)
-		}
-		recorded, err := readTemplateIndex(releaseDir, integrity.TemplateCount)
-		if err != nil {
-			return err
-		}
-		if err := verifyTemplateIndex(filepath.Join(releaseDir, "templates"), recorded); err != nil {
-			return err
-		}
-	}
 	return nil
+}
+
+// verifyPrivateRelease verifies the private part of a release against its
+// integrity manifest: the routes declaration and the template index must match
+// the recorded hashes, and every template must match the index. Publishing and
+// loading use this same check, so the files the runtime reads are exactly the
+// files that were verified (review P1).
+//
+// It returns the template hashes so the caller does not have to read and
+// re-hash the index.
+func verifyPrivateRelease(releaseDir string, integrity releaseIntegrity) (map[string]string, error) {
+	if integrity.Dynamic {
+		routesPath := filepath.Join(releaseDir, releaseRoutesFilename)
+		hash, size, err := hashFile(routesPath)
+		if err != nil {
+			return nil, fmt.Errorf("%w: routes declaration is missing", ErrIntegrity)
+		}
+		if hash != integrity.RoutesHash || size != integrity.RoutesSize {
+			return nil, fmt.Errorf("%w: routes declaration does not match the integrity manifest", ErrIntegrity)
+		}
+	} else if _, err := os.Stat(filepath.Join(releaseDir, releaseRoutesFilename)); err == nil {
+		return nil, fmt.Errorf("%w: a static release carries a routes declaration", ErrIntegrity)
+	}
+
+	if integrity.TemplateCount == 0 {
+		return map[string]string{}, nil
+	}
+	indexHash, _, err := hashFile(filepath.Join(releaseDir, templateIndexFilename))
+	if err != nil {
+		return nil, fmt.Errorf("%w: template index is missing", ErrIntegrity)
+	}
+	if indexHash != integrity.TemplatesHash {
+		return nil, fmt.Errorf("%w: template index does not match the integrity manifest", ErrIntegrity)
+	}
+	recorded, err := readTemplateIndex(releaseDir, integrity.TemplateCount)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyTemplateIndex(filepath.Join(releaseDir, "templates"), recorded); err != nil {
+		return nil, err
+	}
+	return recorded, nil
 }
 
 // verifyLegacyStaticRelease checks a release written before the integrity
@@ -823,4 +844,12 @@ func (s *Service) releaseRoutes(dep model.Deployment) ([]byte, error) {
 func sha256OfChecksum(fileIndexHash, integrityHash string) string {
 	sum := sha256.Sum256([]byte(fileIndexHash + ":" + integrityHash))
 	return hex.EncodeToString(sum[:])
+}
+
+// ForgetCachedReleasesForTest drops the in-memory release cache so a test can
+// exercise the cold-load path without restarting the process.
+func (s *Service) ForgetCachedReleasesForTest() {
+	s.releasesMu.Lock()
+	defer s.releasesMu.Unlock()
+	s.releases = make(map[string]*Release)
 }

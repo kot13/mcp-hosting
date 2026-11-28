@@ -345,3 +345,19 @@ func (s *Schema) Clone() *Schema {
 func (s *Schema) Encode() ([]byte, error) {
 	return json.Marshal(s)
 }
+
+// CarryAccess copies the public access of every collection that exists in both
+// schemas from src onto dst. It keeps explicitly committed access changes across
+// a schema rollback or while a transition is unfinished: access is an
+// independent, audited revision (ADR-0018 §4), not part of the pending change.
+func CarryAccess(dst, src *Schema) {
+	if dst == nil || src == nil {
+		return
+	}
+	for index := range dst.Collections {
+		if live, ok := src.Find(dst.Collections[index].Name); ok {
+			dst.Collections[index].Access.PublicRead = live.Access.PublicRead
+			dst.Collections[index].Access.PublicWrite = live.Access.PublicWrite
+		}
+	}
+}

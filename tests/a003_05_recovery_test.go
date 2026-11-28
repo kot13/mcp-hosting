@@ -286,3 +286,49 @@ func TestA003_05_BundleCarriesSchema(t *testing.T) {
 		t.Fatalf("records lost: %s", list)
 	}
 }
+
+// Review P1: an access change committed while a schema journal is open must
+// survive aborting that publish. Abandon wrote the journal's base schema
+// wholesale, silently reverting a SetAccess that the operator had already
+// committed (and that the read path already honoured).
+func TestA003_05_AbandonKeepsLaterAccessChange(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	const slug = "abandon-access"
+	siteID := h.newSite(admin, "Abandon Access", slug)
+	h.applySchema(admin, siteID, collectionSchema(""))
+	if response := h.upsert(admin, siteID, "products", []map[string]any{
+		product("Visible", "visible", true),
+	}); response.Status != http.StatusOK {
+		t.Fatalf("seed: %s", response)
+	}
+
+	// A publish opens a schema journal and leaves it unfinished.
+	if err := h.app.Content.ApplyBundleSchema(context.Background(), siteID, "dep_interrupted",
+		[]byte(collectionSchema(`,
+			{"name":"reviews","fields":{"rating":{"type":"integer","required":true}},"access":{
+				"public_read":{"fields":["rating"],"sortable":["rating"]}}}`))); err != nil {
+		t.Fatalf("apply bundle schema: %v", err)
+	}
+	// The operator withdraws public access for products while it is open.
+	response := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/collections/products/access",
+		map[string]any{"confirm": true, "public_read": nil}, withToken(admin))
+	if response.Status != http.StatusOK {
+		t.Fatalf("set access: %s", response)
+	}
+	if status := h.publicGet(slug, "/_api/v1/collections/products").Status; status != http.StatusNotFound {
+		t.Fatalf("products must be private after the revocation: %d", status)
+	}
+
+	// The publish fails and is abandoned.
+	if err := h.app.Content.AbandonSchemaTransition(context.Background(), siteID, "dep_interrupted"); err != nil {
+		t.Fatalf("abandon: %v", err)
+	}
+
+	// The revocation must survive: abandoning a schema change is not a way to
+	// resurrect a policy the operator withdrew.
+	if status := h.publicGet(slug, "/_api/v1/collections/products").Status; status != http.StatusNotFound {
+		t.Fatalf("abandon restored a revoked access policy: %d", status)
+	}
+}
