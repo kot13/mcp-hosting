@@ -5,6 +5,61 @@ import (
 	"testing"
 )
 
+func TestPublicDataAppliesIDPolicyToAllReads(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	const slug = "id-policy"
+	siteID := h.newSite(admin, "Catalog", slug)
+	h.applySchema(admin, siteID, collectionSchema(""))
+	response := h.upsert(admin, siteID, "products", []map[string]any{
+		product("Featured", "featured", true), product("Other", "other", true),
+	})
+	if response.Status != http.StatusOK {
+		t.Fatalf("create products: %s", response)
+	}
+	var created struct {
+		Items []struct{ ID string } `json:"items"`
+	}
+	response.decode(t, &created)
+	if len(created.Items) != 2 || created.Items[0].ID == "" || created.Items[1].ID == "" {
+		t.Fatalf("missing record ids: %+v", created)
+	}
+	featured, other := created.Items[0].ID, created.Items[1].ID
+	response = h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/collections/products/access", map[string]any{
+			"confirm": true,
+			"public_read": map[string]any{
+				"fields": []string{"id", "title"}, "where": map[string]any{"id": featured, "published": true},
+				"filterable": []string{"id"},
+			},
+		}, withToken(admin))
+	if response.Status != http.StatusOK {
+		t.Fatalf("set policy: %s", response)
+	}
+
+	const path = "/_api/v1/collections/products"
+	var page struct {
+		Items []map[string]any `json:"items"`
+	}
+	if status := h.publicJSON(t, slug, path+"?limit=1", &page); status != http.StatusOK ||
+		len(page.Items) != 1 || page.Items[0]["id"] != featured || page.Items[0]["title"] != "Featured" || len(page.Items[0]) != 2 {
+		t.Fatalf("public list: %d %+v", status, page)
+	}
+	if status := h.publicJSON(t, slug, path+"?id="+other, &page); status != http.StatusOK || len(page.Items) != 0 {
+		t.Fatalf("public list with visitor filter: %d %+v", status, page)
+	}
+	var single struct {
+		Item map[string]any `json:"item"`
+	}
+	if status := h.publicJSON(t, slug, path+"/"+featured, &single); status != http.StatusOK ||
+		single.Item["id"] != featured || len(single.Item) != 2 {
+		t.Fatalf("public detail: %d %+v", status, single)
+	}
+	if response := h.publicGet(slug, path+"/"+other); response.Status != http.StatusNotFound {
+		t.Fatalf("out-of-policy public detail: %s", response)
+	}
+}
+
 // TestA003_02_PublicDataIsDynamic proves that records are visible without a new
 // release and that hidden records and fields never leak (A003-02).
 func TestA003_02_PublicDataIsDynamic(t *testing.T) {

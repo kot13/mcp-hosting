@@ -90,11 +90,11 @@ type Access struct {
 
 // PublicRead is an explicit allowlist plus a server-side predicate.
 type PublicRead struct {
-	Fields      []string       `json:"fields"`
-	Where       map[string]any `json:"where,omitempty"`
-	Filterable  []string       `json:"filterable,omitempty"`
-	Sortable    []string       `json:"sortable,omitempty"`
-	CORSOrigins []string       `json:"cors_origins,omitempty"`
+	Fields      []string                   `json:"fields"`
+	Where       map[string]json.RawMessage `json:"where,omitempty"`
+	Filterable  []string                   `json:"filterable,omitempty"`
+	Sortable    []string                   `json:"sortable,omitempty"`
+	CORSOrigins []string                   `json:"cors_origins,omitempty"`
 }
 
 // Error is a structured schema/validation problem.

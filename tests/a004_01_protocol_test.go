@@ -66,6 +66,12 @@ func TestA004_01_InitializeAndDiscovery(t *testing.T) {
 		if schema["type"] != "object" {
 			t.Fatalf("%s input schema type = %v", tool.Name, schema["type"])
 		}
+		if tool.Name == "prepare_export" {
+			properties, ok := schema["properties"].(map[string]any)
+			if !ok || len(properties) != 1 || properties["site_id"] == nil {
+				t.Fatalf("prepare_export input must only accept site_id: %v", schema)
+			}
+		}
 		if tool.Description == "" {
 			t.Fatalf("%s has no description", tool.Name)
 		}

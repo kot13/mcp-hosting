@@ -222,7 +222,7 @@ func TestDiffAndApply(t *testing.T) {
 
 	// Explicit access change.
 	updated, problem := ApplyAccess(current, "products", &PublicRead{Fields: []string{"title", "price", "stock"},
-		Where: map[string]any{"published": true}, Sortable: []string{"price"}})
+		Where: map[string]json.RawMessage{"published": json.RawMessage("true")}, Sortable: []string{"price"}})
 	if problem != nil {
 		t.Fatalf("ApplyAccess: %v", problem)
 	}

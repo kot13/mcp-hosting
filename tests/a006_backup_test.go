@@ -247,30 +247,47 @@ func TestA006_03_RetentionAndMCPTools(t *testing.T) {
 		cfg.BackupKey = base64.StdEncoding.EncodeToString(secret)
 	})
 	admin := h.bootstrapAdmin()
-	h.seedBackupSite(admin, "retention-site")
+	siteID, _ := h.seedBackupSite(admin, "retention-site")
+	ctx := context.Background()
 
-	first, err := h.app.Backup.Create(context.Background())
+	first, err := h.app.Backup.Create(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for index := 0; index < 2; index++ {
-		if _, err := h.app.Backup.Create(context.Background()); err != nil {
-			t.Fatal(err)
+	second, err := h.app.Backup.Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := h.mcpConnect(t, admin)
+	exported := callToolOK(t, session, "prepare_export", map[string]any{"site_id": siteID})["export"].(map[string]any)
+	exportID := exported["id"].(string)
+	if got := exported["file_name"]; got != exportID+".tar.gz" {
+		t.Fatalf("export filename = %v, want %s.tar.gz", got, exportID)
+	}
+	third, err := h.app.Backup.Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := h.app.Backup.List(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 || records[0].ID != third.ID || records[1].ID != second.ID {
+		t.Fatalf("retention must keep the two newest installation snapshots: %+v", records)
+	}
+	for _, dir := range []string{filepath.Join(h.cfg.DataDir, "backups"), external} {
+		if _, err := os.Stat(filepath.Join(dir, first.FileName)); !os.IsNotExist(err) {
+			t.Fatalf("trimmed snapshot still exists in %s", dir)
+		}
+		if _, err := os.Stat(filepath.Join(dir, second.FileName)); err != nil {
+			t.Fatalf("retained snapshot missing from %s: %v", dir, err)
 		}
 	}
-	records, err := h.app.Backup.List(context.Background(), 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(records) != 2 {
-		t.Fatalf("retention kept %d snapshots, want 2", len(records))
-	}
-	if _, err := os.Stat(filepath.Join(h.cfg.DataDir, "backups", first.FileName)); !os.IsNotExist(err) {
-		t.Fatal("trimmed snapshot file still exists")
+	if err := h.app.Backup.Verify(ctx, exportID); err != nil {
+		t.Fatalf("verify export after installation retention: %v", err)
 	}
 
 	// MCP: create_backup and get_backup are available to the installation admin.
-	session := h.mcpConnect(t, admin)
 	created := callToolOK(t, session, "create_backup", map[string]any{})
 	record, _ := created["backup"].(map[string]any)
 	id, _ := record["id"].(string)

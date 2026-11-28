@@ -22,11 +22,12 @@ import (
 
 // Errors surfaced to the transport.
 var (
-	ErrFormNotFound = errors.New("formsapi: form not found")
-	ErrValidation   = errors.New("formsapi: validation failed")
-	ErrHoneypot     = errors.New("formsapi: honeypot triggered")
-	ErrIdempotency  = errors.New("formsapi: idempotency key reused with a different payload")
-	ErrUnavailable  = errors.New("formsapi: unavailable")
+	ErrFormNotFound  = errors.New("formsapi: form not found")
+	ErrValidation    = errors.New("formsapi: validation failed")
+	ErrHoneypot      = errors.New("formsapi: honeypot triggered")
+	ErrIdempotency   = errors.New("formsapi: idempotency key reused with a different payload")
+	ErrQuotaExceeded = errors.New("formsapi: site database quota exceeded")
+	ErrUnavailable   = errors.New("formsapi: unavailable")
 )
 
 // Config configures the submission service.
@@ -108,9 +109,12 @@ func (s *Service) Submit(ctx context.Context, siteID, formName string, values ma
 	if idemKey != "" {
 		hash = payloadHash(values)
 	}
-	submission, replayed, err := sitedb.InsertSubmission(ctx, handle.DB, collection, fields,
+	submission, replayed, err := handle.InsertSubmission(ctx, collection, fields,
 		scope, idemKey, hash, formName, notify, s.cfg.Now().UTC())
 	if err != nil {
+		if errors.Is(err, sitedb.ErrQuotaExceeded) {
+			return Result{}, ErrQuotaExceeded
+		}
 		if errors.Is(err, sitedb.ErrDuplicate) {
 			return Result{}, ErrIdempotency
 		}

@@ -193,7 +193,7 @@ func (m *Manager) openLocked(ctx context.Context, siteID string) (*Handle, error
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, fmt.Errorf("sitedb: create site directory: %w", err)
 	}
-	db, err := sqlite.OpenSiteDB(path, m.options.BusyTimeout, m.options.Synchronous)
+	db, err := sqlite.OpenSiteDB(path, m.options.BusyTimeout, m.options.Synchronous, m.options.QuotaBytes)
 	if err != nil {
 		return nil, fmt.Errorf("sitedb: open: %w", err)
 	}

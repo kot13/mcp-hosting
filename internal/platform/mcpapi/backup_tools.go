@@ -14,7 +14,6 @@ type getBackupInput struct {
 
 type exportInput struct {
 	SiteID string `json:"site_id" jsonschema:"site identifier"`
-	Output string `json:"output,omitempty" jsonschema:"optional absolute output path"`
 }
 
 func (s *Service) registerBackupTools(server *mcp.Server, principal security.Principal) {
@@ -50,12 +49,12 @@ func (s *Service) registerBackupTools(server *mcp.Server, principal security.Pri
 
 	addTool(s, server, principal, security.ScopeSitesRead, &mcp.Tool{
 		Name:        "prepare_export",
-		Description: "Build a portable site archive: site database, media, served releases, records.json and a checksum manifest. Never includes credentials or other tenants.",
+		Description: "Build a portable site archive in the server-managed exports directory: site database, media, served releases, records.json and a checksum manifest. Never includes credentials or other tenants.",
 	}, func(ctx context.Context, in exportInput) (map[string]any, error) {
 		if _, err := s.authorizeSite(ctx, principal, in.SiteID); err != nil {
 			return nil, err
 		}
-		record, err := s.deps.Backup.ExportSite(ctx, in.SiteID, in.Output)
+		record, err := s.deps.Backup.ExportSite(ctx, in.SiteID, "")
 		if err != nil {
 			return nil, err
 		}

@@ -170,8 +170,10 @@ curl -sS -H 'Host: bikes.localhost' 'http://localhost:8080/_api/v1/collections/p
 ## Формы и заявки
 
 Форма описывается в `backend/forms.json` и активна только после publish.
-Посетитель отправляет `POST /_forms/v1/contact`; repeat с тем же `Idempotency-Key`
-возвращает тот же `submission_id`. Honeypot отвечает успехом без записи; SMTP опционален.
+Посетитель отправляет `POST /_forms/v1/contact`. Повтор с тем же `Idempotency-Key`
+возвращает тот же `submission_id`. Если квоты SQLite не хватает для новой заявки,
+API возвращает `503` с причиной `site_storage_quota_exceeded`. Honeypot возвращает
+успех без записи, SMTP опционален.
 Агент читает заявки через MCP `list_submissions`. Подробнее — [ADR-0025](adr/0025-forms-and-outbox.md).
 
 JSON Schema декларации: [schemas/forms/v1.schema.json](../schemas/forms/v1.schema.json);
@@ -274,7 +276,9 @@ hosting backup restore --id bak_... --target-dir /srv/restored
 
 `BACKUP_KEY` включает AES-256-GCM; снимок включает platform.sqlite, все Site DB
 (`VACUUM INTO`), медиа и served releases. `hosting export --site <id>` — переносимый
-архив сайта. Runbook: [restore.md](runbooks/restore.md). Подробнее — [ADR-0027](adr/0027-backup-restore.md).
+архив сайта. MCP `prepare_export` принимает `site_id` и сохраняет архив в
+`DATA_DIR/exports`. Для выбора пути оператор может использовать `hosting export
+и [ADR-0027](adr/0027-backup-restore.md).
 
 ---
 
