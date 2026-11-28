@@ -99,6 +99,10 @@ var ErrBadRequest = errors.New("resolver: invalid request")
 // (DATA_MAX_LIMIT default). The resolver must never request more than this.
 const MaxBackendLimit = 100
 
+// MaxPageOffset bounds the offset a page query may compute. It mirrors the
+// public Data API offset window so a request outside it is a 400, not 503.
+const MaxPageOffset = 10000
+
 // ErrSitemapLimitExceeded signals the sitemap enumeration reached its bounded
 // row limit without terminating (FR-277): the caller must return 503, never a
 // partial 200.
@@ -426,8 +430,14 @@ func (e *Evaluator) resolveMany(ctx context.Context, sc SiteContext, route *rout
 	if page < 1 {
 		return nil, ErrBadRequest
 	}
+	// Reject a page whose offset leaves the supported window before computing
+	// it, so the multiplication cannot overflow and the client gets a 400
+	// instead of a storage error (F12).
+	if pageSize > 0 && page-1 > MaxPageOffset/int64(pageSize) {
+		return nil, ErrBadRequest
+	}
 	offset := (page - 1) * int64(pageSize)
-	if offset < 0 {
+	if offset < 0 || offset > MaxPageOffset {
 		return nil, ErrBadRequest
 	}
 

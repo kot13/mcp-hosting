@@ -102,6 +102,14 @@ func toAPIError(err error, requestID string) apiError {
 	case errors.Is(err, deploy.ErrIntegrity):
 		base.Code = "integrity_failed"
 		base.Message = "release integrity check failed"
+	case errors.Is(err, deploy.ErrDynamicIncompatible):
+		// A rollback whose dynamic routes no longer fit the current schema or
+		// access policy (FR-273) (F15).
+		base.Code = "dynamic_incompatible"
+		base.Message = "the release's dynamic routes are incompatible with the current schema or access policy"
+		base.Details = map[string]any{
+			"hint": "make the bundle's routes match the effective schema and public policy, then re-deploy",
+		}
 	case errors.Is(err, deploy.ErrTooLarge):
 		base.Code = "too_large"
 		base.Message = "the artifact exceeds the configured limit"
@@ -183,7 +191,8 @@ func httpStatusOf(code string) int {
 	case "unauthorized":
 		return http.StatusUnauthorized
 	case "conflict", "invalid_state", "stale_active_deployment", "stale_schema_revision",
-		"plan_invalid", "checksum_mismatch", "media_referenced", "schema_conflict":
+		"plan_invalid", "checksum_mismatch", "media_referenced", "schema_conflict",
+		"dynamic_incompatible":
 		return http.StatusConflict
 	case "validation_failed", "unsupported_change", "access_change_requires_explicit_apply",
 		"confirmation_required", "confirmation_invalid", "unsupported_media_type":

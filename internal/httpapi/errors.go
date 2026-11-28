@@ -42,6 +42,7 @@ const (
 	CodeUnsupportedChange    ErrorCode = "unsupported_change"
 	CodeAccessChange         ErrorCode = "access_change_requires_explicit_apply"
 	CodeSchemaConflict       ErrorCode = "schema_conflict"
+	CodeDynamicIncompatible  ErrorCode = "dynamic_incompatible"
 	CodeMediaReferenced      ErrorCode = "media_referenced"
 	CodeMediaQuotaExceeded   ErrorCode = "media_quota_exceeded"
 	CodeUnsupportedMediaType ErrorCode = "unsupported_media_type"
@@ -161,6 +162,17 @@ func mapError(err error) *APIError {
 		return newAPIError(http.StatusConflict, CodeStaleActive, "active deployment changed; refresh and retry")
 	case errors.Is(err, deploy.ErrIntegrity):
 		return newAPIError(http.StatusConflict, CodeIntegrity, "release integrity check failed")
+	case errors.Is(err, deploy.ErrDynamicIncompatible):
+		// A rollback whose dynamic routes no longer fit the current schema or
+		// access policy (FR-273): a conflict the operator must resolve, never a
+		// generic internal error (F15).
+		e := newAPIError(http.StatusConflict, CodeDynamicIncompatible,
+			"the release's dynamic routes are incompatible with the current schema or access policy")
+		e.Details = map[string]any{
+			"reason": "dynamic_incompatible",
+			"hint":   "make the bundle's routes match the effective schema and public policy, then re-deploy",
+		}
+		return e
 	case errors.Is(err, deploy.ErrTooLarge):
 		return errTooLarge()
 	case errors.Is(err, deploy.ErrUploadExpired):

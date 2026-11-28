@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"errors"
+	"math"
 	"reflect"
 	"sort"
 	"strings"
@@ -539,3 +540,25 @@ func TestDependentManyDoesNotWiden(t *testing.T) {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+// F12: a page past the supported range is a bad request (400), not an internal
+// failure (503), and the offset arithmetic must not overflow.
+func TestPageOutOfRangeIsBadRequest(t *testing.T) {
+	backend := &mockBackend{collections: map[string][]map[string]any{
+		"products": {{"id": "p1", "title": "Bike"}},
+	}}
+	route := &routes.Route{Name: "catalog", Path: "/catalog/", Template: "pages/c.html",
+		Queries: map[string]routes.Query{
+			"products": {Collection: "products", Mode: "many", Fields: []string{"id"},
+				Pagination: &routes.Pagination{Type: "page", PageSize: 100, Parameter: "page"}},
+		}}
+	for _, page := range []int64{1 << 40, math.MaxInt64, 1 << 62} {
+		e := New(backend, 500)
+		sc := SiteContext{SiteID: "s", QueryParams: map[string]QueryValue{
+			"page": {Present: true, Value: page},
+		}}
+		if _, err := e.Eval(context.Background(), sc, route); !errors.Is(err, ErrBadRequest) {
+			t.Fatalf("page %d: err = %v, want ErrBadRequest", page, err)
+		}
+	}
+}

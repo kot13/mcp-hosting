@@ -32,7 +32,9 @@ const dynamicHelperSchema = `{"schema_version":1,"collections":[
 const dynamicHelperRoutes = `{"schema_version":1,"template_engine":"go-html-v1","routes":[
  {"name":"home","path":"/","template":"pages/home.html"},
  {"name":"catalog","path":"/catalog/","template":"pages/catalog.html","sitemap":true,
-  "queries":{"products":{"collection":"products","mode":"many","fields":["id","slug","title","image"],"sort":"title"}}},
+  "query_parameters":{"page":{"type":"integer","min":1,"default":1}},
+  "queries":{"products":{"collection":"products","mode":"many","fields":["id","slug","title","image"],"sort":"title",
+    "pagination":{"type":"page","page_size":24,"parameter":"page"}}}},
  {"name":"product","path":"/products/{slug}/","template":"pages/product.html",
   "queries":{"product":{"collection":"products","mode":"one","fields":["id","slug","title","image"],"filter":{"slug":{"from":"route.slug"}},"required":true}},
   "sitemap":{"query":"product","params":{"slug":"slug"}}}
@@ -197,5 +199,17 @@ func TestDynamicSitemapContainsStaticAndDynamicURLs(t *testing.T) {
 	// The parameterized route is enumerated from current data.
 	if !strings.Contains(body, "/products/bike/") {
 		t.Fatalf("sitemap is missing the enumerated product page:\n%s", body)
+	}
+}
+
+// F12: a page past the supported range is the client's mistake (400), not an
+// internal failure (503).
+func TestDynamicPaginationOutOfRangeIsBadRequest(t *testing.T) {
+	setup := setupDynamicSite(t, false)
+	for _, page := range []string{"100000", "4611686018427387904"} {
+		response := setup.h.publicGet(setup.slug, "/catalog/?page="+page)
+		if response.Status != http.StatusBadRequest {
+			t.Fatalf("page %s = %d, want 400\n%s", page, response.Status, response)
+		}
 	}
 }

@@ -568,6 +568,11 @@ func (b *dataAPIBackend) List(ctx context.Context, _ string, collection string, 
 		Filters: params.Filter,
 	})
 	if err != nil {
+		// A page outside the supported offset window is the client's mistake,
+		// so the page answers 400 rather than 503 (F12).
+		if errors.Is(err, dataapi.ErrInvalidPagination) {
+			return resolver.ListPage{}, resolver.ErrBadRequest
+		}
 		return resolver.ListPage{}, err
 	}
 	return resolver.ListPage{Items: page.Items, HasMore: page.Pagination.HasMore}, nil
