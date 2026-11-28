@@ -6,7 +6,7 @@ docs/adr/0001-license.md and enforced by tests/delivery_test.go.
 
 1. Platform core — GNU Affero General Public License v3.0 only (AGPL-3.0-only)
 --------------------------------------------------------------------------------
-Files: cmd/, internal/, migrations/, deploy/, tests/, scripts/, Dockerfile,
+Files: cmd/, internal/, migrations/, tests/, scripts/,
 .github/, go.mod, go.sum, Makefile-like tooling, and any other source code not
 listed in section 2. See the root LICENSE file.
 

@@ -2,7 +2,7 @@
 
 **Статус:** предлагается · **Зависимости:** 001–007 · **Результат:** платформа запускается копированием двух бинарников и запуском одного из них, без Docker, Compose и Caddy.
 
-Нормативные документы: [Конституция](../../CONSTITUTION.md), [спецификация MVP](../../SPECIFICATION.md), [ADR-0030](../../docs/adr/0030-certmagic-in-core-no-caddy.md). Не реализовывать managed cloud, multi-node HA, wildcard TLS без DNS-01 адаптера и cloud ACME-агент.
+Нормативные документы: [Конституция](../../CONSTITUTION.md), [спецификация MVP](../../SPECIFICATION.md), [ADR-0030](../../docs/adr/0030-certmagic-in-core.md). Не реализовывать managed cloud, multi-node HA, wildcard TLS без DNS-01 адаптера и cloud ACME-агент.
 
 ## 1. Сценарии
 

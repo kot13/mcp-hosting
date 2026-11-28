@@ -9,39 +9,40 @@ import (
 )
 
 // TestDeliveryArtifactsEnforceHardening guards the non-functional requirements
-// that are visible only in configuration files: loopback-only publication,
-// non-root container, disabled Caddy admin API and CI coverage.
+// that are visible only in repository configuration: the bare-metal runbook is
+// the supported deployment, the release packaging ships exactly the binaries
+// and runbooks, and CI covers the checks. The container and reverse-proxy
+// profiles were removed (ADR-0030), so no such artifacts may return.
 func TestDeliveryArtifactsEnforceHardening(t *testing.T) {
-	compose := string(repoFile(t, "deploy", "compose.yaml"))
+	bareMetal := string(repoFile(t, "docs", "runbooks", "bare-metal.md"))
+	for _, needle := range []string{
+		"hosting-server", "hosting init", "hosting bootstrap", "systemctl", "CAP_NET_BIND_SERVICE",
+	} {
+		assertContains(t, "bare-metal runbook: "+needle, bareMetal, needle)
+	}
+	upgrade := string(repoFile(t, "docs", "runbooks", "upgrade.md"))
+	assertContains(t, "upgrade runbook: snapshot", upgrade, "backup create")
+	assertContains(t, "upgrade runbook: doctor", upgrade, "doctor")
 
-	assertContains(t, "compose: no-new-privileges", compose, "no-new-privileges:true")
-	assertContains(t, "compose: read-only rootfs", compose, "read_only: true")
-	assertContains(t, "compose: caddy runs non-root", compose, `user: "1000:1000"`)
-	assertContains(t, "compose: dropped capabilities", compose, "cap_drop:")
-	assertContains(t, "compose: loopback-only published port", compose, "127.0.0.1:${MCP_HOSTING_HTTP_PORT:-8080}:8080")
-	assertContains(t, "compose: internal core expose", compose, "expose:")
-	assertNotContains(t, "compose: no docker socket", compose, "/var/run/docker.sock")
-	if count := strings.Count(compose, "\n    ports:"); count != 1 {
-		t.Fatalf("compose must publish exactly one port mapping, found %d", count)
+	for _, legacy := range []string{"Dockerfile", ".dockerignore", "deploy", "install.sh", "scripts/smoke.sh", "tests/smoke"} {
+		if _, err := os.Stat(filepath.Join("..", legacy)); err == nil {
+			t.Fatalf("%s must not exist: the container profile was removed (ADR-0030)", legacy)
+		}
 	}
 
-	dockerfile := string(repoFile(t, "Dockerfile"))
-	assertContains(t, "dockerfile: scratch base", dockerfile, "FROM scratch")
-	assertContains(t, "dockerfile: non-root user", dockerfile, "USER 65532:65532")
-	assertContains(t, "dockerfile: volume ownership", dockerfile, "--chown=65532:65532")
-	assertContains(t, "dockerfile: healthcheck", dockerfile, "HEALTHCHECK")
-	assertNotContains(t, "dockerfile: no build tooling in runtime", dockerfile, "apk add")
-	assertNotContains(t, "dockerfile: no node runtime", dockerfile, "node")
-
-	caddyfile := string(repoFile(t, "deploy", "Caddyfile"))
-	assertContains(t, "caddyfile: admin disabled", caddyfile, "admin off")
-	assertContains(t, "caddyfile: no automatic https in stage 001", caddyfile, "auto_https off")
-	assertContains(t, "caddyfile: proxy to core", caddyfile, "reverse_proxy core:8080")
+	packaging := string(repoFile(t, "scripts", "package-release.sh"))
+	for _, needle := range []string{"for cmd in server cli", "cmd/$cmd", "docs/runbooks", "SHA256SUMS", "sbom.json"} {
+		assertContains(t, "packaging: "+needle, packaging, needle)
+	}
+	for _, forbidden := range []string{"compose", "dockerfile", "deploy/"} {
+		assertNotContains(t, "packaging: no "+forbidden, strings.ToLower(packaging), strings.ToLower(forbidden))
+	}
 
 	workflow := string(repoFile(t, ".github", "workflows", "ci.yml"))
 	for _, needle := range []string{"gofmt", "go vet", "go test", "-race", "govulncheck", "go build"} {
 		assertContains(t, "ci: "+needle, workflow, needle)
 	}
+	assertNotContains(t, "ci: no container job", workflow, "docker")
 
 	ciScript := string(repoFile(t, "scripts", "ci.sh"))
 	assertContains(t, "ci script: gofmt", ciScript, "gofmt -l")
@@ -50,7 +51,7 @@ func TestDeliveryArtifactsEnforceHardening(t *testing.T) {
 	gitignore := string(repoFile(t, ".gitignore"))
 	assertContains(t, "gitignore: tooling cache", gitignore, ".cache")
 
-	for _, script := range []string{"ci.sh", "smoke.sh"} {
+	for _, script := range []string{"ci.sh", "smoke-bare-metal.sh"} {
 		info, err := os.Stat(filepath.Join("..", "scripts", script))
 		if err != nil {
 			t.Fatalf("scripts/%s: %v", script, err)
@@ -61,7 +62,7 @@ func TestDeliveryArtifactsEnforceHardening(t *testing.T) {
 	}
 
 	readme := string(repoFile(t, "README.md"))
-	for _, needle := range []string{"docker compose", "hosting bootstrap", "go test", "A001", "A002", "Website Bundle"} {
+	for _, needle := range []string{"hosting bootstrap", "go test", "A001", "A002", "Website Bundle"} {
 		assertContains(t, "readme: "+needle, readme, needle)
 	}
 	manifestSchema := string(repoFile(t, "schemas", "website-bundle", "manifest-v1.schema.json"))
@@ -99,9 +100,7 @@ func TestLicenseArtifacts(t *testing.T) {
 		assertContains(t, "readme licensing: "+needle, readme, needle)
 	}
 
-	dockerfile := string(repoFile(t, "Dockerfile"))
-	assertContains(t, "dockerfile: license label", dockerfile, `org.opencontainers.image.licenses="AGPL-3.0-only"`)
-	assertContains(t, "dockerfile: license texts in image", dockerfile, "/licenses/")
+	assertContains(t, "notice: runtime files", notice, "Files: cmd/, internal/, migrations/")
 
 	adr := string(repoFile(t, "docs", "adr", "0001-license.md"))
 	assertContains(t, "adr-0001: accepted", adr, "принято")

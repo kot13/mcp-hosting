@@ -16,8 +16,7 @@
 - upgrade/downgrade managed-block fixture;
 - packaged release binaries outside the source checkout, resource reads before
   and after process restart;
-- rendered production Compose contains only Core and uses the configured
-  management host for readiness.
+- rendered production bundle uses the configured management host for readiness.
 
 ## Real coding-agent acceptance
 

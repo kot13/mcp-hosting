@@ -1,5 +1,41 @@
 # Changelog
 
+## Не выпущено — удаление контейнерного и прокси-профилей
+
+Миграций нет; настройка экземпляра не меняется.
+
+### Изменено
+
+- **Поддерживаемый запуск — только два бинарника** (`hosting-server` + `hosting`)
+  и каталог данных (ADR-0030). Удалены `Dockerfile`, `.dockerignore`, каталог
+  `deploy/` (Compose-профили и конфигурация TLS-прокси), `install.sh`,
+  `scripts/smoke.sh`, `tests/smoke/`, одноимённый job в CI и соответствующие
+  копии в release bundle. Бывший контейнерный smoke заменён
+  `scripts/smoke-bare-metal.sh` (он уже существовал); packaging (`scripts/package-release.sh`)
+  поставляет только бинарники и runbooks.
+- **Runbooks переписаны под этот профиль.** `docs/runbooks/ubuntu-22.04-nginx.md`
+  заменён на `docs/runbooks/publication.md` (публичный домен, `config.json`,
+  systemd с `CAP_NET_BIND_SERVICE`, TLS внутри Core); `bare-metal.md` и
+  `upgrade.md` больше не описывают миграцию с контейнеров.
+- **Документация и входная точка** (README, quickstart, reference, AGENTS.md,
+  NOTICE, COMPATIBILITY, SPECIFICATION, планировочные документы и отчёты,
+  лендинг) описывают запуск двумя бинарниками и встроенный TLS.
+- Тесты доставки (`tests/delivery_test.go`) проверяют, что контейнерные артефакты
+  не возвращаются; `tests/a008_release_compose_test.go` (проверял только
+  удалённый production-профиль) удалён.
+
+### Оставлено
+
+- `docs/adr/` — исторические ADR (включая ADR-0030 о отказе от внешнего
+  TLS-прокси) — не переписываются; `specs/` — нормативные документы, в том
+  числе исходное описание контейнерного профиля на этапах 001–007.
+
+### Совместимость
+
+Переменные прежнего профиля (`TLS_ASK_TOKEN`, `TLS_ASK_REQUIRE_PROXY`,
+`TLS_ASK_HOSTS`) по-прежнему принимаются как no-op. Данные переносятся
+копированием каталога: `platform.sqlite` и подкаталоги.
+
 ## 0.1.6 — ошибки деклараций указывают точный путь ключа
 
 Миграций нет; контракт бандла и API не меняются.
@@ -142,12 +178,12 @@ pre-check из [upgrade runbook](docs/runbooks/upgrade.md) (миграция `00
 
 - **009 База знаний агента**: единый версионируемый источник инструкций для coding agents — deep module `internal/platform/agentknowledge` (embedded-темы, `contract_version`/`knowledge_revision`/`knowledge_digest`, индекс тем, рендеринг `AGENTS.md`). `get_development_contract` расширен необязательными `profile`/`topics`/`response_mode`/`known_knowledge_digest`/`locale` (вызов с `{}` обратно совместим) и дополнительно возвращает `runtime` (фактические capabilities/limits/tools/origins), `topics` и `project_instructions` (managed block для локальной материализации `AGENTS.md`, алгоритм `managed-block-v1`). Сервер не получает file-write полномочий (ADR-0031).
 - Новые versioned resources: `platform://knowledge/v1/index`, `platform://knowledge/v1/<topic>`, `platform://templates/agents-md/v1`, `platform://schema/development-contract/v1`; старые URI сохранены как aliases. Bootstrap `initialize` сокращён до ≤4 KiB.
-- **008 Self-contained**: CertMagic встроен в Core — публичный TLS (80/443) терминируется внутри `hosting-server`, on-demand выпуск через in-process `DecisionFunc` → `domain.AskAllowed` (fail-closed), без Caddy/Docker/Compose. Рекомендуемый запуск — копирование двух бинарников; см. `docs/runbooks/bare-metal.md` (ADR-0030).
+- **008 Self-contained**: CertMagic встроен в Core — публичный TLS (80/443) терминируется внутри `hosting-server`, on-demand выпуск через in-process `DecisionFunc` → `domain.AskAllowed` (fail-closed), без внешнего TLS-прокси. Рекомендуемый запуск — копирование двух бинарников; см. `docs/runbooks/bare-metal.md` (ADR-0030).
 - Новые конфигурационные ключи `TLS_ENABLE`, `TLS_LISTEN_ADDR`, `HTTP_LISTEN_ADDR`, `ACME_EMAIL`, `ACME_CA`, `ACME_STORAGE_DIR`; сертификаты хранятся в `DATA_DIR/certs` (единый бекап-каталог).
 
 ### Изменено (deprecated)
 
-- Compose/Caddy-профиль (`deploy/compose*.yaml`, `deploy/Caddyfile*`, `install.sh`) помечен deprecated и будет удалён в следующем major; local-профиль и контейнерный smoke остаются зелёными.
+- Контейнерный профиль установки помечен deprecated и впоследствии удалён (0.1.6 → cleanup); сквозной smoke на двух бинарниках остаётся зелёным.
 - `/internal/tls/ask`, `TLS_ASK_TOKEN`/`TLS_ASK_REQUIRE_PROXY`/`TLS_ASK_HOSTS` заменены in-core gate; env-переменные принимаются как no-op для совместимости `.env`.
 
 ### Исправлено
@@ -186,7 +222,7 @@ pre-check из [upgrade runbook](docs/runbooks/upgrade.md) (миграция `00
 - Snapshot релизов сериализован с publish/rollback/cleanup (общий lock lifecycle).
 - Исправлены пути `sites/<id>/media|deployments` в snapshot и export.
 - Restore отключает pending outbox-события, исключая повторную отправку старых уведомлений.
-- Public installer: согласованы env-имена overlay и устранён конфликт tmpfs/named volume для Caddy; `docker compose config` проходит.
+- Public installer: согласованы env-имена профиля и устранён конфликт tmpfs/named volumes для TLS-прокси; конфигурация профиля валидна.
 - Startup recovery завершает schema transition для уже активного релиза после crash.
 - Upgrade проверяет pre-upgrade snapshot (`backup verify`) и прерывается при неуспехе.
 - Custom domain: проверка target DNS (при `PUBLIC_ADDRESSES`), полноценный TLS/HTTP probe с проверкой сертификата, hostname и заголовка инсталляции; TCP-only listener больше не даёт `active`.

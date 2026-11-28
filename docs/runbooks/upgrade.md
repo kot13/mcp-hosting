@@ -7,11 +7,10 @@
 - Downgrade платформы после применённых несовместимых миграций запрещён.
 - Миграции БД применяются **автоматически** при старте `hosting-server`; отдельной команды миграции нет.
 
-## Обновление (bare-metal — рекомендуемый путь)
+## Обновление (два бинарника под systemd)
 
 Актуально для запуска двумя бинарниками (`hosting-server` + `hosting`) под
-systemd (ADR-0030). См. [bare-metal.md](bare-metal.md) и
-[ubuntu-22.04-nginx.md](ubuntu-22.04-nginx.md).
+systemd (ADR-0030). См. [bare-metal.md](bare-metal.md).
 
 1. Создать pre-upgrade snapshot и зафиксировать текущую версию:
 
@@ -82,20 +81,6 @@ systemd (ADR-0030). См. [bare-metal.md](bare-metal.md) и
    бинарники. После обновления у каждого сайта один публичный адрес: активный
    custom-домен **или** `<slug>.<site_base_domain>`, но не оба.
 
-## Обновление (Compose/Caddy — deprecated)
-
-Compose/Caddy-профиль больше не развивается (ADR-0030), но остаётся рабочим.
-Обновление прежним способом:
-
-```bash
-./install.sh --upgrade
-# затем:
-docker compose --project-name mcp-hosting exec -T core /hosting doctor --json
-```
-
-Рекомендуется мигрировать на bare-metal (см. секцию «Миграция» в
-[bare-metal.md](bare-metal.md)) вместо дальнейшей эксплуатации Compose.
-
 ## Если обновление не стало ready
 
 1. Не удалять каталог данных (`/var/lib/mcp-hosting`) и не удалять volumes.
@@ -110,3 +95,6 @@ docker compose --project-name mcp-hosting exec -T core /hosting doctor --json
 - `doctor` сообщает `ready=true`, `schema_version` соответствует версии.
 - Сайты, записи, формы и медиа на месте.
 - OAuth-клиенты и токены продолжают работать; отозванные остаются отозванными.
+- `https://<management-host>` открывается, сертификат валиден; сайты
+  `https://<slug>.<site_base_domain>` отвечают, порты 80/443 слушает сам
+  `hosting-server` (`AmbientCapabilities=CAP_NET_BIND_SERVICE` в systemd unit).

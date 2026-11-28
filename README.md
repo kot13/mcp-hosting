@@ -18,8 +18,8 @@
   медиа — декларативно, без серверного кода.
 - **Management as MCP**: 20+ tools + resources + development contract; OAuth 2.1
   (+ PKCE) обязателен для MCP.
-- **Self-contained TLS**: HTTPS через Let's Encrypt (certmagic) внутри Core,
-  без Caddy/certbot; либо за внешним reverse-proxy (nginx).
+- **Self-contained TLS**: HTTPS через Let's Encrypt (CertMagic) внутри Core —
+  сертификаты выпускаются самим сервисом, внешний TLS-терминатор не нужен.
 
 Нормативные документы: [CONSTITUTION.md](./CONSTITUTION.md),
 [SPECIFICATION.md](./SPECIFICATION.md), этапные спецификации в [specs/](./specs/).
@@ -59,13 +59,13 @@
 | 009 Agent knowledge | [specs/009-agent-knowledge](./specs/009-agent-knowledge/spec.md) | A009 |
 
 Локальная проверка перед PR — `go test ./...` (unit + интеграционные) и
-`scripts/ci.sh` (gofmt, vet, race, govulncheck, release gates, smoke).
+`scripts/ci.sh` (gofmt, vet, race, govulncheck, release gates).
 
 ## Как быстро запустить
 
 ### Bare-metal (рекомендуется)
 
-Два бинарника без Docker/Compose/Caddy:
+Два бинарника и каталог данных:
 
 ```bash
 # скачать релиз linux/amd64+arm64 → распаковать → установить бинарники
@@ -87,24 +87,17 @@ PUBLIC_SCHEME=https PUBLIC_PORT=443 \
   hosting-server
 ```
 
-### Docker Compose (local, deprecated)
-
-```bash
-docker compose -f deploy/compose.yaml up -d --build --wait
-docker compose -f deploy/compose.yaml exec -T core /hosting bootstrap --json
-```
-
 ---
 
 Пошагово и подробнее: [docs/quickstart.md](./docs/quickstart.md),
 runbook `bare-metal` — [docs/runbooks/bare-metal.md](./docs/runbooks/bare-metal.md),
-Ubuntu 22.04 (self-contained TLS или nginx) — [docs/runbooks/ubuntu-22.04-nginx.md](./docs/runbooks/ubuntu-22.04-nginx.md).
+публикация на своём домене с HTTPS — [docs/runbooks/publication.md](./docs/runbooks/publication.md).
 
 ## Документация
 
 - Справка (API, Data, конфигурация, лимиты): [docs/reference.md](./docs/reference.md)
 - Быстрый старт: [docs/quickstart.md](./docs/quickstart.md)
-- Runbooks: [docs/runbooks/](./docs/runbooks/) (bare-metal, restore, upgrade, Ubuntu 22.04)
+- Runbooks: [docs/runbooks/](./docs/runbooks/) (bare-metal, publication, restore, upgrade)
 - Решения (ADR): [docs/adr/](./docs/adr/)
 - Совместимость: [docs/COMPATIBILITY.md](./docs/COMPATIBILITY.md)
 - Вклад: [CONTRIBUTING.md](./CONTRIBUTING.md)

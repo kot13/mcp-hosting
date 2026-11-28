@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build a reproducible release bundle: linux binaries for amd64/arm64, compose
-# templates, installer, runbooks, SBOM, checksums and (optional) cosign signature.
+# Build a reproducible release bundle: linux binaries for amd64/arm64, runbooks,
+# SBOM, checksums and (optional) cosign signature.
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -17,15 +17,8 @@ export CGO_ENABLED=0 GOFLAGS=-mod=readonly
 
 rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/bin/linux-amd64" "$BUNDLE/bin/linux-arm64" "$BUNDLE/docs/runbooks"
-cp "$ROOT/deploy/release/compose.yaml" "$BUNDLE/compose.yaml"
-cp "$ROOT/deploy/release/compose.production.yaml" "$BUNDLE/compose.production.yaml"
-cp "$ROOT/deploy/release/README.md" "$BUNDLE/README.md"
-cp "$ROOT/install.sh" "$BUNDLE/install.sh"
-cp "$ROOT/deploy/Caddyfile" "$BUNDLE/Caddyfile"
-cp "$ROOT/deploy/Caddyfile.production" "$BUNDLE/Caddyfile.production"
 cp "$ROOT/LICENSE" "$ROOT/LICENSE-APACHE-2.0" "$ROOT/NOTICE" "$BUNDLE/"
 cp "$ROOT/docs/runbooks/upgrade.md" "$ROOT/docs/runbooks/restore.md" "$BUNDLE/docs/runbooks/" 2>/dev/null || true
-chmod +x "$BUNDLE/install.sh"
 
 for arch in amd64 arm64; do
   for cmd in server cli; do
@@ -65,23 +58,6 @@ with open(out, "w", encoding="utf-8") as handle:
     handle.write("\n")
 PY
 
-cat > "$BUNDLE/.env.example" <<'ENV'
-# Copy to .env and fill in. Never commit real secrets.
-MCP_HOSTING_MANAGEMENT_HOSTS=localhost,127.0.0.1
-MCP_HOSTING_SITE_BASE_DOMAIN=localhost
-MCP_HOSTING_HTTP_PORT=8080
-PUBLIC_SCHEME=http
-PUBLIC_ADDRESSES=
-TLS_ASK_TOKEN=
-BACKUP_KEY=
-BACKUP_EXTERNAL_DIR=
-BACKUP_RETENTION=7
-SMTP_ADDR=
-SMTP_FROM=
-SMTP_USERNAME=
-SMTP_PASSWORD=
-ENV
-
 cat > "$BUNDLE/verify.md" <<'VERIFY'
 # Verifying this release
 
@@ -89,8 +65,7 @@ cat > "$BUNDLE/verify.md" <<'VERIFY'
 2. From the unpacked bundle run `sha256sum -c SHA256SUMS`.
 3. If signatures were published: `cosign verify-blob --signature SHA256SUMS.sig --key <public key> SHA256SUMS`.
 4. Inspect `sbom.json` for the module inventory.
-5. Pin images by digest: `CORE_IMAGE=ghcr.io/<owner>/mcp-hosting-core@sha256:...`.
-6. The installer refuses to touch firewall, DNS or system packages.
+5. Install with the two binaries and the systemd unit from docs/runbooks/bare-metal.md.
 VERIFY
 
 (cd "$BUNDLE" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)

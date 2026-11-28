@@ -40,7 +40,7 @@ Website Bundle v1 с безопасной валидацией ZIP, pipeline
 `prepare → upload → validate → publish → rollback`, неизменяемые релизы с CAS и
 crash recovery, статическая раздача, preview, SQLite на сайт (LRU), типизированные
 коллекции, public Data API, медиа, MCP-сервер (23 tool'а), CLI, self-contained TLS
-(CertMagic в Core, без Caddy), аудит, метрики, CI.
+(CertMagic в Core), аудит, метрики, CI.
 
 Не реализовано: SPA fallback, SSR, произвольный SQL/JOIN, полнотекстовый поиск,
 wildcard TLS и автоматический DNS, S3-адаптер бэкапов, онлайн-замена production при restore.
@@ -332,9 +332,9 @@ Precedence: **defaults < `CONFIG_FILE` (JSON) < env**. Валидация при
 ## Тесты и приёмка
 
 ```bash
-scripts/ci.sh            # gofmt, vet, build, test, -race, govulncheck
-scripts/smoke.sh         # Docker Compose: health, deploy, serving, restart, rollback
-go test ./...            # unit + integration
+scripts/ci.sh              # gofmt, vet, build, test, -race, govulncheck
+scripts/smoke-bare-metal.sh # два бинарника: health, deploy, serving, restart, rollback
+go test ./...              # unit + integration
 ```
 
 Критерии приёмки (A001–A004) проверяются в `tests/a0NN_*`; контрактные тесты

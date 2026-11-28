@@ -97,14 +97,9 @@ type Config struct {
 	SMTPPassword        string
 	SMTPInsecure        bool
 	TLSAskToken         string
-	// TLSAskHosts lists internal service hostnames (bare, port-insensitive) that
-	// may reach the on-demand TLS ask endpoint. Caddy's go-sdk ask client sends
-	// Host "<service>:8080" (e.g. "core:8080"), which is neither a management nor
-	// a site origin; these hosts are classified as the internal origin instead.
-	//
-	// Deprecated (ADR-0030): the ask endpoint is gone; TLS is terminated in-core
-	// by certmagic. The fields are retained only so existing .env files keep
-	// loading; they are ignored at runtime.
+	// Deprecated (ADR-0030): the old on-demand TLS ask endpoint is gone; TLS is
+	// terminated in-core by certmagic. These fields are retained only so existing
+	// environment files keep loading; they are ignored at runtime.
 	TLSAskHosts        []string
 	TLSAskRequireProxy bool
 	// TLSEnable turns on the self-contained public 80/443 listeners driven by
@@ -112,9 +107,9 @@ type Config struct {
 	// ACME/CA contact is attempted.
 	TLSEnable bool
 	// AllowExternalProxy opts into terminating TLS at an external reverse proxy
-	// (e.g. nginx/haproxy/CDN) instead of in-core. It is the only supported way to
-	// keep public_scheme=https with tls_enable=false; X-Forwarded-* is then only
-	// honored from trusted_proxy_cidrs.
+	// (operator's own TLS terminator) instead of in-core. It is the only
+	// supported way to keep public_scheme=https with tls_enable=false;
+	// X-Forwarded-* is then only honored from trusted_proxy_cidrs.
 	AllowExternalProxy bool
 	// TLSListenAddr binds the public HTTPS listener (certmagic TLS).
 	TLSListenAddr string

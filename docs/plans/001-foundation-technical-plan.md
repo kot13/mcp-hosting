@@ -14,7 +14,7 @@
 - Management HTTP API v1 на отдельном origin; единый контракт ошибок; OpenAPI.
 - Jobs foundation (lease/attempt/next_run/dedup, ограниченный worker pool).
 - Аудит management-операций; health/readiness/metrics; структурные логи.
-- Docker Compose (Core + Caddy), non-root, no-new-privileges, loopback-only публикация.
+- Изолированный запуск нерутового процесса, read-only рабочий каталог, loopback-only публикация *(исторический контейнерный профиль заменён двумя бинарниками, ADR-0030)*.
 - CI: gofmt, vet, тесты, race, dependency scan.
 - ADR по нерешённым вопросам, документация запуска.
 
@@ -36,7 +36,7 @@
 
 ```
                     ┌──────────────────────────── Core (один процесс) ─────────────────────────┐
-HTTP :8080 (Caddy)  │  internal/httpapi: маршрутизация, host/origin policy, auth, idempotency,  │
+HTTP :8080           │  internal/httpapi: маршрутизация, host/origin policy, auth, idempotency,  │
   management host ──┼─▶ rate limit, error contract, OpenAPI-совместимые DTO                    │
   <slug>.host     ──┼─▶ site stub (404 not_found до 002)                                        │
                     │        │                                                                 │
@@ -86,7 +86,7 @@ CLI (hosting) → тот же слой сервисов, offline-доступ к
 | Идемпотентность | таблица в platform.sqlite | ADR-0005 |
 | Jobs | таблица + worker pool в процессе | ADR-0008 |
 | Контейнер | multi-stage → `scratch`, UID 65532 | минимальная поверхность атаки |
-| Proxy | Caddy 2 (пин `2.10-alpine`) | конституция, SPEC §2.2 |
+| TLS | CertMagic в Core (ADR-0030); на этапе 001 публичный TLS не подключался | конституция, SPEC §2.2 |
 
 **Единственная внешняя зависимость этапа — `modernc.org/sqlite`** (и её транзитивные модули `modernc.org/libc`, `mathutil`, `memory`, `sys` и т.п.). Всё остальное — stdlib. Зависимость зафиксирована в ADR-0002 и `go.mod`/`go.sum`; проверяется `govulncheck` в CI.
 
@@ -209,16 +209,16 @@ Precedence: **defaults < config file (`CONFIG_FILE`, JSON) < env**. Валида
 
 ## 9. Эксплуатация
 
-- `deploy/compose.yaml`: `core` (build из `Dockerfile`, `expose 8080`, non-root 65532, `no-new-privileges`, `read_only`, `tmpfs /tmp`, `cap_drop ALL`, healthcheck через `/hosting healthcheck`) и `caddy` (пин `2.10-alpine`, публикует `127.0.0.1:${HTTP_PORT}:8080` только loopback, `admin off`, `auto_https off`).
-- Caddyfile проксирует весь трафик в `core:8080`, сохраняя `Host`; Core сам классифицирует origin. Management не публикуется отдельным портом, `/metrics` остаётся на internal listener контейнера.
-- `docker compose up -d --wait` поднимает среду; bootstrap — `docker compose exec -T core /hosting bootstrap`.
+- *Исторически:* запуск описывался контейнерным профилем (`core` + TLS-прокси); профиль удалён (ADR-0030). Сейчас: `hosting-server` под systemd, loopback-only `HTTP_ADDR`, healthcheck через `hosting healthcheck`.
+- Core сам классифицирует origin по `Host` (ADR-0004); на этапе 001 публичный TLS не подключался. Management не публикуется отдельным портом, `/metrics` остаётся на internal listener контейнера.
+- `hosting-server` стартует как сервис или в фоне; bootstrap — `hosting bootstrap --json`.
 - Graceful shutdown по SIGINT/SIGTERM: перестать принимать соединения, дождаться in-flight запросов (10s), остановить worker pool.
 
 ## 10. Стратегия тестирования и маппинг приёмки
 
 | A001 | Как проверяется | Где |
 |---|---|---|
-| 01 | `go test -tags smoke ./tests/smoke` поднимает реальный Compose (`up -d --build --wait`), проверяет health/ready без внешних сервисов | `tests/smoke/compose_test.go` + `scripts/smoke.sh` |
+| 01 | `scripts/smoke-bare-metal.sh` поднимает оба бинарника и проверяет health/ready без внешних сервисов | `scripts/smoke-bare-metal.sh` + `tests//smoke.sh` |
 | 02 | bootstrap выдаёт токен ровно один раз, повтор не сбрасывает; отозванный/просроченный токен → 401 | `tests/a001_02_bootstrap_test.go` |
 | 03 | два аккаунта: create/list/get, перебор чужого ID → 404, PATCH чужого → 404 | `tests/a001_03_tenant_isolation_test.go` |
 | 04 | рестарт процесса на том же `DATA_DIR`: аккаунты/сайты/scopes живы; повтор create с тем же ключом → прежний ответ | `tests/a001_04_restart_test.go` |
@@ -247,9 +247,9 @@ Unit-тесты (package-level): config (precedence/redaction), scope/token (has
 ## 12. Definition of Done этапа 001
 
 1. `go build ./...`, `gofmt -l` пусто, `go vet ./...`, `go test ./...`, `go test -race ./...` — зелёные.
-2. `docker compose up -d --wait` + smoke-сценарий (bootstrap → два аккаунта → сайты → рестарт → изоляция) проходит на Docker-хосте.
+2. Сквозной smoke (bootstrap → два аккаунта → сайты → рестарт → изоляция) проходит на чистом Linux-хосте.
 3. Все A001-01…A001-07 покрыты автоматическими тестами, отчёт о прогоне приложен.
 4. OpenAPI/JSON Schema соответствуют реализованным маршрутам (контрактный тест).
-5. README содержит команды запуска (локально и Compose), bootstrap и тестов; ADR оформлены.
+5. README содержит команды запуска (два бинарника), bootstrap и тестов; ADR оформлены.
 6. Ни одна функция этапов 002+ не реализована; каталог возможностей сообщает их как `planned`.
 7. `LICENSE`, `LICENSE-APACHE-2.0`, `specs/LICENSE`, `schemas/LICENSE`, `NOTICE` присутствуют, разделение лицензий соответствует ADR-0001 и проверяется тестом.

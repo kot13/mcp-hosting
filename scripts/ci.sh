@@ -28,7 +28,7 @@ echo "== dependency scan (govulncheck) =="
 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
 echo "== shell scripts =="
-for script in install.sh scripts/*.sh; do
+for script in scripts/*.sh; do
   bash -n "$script"
 done
 

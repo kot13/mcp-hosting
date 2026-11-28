@@ -32,10 +32,10 @@ SSR и пользовательские шаблонизаторы; автома
 flowchart TD
     A[AI agent + local build tools] -->|MCP| M[Management endpoint]
     A -->|HTTP upload| U[Artifact upload endpoint]
-    V[Site visitor] -->|HTTPS| C[Caddy]
+    V[Site visitor] -->|HTTPS| C[Public listeners :80/:443 - TLS in Core]
+    C --> R[Site runtime]
     C --> M
     C --> U
-    C --> R[Site runtime]
     subgraph Core[Core - Go modular monolith]
       M --> S[Site and content services]
       U --> D[Deployment service]
@@ -56,8 +56,7 @@ flowchart TD
 
 | Компонент | Назначение |
 |---|---|
-| Core | Go-процесс: MCP, management API, OAuth-сервер, Account Portal, public API, статические файлы, фоновые задачи, системные сервисы |
-| Caddy | TLS, reverse proxy, доверенная передача host, ограничения на входящие запросы |
+| Core | Go-процесс: MCP, management API, OAuth-сервер, Account Portal, public API, публичные HTTP/HTTPS-листенеры и TLS (CertMagic), статические файлы, фоновые задачи, системные сервисы |
 | Platform SQLite | Пользователи, идентичности, аккаунты, членство и роли, сайты, домены, credentials, OAuth-клиенты/разрешения/коды, сессии портала, релизы, задачи, аудит, параметры установки |
 | Site SQLite | Независимые бизнес-данные, коллекции, схемы и заявки сайта |
 | Local release storage | Неизменяемые артефакты и готовые файлы публикаций |
@@ -66,7 +65,7 @@ flowchart TD
 | Backup storage | Локальные снимки для удобства; внешнее S3-совместимое хранилище для аварийного восстановления |
 | CLI | Bootstrap, подключение агента, загрузка артефактов, диагностика, экспорт, восстановление |
 
-Один экземпляр Core обслуживает много сайтов. Контейнеры используются только для компонентов платформы, а не для сайтов. Модульный монолит с интерфейсами для хранилища, почты, TLS и очереди задач позволяет впоследствии выделять сервисы без изменения Website Bundle.
+Один экземпляр Core обслуживает много сайтов; сайты никогда не запускаются как отдельные процессы или контейнеры. Модульный монолит с интерфейсами для хранилища, почты, TLS и очереди задач позволяет впоследствии выделять сервисы без изменения Website Bundle.
 
 ### 2.2. Технологический выбор
 
@@ -75,13 +74,13 @@ flowchart TD
 | Язык | Go |
 | HTTP | net/http и компактный роутер при необходимости |
 | СУБД | SQLite, WAL, Online Backup API; драйвер выбрать по ADR и бенчмарку |
-| Reverse proxy | Caddy 2 |
+| TLS | ACME встроен в Core (CertMagic): выпуск и продление сертификатов, HTTP-01, on-demand с fail-closed решением |
 | MCP | Streamable HTTP через поддерживаемый Go SDK; OAuth 2.1 (Authorization Code + PKCE, DCR, discovery) на встроенном сервере; опциональный stdio CLI-адаптер |
 | OAuth/криптография | Проверенные open-source Go-библиотеки (JOSE/JSON, password hashing); собственная криптография запрещена; выбор — ADR |
 | Контракты | JSON Schema, OpenAPI, версионирование форматов |
 | Деплой сайтов | ZIP + SHA-256, локальная файловая система |
 | Очередь задач | Durable jobs в Platform SQLite с lease, retry и deduplication |
-| Дистрибуция | OCI-образы, Docker Compose, Linux amd64/arm64 |
+| Дистрибуция | статические бинарники `hosting-server` + `hosting` (Linux amd64/arm64), каталог данных, systemd |
 | Метрики | Структурированные логи, /healthz, /readyz, внутренний /metrics |
 
 Не требуются PostgreSQL, Redis, отдельный брокер сообщений, MinIO, Node.js или Kubernetes. Замена SQLite для служебных данных в будущем не должна менять контракт данных сайта. SSR-движок не выбирается до подтверждения необходимости.
@@ -372,12 +371,12 @@ MVP: просмотры страниц, топ страниц, источник�
 
 - Установка работает локально без собственного домена, в тестовом режиме по loopback HTTP. Публичное размещение требует публичного IP/маршрутизации, доступных портов 80/443 и настроенного DNS.
 - Для быстрого создания сайта оператор может настроить базовый домен с wildcard DNS (`*.sites.example.org`); отдельный TLS wildcard сертификат потребует DNS challenge и учётных данных DNS-провайдера. MVP может выпускать сертификаты для отдельных поддоменов через обычный ACME с учётом rate limits CA.
-- Custom domains активируются после проверки владения (DNS TXT challenge, проверка target DNS). Уникальность проверяется на установке. Caddy получает право выпуска сертификата только через внутренний ask endpoint для активированного домена. Неизвестные host/SNI отклоняются. Первичный выпуск и DNS propagation асинхронны; URL не объявляется готовым до проверки.
+- Custom domains активируются после проверки владения (DNS TXT challenge, проверка target DNS). Уникальность проверяется на установке. Сертификат выпускается in-process (CertMagic) только для активированного домена через fail-closed `DecisionFunc`; неизвестные host/SNI отклоняются. Первичный выпуск и DNS propagation асинхронны; URL не объявляется готовым до проверки.
 - Тестовые/preview домены не считаются production, исключаются из индексации. Сроки действия сертификатов и ошибки обновления наблюдаемы.
 
 ## 9. Резервное копирование, экспорт и восстановление
 
-Единица восстановления — сайт: консистентная копия SQLite, исходный Bundle и необходимые версии релизов, медиа, конфигурация, schema revision, список доменов и checksum manifest. Служебная БД, системная конфигурация, ключи шифрования и параметры Caddy резервируются отдельно с документированным порядком восстановления установки.
+Единица восстановления — сайт: консистентная копия SQLite, исходный Bundle и необходимые версии релизов, медиа, конфигурация, schema revision, список доменов и checksum manifest. Служебная БД, системная конфигурация, ключи шифрования и параметры TLS-хранилища (`$DATA_DIR/certs`) резервируются отдельно с документированным порядком восстановления установки.
 
 - Использовать SQLite Online Backup API или эквивалентную согласованную snapshot-операцию. Не копировать активный DB-файл в WAL-режиме обычным `cp`.
 - Для согласованности DB и медиа зафиксировать snapshot metadata, закрепить immutable media/release blobs до завершения бекапа, при необходимости кратко сериализовать операции управления. Не блокировать запись сайта на всё время передачи в S3.
@@ -421,83 +420,41 @@ Marketplace UI, реестр сторонних пакетов, покупки, 
 
 ## 11. Self-hosted: установка и эксплуатация
 
-### 11.1. Рекомендованный дистрибутив
+### 11.1. Дистрибутив
 
-Docker Compose на одном Linux-сервере. Подготовленные versioned OCI-образы, постоянные volumes, отдельная внутренняя сеть. Только Caddy публикует внешние порты; Core не имеет прямого public bind. Не монтировать Docker socket и не запускать привилегированные контейнеры. Core работает под непривилегированным UID, каталоги данных доступны только необходимым процессам. Caddy admin endpoint и метрики не выставляются в интернет.
+Два статических бинарника (`hosting-server` и `hosting`) и каталог данных на одном Linux-сервере, эксплуатация — systemd (ADR-0030). Внешние рантаймы, менеджеры пакетов и TLS-прокси для запуска не требуются.
 
-```yaml
-# Иллюстрация целевого compose.yaml; образ Core пока не опубликован.
-services:
-  core:
-    image: registry.example.org/mcp-hosting/core:${CORE_VERSION:?set CORE_VERSION}
-    restart: unless-stopped
-    volumes:
-      - platform_data:/var/lib/mcp-hosting
-    expose: ["8080"]
-    security_opt:
-      - no-new-privileges:true
-  caddy:
-    image: caddy:${CADDY_VERSION:?set CADDY_VERSION}
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-volumes:
-  platform_data:
-  caddy_data:
-  caddy_config:
-```
+- Сайты обслуживаются одним процессом Core: статические файлы, публичные листенеры и TLS принадлежат Core.
+- Публичный HTTPS (`TLS_ENABLE`, порты 80/443) терминирует сам `hosting-server`: CertMagic выпускает и продлевает сертификаты in-process, on-demand и fail-closed, только для management-хоста, slug-сайтов и активированных custom-доменов с активным релизом.
+- Привилегированные порты 80/443 выдаются сервису через `AmbientCapabilities=CAP_NET_BIND_SERVICE` в systemd unit; процесс не работает от root.
+- CertMagic-хранилище — `$DATA_DIR/certs` (права `0700`); резервная копия каталога данных восстанавливает HTTPS без перевыпуска.
+- Метрики доступны только на внутреннем operator-listener `127.0.0.1:9090`, в интернет не выставляются.
 
-Это схема состава сервисов, не готовый production Compose. Реализация должна добавить healthchecks, точные версии/дигесты, конфигурацию, secrets, least privilege, TLS policy, resource limits и проверку готовности. Для локальной разработки порты ограничиваются loopback и не требуется публичный DNS.
+Пошаговые процедуры: [docs/runbooks/bare-metal.md](docs/runbooks/bare-metal.md) (базовый запуск), [docs/runbooks/publication.md](docs/runbooks/publication.md) (публичный домен и HTTPS), [docs/runbooks/upgrade.md](docs/runbooks/upgrade.md) (обновление и откат).
 
-### 11.2. One-command UX
+### 11.2. UX установки
 
-После появления релиза пользователь с установленными Docker и Compose получает release bundle, проверяет checksum/signature и выполняет:
+Пользователь получает release bundle (бинарники + runbooks + checksums + SBOM), проверяет checksum, распаковывает и устанавливает два бинарника; затем `hosting init`, запуск сервиса (systemd) и `hosting bootstrap --json` выдают одноразовый admin-токен. Обновление — замена бинарников и `systemctl restart`; миграции БД применяются автоматически при старте.
 
-```bash
-docker compose up -d --wait
-```
+Локальный smoke test работает без публичного домена, DNS, S3, SMTP, внешней базы, аккаунта производителя и ключа LLM. Публичное размещение требует настроенного DNS; безопасная удалённая эксплуатация — внешних бекапов и корректного TLS.
 
-Целевой bootstrap для чистого поддерживаемого Linux-сервера (команда-проект, пока не существует):
-
-```bash
-sudo ./install.sh --domain sites.example.org
-```
-
-Один вызов проверяет ОС/архитектуру, Docker/Compose, порты, доступность диска, существующие данные; создаёт конфигурацию, volumes и секреты; запускает version-pinned images; ждёт healthcheck; создаёт одноразовый bootstrap credential или выдаёт локальную команду его получения; выводит management URL и дальнейшие DNS/backup шаги. При отсутствии Docker сообщает, как установить его, либо устанавливает только после явного разрешения. Повторный запуск не пересоздаёт секреты и не стирает данные. Скрипт подписан/проверяем, доступен для аудита; не требуется `curl | sudo sh`.
-
-Публичный домен невозможно гарантированно настроить одной командой без прав на DNS. Локальный smoke test должен работать без домена, DNS, S3, SMTP, внешней базы, аккаунта производителя и ключа LLM. Публичное размещение требует настроенного DNS; безопасная удалённая эксплуатация — внешних бекапов и корректного TLS.
-
-### 11.3. CLI оператора (предлагаемый интерфейс)
+### 11.3. CLI оператора
 
 ```bash
 hosting init
 hosting doctor
-hosting token create --site <site-id> --scope content:write
+hosting token create --account <account-id> --scope sites:read,sites:write
 hosting bundle validate ./website.zip
 hosting deploy ./website.zip --site <site-id>
-hosting backup run --site <site-id>
-hosting restore --from ./backup.zip --new-site
-hosting upgrade --version <version>
+hosting backup create
+hosting healthcheck --url http://127.0.0.1:8080/readyz
 ```
 
 CLI может работать через локальный или удалённый management API, за исключением bootstrap/offline recovery. Политика обновления: проверка совместимости, создание проверенного бекапа, управляемая миграция, healthcheck, документированный rollback версии Core (если миграции совместимы). Не выполнять бесконтрольное автоматическое обновление major versions.
 
-### 11.4. Альтернативы установки
+### 11.4. Ограничения установки
 
-| Вариант | Преимущества | Ограничения | Решение |
-|---|---|---|---|
-| Один OCI-контейнер | Быстрый локальный запуск | TLS/сеть и production hardening сложнее объединить | Quickstart LATER или при низкой стоимости |
-| Docker Compose | Простая дистрибуция, volumes, две службы, обновление | Один хост, нет HA | MVP default |
-| Go binary + systemd | Минимум инфраструктуры, прозрачные файлы | Packaging, сервисные пользователи, обновления, TLS | LATER для операторов без Docker |
-| K3s | Готовый Kubernetes API, multi-node workload management | Control plane, storage, сеть, сложнее диагностика; HA данных не решается автоматически | LATER при необходимости |
-| Kubernetes/Helm | Подходит существующим кластерам | Сложность для отдельного небольшого сервера | LATER |
-
-Не использовать Docker Compose поверх K3s как обязательный стек. OCI-образы пригодны для Compose и Kubernetes; при появлении K3s-режима поставлять Helm chart или manifests, а не создавать контейнер на каждый сайт. Для SQLite нужен локальный диск и однозначное владение БД; нельзя просто запустить несколько replicas Core поверх общей SQLite на сетевой FS. Multi-node режим потребует site placement, fencing, миграции и модели восстановления.
+Для SQLite нужен локальный диск и однозначное владение БД: несколько экземпляров Core поверх одной SQLite на сетевой FS не поддерживаются. Multi-node режим потребует site placement, fencing, миграции и модели восстановления и в MVP не реализуется.
 
 ## 12. Безопасность и эксплуатация
 
@@ -515,7 +472,7 @@ CLI может работать через локальный или удалё�
 | Спам и DoS | Размеры запросов, rate limits, ограничение ресурсов на сайт, worker concurrency |
 | Потеря данных | Консистентные бекапы, внешний target, restore tests, журнал деплоя |
 | Prompt injection | Контент не даёт полномочий; side effects проходят policy/confirmation независимо от агента |
-| Вредоносные домены/сертификаты | DNS proof, registry allowlist, rate limits, Caddy ask |
+| Вредоносные домены/сертификаты | DNS proof, registry allowlist, rate limits, fail-closed `DecisionFunc` in-process |
 
 Рекомендуемые стартовые операторские лимиты (не лицензионные ограничения): архив до 100 МиБ, распакованный объём до 500 МиБ, до 20 000 файлов на релиз, форма до 64 КиБ, запрос API до 100 записей, SQLite site quota 1 ГиБ, медиа quota 1 ГиБ, ограничение concurrent DB handles и jobs. Все лимиты изменяемы оператором в рамках доступного диска/памяти. Значения проверяются нагрузочным тестом. Входящие и исходящие IO имеют timeouts; метрики включают RPS, p95/p99, error rate, RSS, FD, SQLite busy/queue, WAL, свободный диск, возраст последнего успешного бекапа, job lag, TLS errors.
 
@@ -537,7 +494,7 @@ AGPL сохраняет reciprocal openness ядра: оператор, пред
 
 | ID | Проверяемый результат |
 |---|---|
-| AC-01 | На чистом поддерживаемом Linux с Docker/Compose и доступом к registry один запуск подготовленного release bundle поднимает платформу; локальный smoke test не требует DNS/S3/SMTP/LLM. |
+| AC-01 | На чистом поддерживаемом Linux установка release bundle (два бинарника + systemd unit) поднимает платформу; локальный smoke test не требует DNS/S3/SMTP/LLM. |
 | AC-02 | Coding agent с настроенным MCP и HTTP/CLI доступом создаёт сайт, загружает ZIP, валидирует, публикует и получает реально работающий URL без настройки build pipeline или серверного приложения. |
 | AC-03 | Минимум три сайта, собранных разными способами (plain HTML, Astro static, Vite), публикуются без изменения runtime и без запуска сборки на сервере. |
 | AC-04 | Два владельца не имеют доступа к данным, архивам, preview, логам, медиа, API и бекапам друг друга; неизвестный домен не маршрутизируется на чужой сайт. |
@@ -564,13 +521,13 @@ AGPL сохраняет reciprocal openness ядра: оператор, пред
 
 | Этап | Результат |
 |---|---|
-| 1. Foundation | Репозиторий, Go Core, Platform SQLite, миграции, auth, CLI bootstrap, Compose, healthchecks |
+| 1. Foundation | Репозиторий, Go Core, Platform SQLite, миграции, auth, CLI bootstrap, healthchecks |
 | 2. Hosting | Website Bundle v1, безопасный upload, static serving, preview, immutable releases, rollback |
 | 3. Data | Site SQLite, collections, schema validation, CRUD management, public read API, media |
 | 4. MCP | Development contract, management tools, обязательный OAuth для MCP (discovery, DCR, PKCE, consent), Account Portal (вход, аккаунты, токены, разрешения), compatibility tests и e2e workflow |
 | 5. Forms | Валидируемые формы, rate limits, idempotency, built-in actions, durable notifications |
-| 6. Operations | Caddy/TLS/domains, backup/export/restore, техническое SEO, аналитика, аудит, метрики |
-| 7. Release | Бенчмарки, security tests (cross-tenant, OAuth negative), завершение Account Portal, Linux amd64/arm64 OCI-образы, документация, подписанный installer, примеры |
+| 6. Operations | TLS/domains, backup/export/restore, техническое SEO, аналитика, аудит, метрики |
+| 7. Release | Бенчмарки, security tests (cross-tenant, OAuth negative), завершение Account Portal, Linux amd64/arm64 release bundle, документация, примеры |
 
 Первый вертикальный срез: один агент → один готовый ZIP → один работающий сайт → одна коллекция → одна форма → один восстановленный бекап. После подтверждения этого сценария расширять число capabilities и оптимизировать плотность.
 
@@ -588,10 +545,7 @@ AGPL сохраняет reciprocal openness ядра: оператор, пред
 
 ## 17. Технические источники
 
-- [Docker Compose: production](https://docs.docker.com/compose/how-tos/production/)
-- [Docker Compose up](https://docs.docker.com/reference/cli/docker/compose/up/)
 - [K3s: requirements](https://docs.k3s.io/installation/requirements) и [quick start](https://docs.k3s.io/quick-start)
-- [Caddy: automatic HTTPS и on-demand TLS](https://caddyserver.com/docs/automatic-https)
 - [SQLite: Online Backup API](https://sqlite.org/backup.html), [WAL](https://sqlite.org/wal.html)
 - [MCP specification](https://modelcontextprotocol.io/specification/)
 - [Cloudflare Pages: direct upload](https://developers.cloudflare.com/pages/get-started/direct-upload/)

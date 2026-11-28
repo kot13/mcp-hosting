@@ -29,4 +29,4 @@ ADR-0007 оставил CLI локальным операторским адап
 
 ## Проверка
 
-`cmd/cli/deploy_test.go` (happy path против httptest Core, hash mismatch, rollback), `tests/a002_01_bundles_test.go` E2E через CLI, Compose smoke.
+`cmd/cli/deploy_test.go` (happy path против httptest Core, hash mismatch, rollback), `tests/a002_01_bundles_test.go` E2E через CLI, сквозной smoke на двух бинарниках (`scripts/smoke-bare-metal.sh`).
