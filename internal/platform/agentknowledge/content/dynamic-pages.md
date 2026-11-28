@@ -38,9 +38,9 @@ with `"path": "/"`. Declaring both (or neither) is a validation error.
 ## Not available in this build (merge hold)
 
 `core.dynamic_pages` is reported as `planned`, not `available`. Bundles that declare
-`backend.routes` are not supported yet: the stage 010 implementation is held out of
-the release pending fixes for open P1 review findings (render work budget, ZIP
-quotas, template cache growth, cross-revision reads, release integrity,
-deploy-time route validation, sitemap, preview URLs and public projection).
+`backend.routes` are not supported by this build: the stage 010 implementation is
+held out of the release until the security review is repeated. The review findings
+are fixed on the branch, but full interruption of a runaway render and the
+site write-lock behaviour of a pinned page read are still open design decisions.
 Until it is released, answer `capability_unavailable` and do not paste templates
 or routes into a bundle. The rest of this topic describes the intended contract.

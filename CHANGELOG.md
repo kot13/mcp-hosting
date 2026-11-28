@@ -224,11 +224,13 @@ pre-check из [upgrade runbook](docs/runbooks/upgrade.md) (миграция `00
 
 ## 0.1.9 — dynamic pages (не выпущено, заблокировано)
 
-> ⛔ **MERGE-HOLD.** Слияние `spec-010-dynamic-pages` в `main` заблокировано до
-> исправления P1-замечаний ревью (15 замечаний: 9 P1, 6 P2). Capability
-> `core.dynamic_pages` понижена до `planned` с причиной; агенты получают
+> ⛔ **MERGE-HOLD.** Слияние `spec-010-dynamic-pages` в `main` заблокировано.
+> Все 15 замечаний ревью (9 P1, 6 P2) исправлены на ветке, но остаются открытые
+> архитектурные решения ADR-0033 §3: полное прерывание «зависшего» рендера и
+> поведение write-lock сайта при закреплённой read-сессии страницы.
+> Capability `core.dynamic_pages` — `planned`; агенты получают
 > `capability_unavailable` на bundle с `backend.routes`. Снимать hold только
-> после отдельного ревью исправлений. Перечень — в описании PR.
+> после повторного ревью.
 
 ### Добавлено
 
