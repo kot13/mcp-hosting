@@ -137,7 +137,9 @@ func (s *Server) serveDynamic(w http.ResponseWriter, r *http.Request, release *d
 		return false
 	}
 
-	// Methods: only GET/HEAD on a matched dynamic route.
+	// Methods: only GET/HEAD on a matched dynamic route (FR-252). The route is
+	// matched first, so a matched URL answers 405 with Allow instead of the 404
+	// an unmatched one gets.
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		s.writeDynamicError(w, r, http.StatusMethodNotAllowed, preview)
@@ -210,10 +212,12 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 	}
 
 	helper := &render.HelperContext{
-		SiteLanguage:    siteCtx.Language,
-		RouteName:       cr.Name,
-		Routes:          site.routesDoc.Routes,
-		PublicMedia:     map[string]struct{}{},
+		SiteLanguage: siteCtx.Language,
+		RouteName:    cr.Name,
+		Routes:       site.routesDoc.Routes,
+		// Data API already resolved which media are public; every media path
+		// the template can see is therefore publishable (FR-265).
+		PublicMedia:     render.PublicMediaFromData(result.Data),
 		PreviewPrefix:   previewPrefix(preview, r),
 		PaginationParam: paginationParam(cr),
 		QueryValues:     rawQueryValues(queryValues),

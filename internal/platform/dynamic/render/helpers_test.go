@@ -248,3 +248,58 @@ func TestPageURLKeepsQueryValues(t *testing.T) {
 		t.Fatalf("pageURL = %q, %v", got, err)
 	}
 }
+
+// F13: mediaURL must accept the projected public media path that Data API puts
+// in a `file` field, and only references present in the resolved context.
+func TestMediaURLFromProjectedField(t *testing.T) {
+	data := map[string]any{
+		"product": map[string]any{
+			"title": "Bike",
+			"image": "/_media/md_abcdefghijklmnopqrstuvwxyz",
+		},
+	}
+	h := &HelperContext{PublicMedia: PublicMediaFromData(data)}
+	product := data["product"].(map[string]any)
+	if got := h.mediaURL(product["image"]); got != "/_media/md_abcdefghijklmnopqrstuvwxyz" {
+		t.Fatalf("mediaURL(projected path) = %q", got)
+	}
+	// The bare id keeps working.
+	if got := h.mediaURL("md_abcdefghijklmnopqrstuvwxyz"); got != "/_media/md_abcdefghijklmnopqrstuvwxyz" {
+		t.Fatalf("mediaURL(id) = %q", got)
+	}
+	// Private media is projected to nil, so it can never be resolved.
+	data["product"].(map[string]any)["image"] = nil
+	h = &HelperContext{PublicMedia: PublicMediaFromData(data)}
+	if got := h.mediaURL("/_media/md_zzzzzzzzzzzzzzzzzzzzzzzz"); got != "" {
+		t.Fatalf("unknown media resolved: %q", got)
+	}
+	// A crafted path with traversal never resolves.
+	if got := h.mediaURL("/_media/../../etc/passwd"); got != "" {
+		t.Fatalf("traversal resolved: %q", got)
+	}
+}
+
+// F13: media found in a list (many query) resolves too.
+func TestMediaURLFromListItem(t *testing.T) {
+	data := map[string]any{
+		"products": map[string]any{
+			"items": []map[string]any{
+				{"image": "/_media/md_abcdefghijklmnopqrstuvwxyz"},
+				{"image": nil},
+			},
+		},
+	}
+	h := &HelperContext{PublicMedia: PublicMediaFromData(data)}
+	if got := h.mediaURL("/_media/md_abcdefghijklmnopqrstuvwxyz"); got != "/_media/md_abcdefghijklmnopqrstuvwxyz" {
+		t.Fatalf("media from many items = %q", got)
+	}
+}
+
+// F13: preview keeps media inside the preview prefix.
+func TestMediaURLPreviewPrefixFromProjectedField(t *testing.T) {
+	data := map[string]any{"image": "/_media/md_abcdefghijklmnopqrstuvwxyz"}
+	h := &HelperContext{PublicMedia: PublicMediaFromData(data), PreviewPrefix: "/_platform/preview/tok"}
+	if got := h.mediaURL("/_media/md_abcdefghijklmnopqrstuvwxyz"); got != "/_platform/preview/tok/_media/md_abcdefghijklmnopqrstuvwxyz" {
+		t.Fatalf("preview media url = %q", got)
+	}
+}

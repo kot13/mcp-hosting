@@ -42,9 +42,9 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 			enumerable = append(enumerable, rt)
 		}
 	}
-	if len(enumerable) == 0 {
-		return false
-	}
+	// A release may have only literal routes flagged for the sitemap: they still
+	// need the merged document, so an empty enumeration is not a reason to fall
+	// back to serving the static file.
 
 	limits := s.dynamicLimits()
 	ctx, cancel := contextWithTimeout(r.Context(), limits.RequestTimeout)

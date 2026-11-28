@@ -1,0 +1,201 @@
+package tests
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"mcp-hosting/internal/platform/app"
+	"mcp-hosting/internal/platform/content"
+)
+
+// dynamicSiteSetup publishes a small dynamic site with one product that has a
+// file field, so template helpers can be exercised end to end.
+type dynamicSiteSetup struct {
+	h      *harness
+	admin  string
+	siteID string
+	slug   string
+	image  string
+}
+
+const dynamicHelperSchema = `{"schema_version":1,"collections":[
+ {"name":"products","fields":{"title":{"type":"string","required":true,"max_length":200},"slug":{"type":"string","required":true,"unique":true},"image":{"type":"file"},"published":{"type":"boolean","default":false}},
+  "access":{"public_read":{"fields":["id","slug","title","image"],"where":{"published":true},"filterable":["slug"],"sortable":["title"]}}}
+]}`
+
+const dynamicHelperRoutes = `{"schema_version":1,"template_engine":"go-html-v1","routes":[
+ {"name":"home","path":"/","template":"pages/home.html"},
+ {"name":"catalog","path":"/catalog/","template":"pages/catalog.html","sitemap":true,
+  "queries":{"products":{"collection":"products","mode":"many","fields":["id","slug","title","image"],"sort":"title"}}},
+ {"name":"product","path":"/products/{slug}/","template":"pages/product.html",
+  "queries":{"product":{"collection":"products","mode":"one","fields":["id","slug","title","image"],"filter":{"slug":{"from":"route.slug"}},"required":true}},
+  "sitemap":{"query":"product","params":{"slug":"slug"}}}
+]}`
+
+func dynamicHelperBundle(t *testing.T, sitemap bool) []byte {
+	t.Helper()
+	feature := ""
+	if sitemap {
+		feature = `,"features":{"sitemap":true}`
+	}
+	manifest := `{"schema_version":1,"name":"Helpers","public_dir":"public","routing":{"clean_urls":true,"not_found":"404.html"},` +
+		`"site":{"language":"en","title":"Helpers"}` + feature + `,"backend":{"collections":"backend/collections.json","routes":"backend/routes.json"}}`
+	catalog := `<!doctype html><html lang="{{ .site.language }}"><head><title>Catalog</title></head><body>` +
+		`<ul>{{ range .products.items }}<li data-slug="{{ .slug }}">{{ with mediaURL .image }}<img src="{{ . }}" alt="{{ $.site.title }}">{{ end }}</li>{{ end }}</ul></body></html>`
+	product := `<!doctype html><html lang="{{ .site.language }}"><head><title>{{ .product.title }}</title></head><body>` +
+		`<h1>{{ .product.title }}</h1>{{ with mediaURL .product.image }}<img id="hero" src="{{ . }}">{{ end }}</body></html>`
+
+	var buf bytes.Buffer
+	writer := zip.NewWriter(&buf)
+	for name, body := range map[string]string{
+		"manifest.json":                manifest,
+		"public/404.html":              `<!doctype html><title>404</title>`,
+		"public/about/index.html":      `<!doctype html><title>About</title>`,
+		"backend/collections.json":     dynamicHelperSchema,
+		"backend/routes.json":          dynamicHelperRoutes,
+		"templates/pages/home.html":    `<!doctype html><html lang="{{ .site.language }}"><head><title>Home</title></head><body><h1>Home</h1></body></html>`,
+		"templates/pages/catalog.html": catalog,
+		"templates/pages/product.html": product,
+	} {
+		target, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := target.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func setupDynamicSite(t *testing.T, sitemap bool) dynamicSiteSetup {
+	t.Helper()
+	h := newHarnessWithOptions(t, app.Options{})
+	admin := h.bootstrapAdmin()
+	const slug = "helpers"
+	siteID := h.newSite(admin, "Helpers", slug)
+
+	depID := h.prepareAndUpload(admin, siteID, dynamicHelperBundle(t, sitemap))
+	if validated := h.validateDeployment(admin, siteID, depID); validated.Status != http.StatusOK {
+		t.Fatalf("validate: %s\nlogs:\n%s", validated, h.logBuf.String())
+	}
+	if resp := h.publishDeployment(admin, siteID, depID, ""); resp.Status != http.StatusOK {
+		t.Fatalf("publish: %s", resp)
+	}
+
+	// One published product with a public image and one with no image.
+	mediaID, listed := h.mediaUpload(admin, siteID, "image/png", []byte("fake-png-bytes-for-testing"))
+	if mediaID == "" {
+		t.Fatalf("media upload failed: %s", listed)
+	}
+	published := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/media/"+mediaID+"/publish",
+		map[string]any{"public": true}, withToken(admin))
+	if published.Status != http.StatusOK {
+		t.Fatalf("publish media: %s", published)
+	}
+	if _, err := h.app.Content.UpsertRecords(context.Background(), siteID, "products", []content.UpsertRecord{
+		{ID: "p-1", Fields: map[string]json.RawMessage{
+			"title": json.RawMessage(`"Bike"`), "slug": json.RawMessage(`"bike"`),
+			"image": json.RawMessage(fmt.Sprintf("%q", mediaID)), "published": json.RawMessage(`true`),
+		}},
+		{ID: "p-2", Fields: map[string]json.RawMessage{
+			"title": json.RawMessage(`"Pump"`), "slug": json.RawMessage(`"pump"`), "published": json.RawMessage(`true`),
+		}},
+	}, false); err != nil {
+		t.Fatalf("seed products: %v", err)
+	}
+	return dynamicSiteSetup{h: h, admin: admin, siteID: siteID, slug: slug, image: mediaID}
+}
+
+// F13: mediaURL must resolve for published media. The handler passed an empty
+// media allowlist, and the projected field is a path while the helper expected
+// an id, so the helper always returned "".
+func TestDynamicMediaURLResolvesPublishedMedia(t *testing.T) {
+	setup := setupDynamicSite(t, false)
+	page := setup.h.publicGet(setup.slug, "/products/bike/")
+	if page.Status != http.StatusOK {
+		t.Fatalf("product page: %s", page)
+	}
+	if !strings.Contains(string(page.Body), "/_media/"+setup.image) {
+		t.Fatalf("product page has no media url for %s:\n%s", setup.image, string(page.Body))
+	}
+	if !strings.Contains(string(page.Body), `id="hero"`) {
+		t.Fatalf("mediaURL produced no <img>:\n%s", string(page.Body))
+	}
+
+	// The list page resolves media from a many query too, and a record without
+	// an image renders no tag at all.
+	catalog := setup.h.publicGet(setup.slug, "/catalog/")
+	if catalog.Status != http.StatusOK {
+		t.Fatalf("catalog: %s", catalog)
+	}
+	if strings.Count(string(catalog.Body), "/_media/") != 1 {
+		t.Fatalf("catalog media count = %d:\n%s", strings.Count(string(catalog.Body), "/_media/"), string(catalog.Body))
+	}
+
+	// The media itself is served.
+	media := setup.h.publicGet(setup.slug, "/_media/"+setup.image)
+	if media.Status != http.StatusOK {
+		t.Fatalf("media fetch: %s", media)
+	}
+}
+
+// F14 (FR-252): a matched dynamic route must answer 405 with Allow: GET, HEAD
+// for other methods. Production and preview rejected the method with a 404
+// before routing, so the documented 405 was unreachable.
+func TestDynamicRouteRejectsUnsupportedMethod(t *testing.T) {
+	setup := setupDynamicSite(t, false)
+	for _, path := range []string{"/products/bike/", "/catalog/", "/"} {
+		response := setup.h.request(http.MethodPost, setup.slug+".localhost", path, map[string]any{})
+		if response.Status != http.StatusMethodNotAllowed {
+			t.Fatalf("POST %s = %d, want 405\n%s", path, response.Status, response)
+		}
+		if allow := response.Header.Get("Allow"); allow != "GET, HEAD" {
+			t.Fatalf("POST %s Allow = %q", path, allow)
+		}
+	}
+	// A path that matches no route keeps the plain 404.
+	missing := setup.h.request(http.MethodPost, setup.slug+".localhost", "/nowhere/", map[string]any{})
+	if missing.Status != http.StatusNotFound {
+		t.Fatalf("POST /nowhere/ = %d, want 404", missing.Status)
+	}
+	// Static files keep their existing behavior for other methods.
+	static := setup.h.publicGet(setup.slug, "/about/")
+	if static.Status != http.StatusOK {
+		t.Fatalf("GET /about/ = %d", static.Status)
+	}
+}
+
+// F8: the served /sitemap.xml merges the release's static pages with the
+// dynamic entries. Before the fix a dynamic release replaced the complete
+// static sitemap with a partial one.
+func TestDynamicSitemapContainsStaticAndDynamicURLs(t *testing.T) {
+	setup := setupDynamicSite(t, true)
+	response := setup.h.publicGet(setup.slug, "/sitemap.xml")
+	if response.Status != http.StatusOK {
+		t.Fatalf("sitemap: %s", response)
+	}
+	body := string(response.Body)
+	for _, want := range []string{
+		"/about/",   // static clean URL
+		"/catalog/", // literal dynamic route
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("sitemap is missing %s:\n%s", want, body)
+		}
+	}
+	// The parameterized route is enumerated from current data.
+	if !strings.Contains(body, "/products/bike/") {
+		t.Fatalf("sitemap is missing the enumerated product page:\n%s", body)
+	}
+}

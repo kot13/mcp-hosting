@@ -67,13 +67,75 @@ var currencySymbols = map[string]string{
 // template can never inject a path or URL through mediaURL (FR-265).
 var mediaIDPattern = regexp.MustCompile(`^[a-z]+_[a-z2-7]{10,40}$`)
 
+// PublicMediaFromData collects the media references of a resolved page context.
+//
+// Data API projects a `file` field to its public path ("/_media/<id>") and to
+// nil when the object is private, missing or foreign, so a value that is
+// present and shaped like a media path is publishable by construction
+// (FR-253, FR-265). Collecting them from the context keeps the media policy a
+// property of the read service and needs no extra lookup per page.
+func PublicMediaFromData(data map[string]any) map[string]struct{} {
+	out := make(map[string]struct{})
+	var walk func(value any, depth int)
+	walk = func(value any, depth int) {
+		if depth > 8 {
+			return
+		}
+		switch v := value.(type) {
+		case string:
+			if id, ok := mediaIDFromPath(v); ok {
+				out[id] = struct{}{}
+			}
+		case map[string]any:
+			for _, nested := range v {
+				walk(nested, depth+1)
+			}
+		case []map[string]any:
+			for _, nested := range v {
+				walk(nested, depth+1)
+			}
+		case []any:
+			for _, nested := range v {
+				walk(nested, depth+1)
+			}
+		}
+	}
+	walk(data, 0)
+	return out
+}
+
+// mediaIDFromPath extracts the id of a canonical public media path.
+func mediaIDFromPath(value string) (string, bool) {
+	const prefix = "/_media/"
+	if !strings.HasPrefix(value, prefix) {
+		return "", false
+	}
+	id := strings.TrimPrefix(value, prefix)
+	if !mediaIDPattern.MatchString(id) {
+		return "", false
+	}
+	return id, true
+}
+
 // mediaURL returns a same-site public media path for an id in the request's
 // public media allowlist, or "" for private/missing/foreign media. It performs
 // no database or network access (helpers are precomputed, FR-262).
+//
+// A `file` field in the template context is already a public media path
+// (Data API projects it that way), so both forms are accepted: the bare id and
+// the projected path.
 func (h *HelperContext) mediaURL(v any) string {
-	id, ok := v.(string)
-	if !ok || id == "" {
+	value, ok := v.(string)
+	if !ok || value == "" {
 		return ""
+	}
+	id := value
+	if strings.HasPrefix(value, "/_media/") {
+		parsed, valid := mediaIDFromPath(value)
+		if !valid {
+			return ""
+		}
+		id = parsed
 	}
 	if !mediaIDPattern.MatchString(id) {
 		return ""

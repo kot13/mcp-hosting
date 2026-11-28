@@ -27,11 +27,6 @@ func (s *Server) handleSiteRequest(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errNotFound("resource not found"))
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		s.writeError(w, r, errNotFound("resource not found"))
-		return
-	}
 	if bundle.IsReservedRootPath(r.URL.Path) {
 		s.writeError(w, r, errNotFound("resource not found"))
 		return
@@ -65,11 +60,6 @@ func (s *Server) previewHandler() http.Handler {
 			s.writeError(w, r, errNotFound("resource not found"))
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			s.writeError(w, r, errNotFound("resource not found"))
-			return
-		}
 		rest := strings.TrimPrefix(r.URL.Path, deploy.PreviewPathPrefix)
 		token, tail, _ := strings.Cut(rest, "/")
 		if token == "" {
@@ -85,7 +75,15 @@ func (s *Server) previewHandler() http.Handler {
 	})
 }
 
+// serveRelease routes one site request within a release. The method is not
+// checked here: routing decides between a dynamic route (405, FR-252), a
+// redirect (303) and a static file (404), which is what a matched URL owes the
+// client (F14).
 func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *deploy.Release, virtualPath string, preview bool) {
+	// Static files have no method semantics: a read of a file by any other
+	// method is a 404, exactly as before. Only a matched dynamic route answers
+	// 405 (FR-252), so the method is decided there.
+	readMethod := r.Method == http.MethodGet || r.Method == http.MethodHead
 	cleaned, trailing, ok := parseSitePath(virtualPath)
 	if !ok {
 		s.writeError(w, r, errNotFound("resource not found"))
@@ -100,7 +98,7 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 	if rel == "" {
 		// The home page is either a static index.html or an explicit dynamic "/"
 		// route (FR-248); the bundle validator guarantees exactly one.
-		if _, ok := release.Index["index.html"]; ok {
+		if _, ok := release.Index["index.html"]; ok && readMethod {
 			s.serveReleaseFile(w, r, release, "index.html", http.StatusOK, preview)
 			return
 		}
@@ -121,13 +119,13 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 		return
 	}
 	if !trailing {
-		if _, exists := release.Index[rel]; exists {
+		if _, exists := release.Index[rel]; exists && readMethod {
 			s.serveReleaseFile(w, r, release, rel, http.StatusOK, preview)
 			return
 		}
 		// Derived files (sitemap.xml, robots.txt) are generated after upload and
 		// therefore are not part of the original file index.
-		if rel == "sitemap.xml" || rel == "robots.txt" {
+		if (rel == "sitemap.xml" || rel == "robots.txt") && readMethod {
 			// A dynamic release contributes current-data sitemap entries on top
 			// of the static ones (FR-276/277); it is computed per request.
 			if rel == "sitemap.xml" {
