@@ -421,6 +421,7 @@ func (s *Service) readRecordsInto(ctx context.Context, r reader, siteID string, 
 	// The allowlist always applies first, so a request can only narrow it.
 	requested := query.Fields
 	narrowed := false
+	var response []string
 	query.Fields = make([]string, 0, len(read.Fields))
 	for _, name := range read.Fields {
 		if _, ok := collection.Fields[name]; ok {
@@ -430,13 +431,22 @@ func (s *Service) readRecordsInto(ctx context.Context, r reader, siteID string, 
 	if requested != nil {
 		narrowed = true
 		allowed := toSet(query.Fields)
-		narrowed := make([]string, 0, len(requested))
+		// The response set keeps every requested name, including the system
+		// fields (id, created_at, updated_at) that project() serves from the
+		// record itself: a query that declares them must receive them.
+		response = make([]string, 0, len(requested))
+		columns := make([]string, 0, len(requested))
 		for _, name := range requested {
 			if _, ok := allowed[name]; ok {
-				narrowed = append(narrowed, name)
+				response = append(response, name)
+				columns = append(columns, name)
+				continue
+			}
+			if isSystemField(name) {
+				response = append(response, name)
 			}
 		}
-		query.Fields = narrowed
+		query.Fields = columns
 	}
 	records, err := sitedb.List(ctx, r, collection, query)
 	if err != nil {
@@ -471,7 +481,7 @@ func (s *Service) readRecordsInto(ctx context.Context, r reader, siteID string, 
 	// fields it always answered with.
 	projection := read.Fields
 	if narrowed {
-		projection = query.Fields
+		projection = response
 	}
 	items := make([]map[string]any, 0, len(records))
 	for _, record := range records {
@@ -576,6 +586,17 @@ func projectionFor(publicFields, requested []string, allowed map[string]struct{}
 		out = append(out, name)
 	}
 	return out, nil
+}
+
+// isSystemField reports whether a name is a record system field rather than a
+// declared column of the collection.
+func isSystemField(name string) bool {
+	switch name {
+	case "id", "created_at", "updated_at":
+		return true
+	default:
+		return false
+	}
 }
 
 // usableListFields returns the fields of a set that are also in the current

@@ -42,6 +42,8 @@ const dynamicHelperRoutes = `{"schema_version":1,"template_engine":"go-html-v1",
   "query_parameters":{"page":{"type":"integer","min":1,"default":1},"ref":{"type":"string","max_length":200}},
   "queries":{"products":{"collection":"products","mode":"many","fields":["id","slug","title","image"],"sort":"title",
     "pagination":{"type":"page","page_size":24,"parameter":"page"}}}},
+ {"name":"ids","path":"/ids/","template":"pages/ids.html",
+  "queries":{"products":{"collection":"products","mode":"many","fields":["id"],"sort":"title"}}},
  {"name":"product","path":"/products/{slug}/","template":"pages/product.html",
   "queries":{"product":{"collection":"products","mode":"one","fields":["id","slug","title","image"],"filter":{"slug":{"from":"route.slug"}},"required":true}},
   "sitemap":{"query":"product","params":{"slug":"slug"}}}
@@ -59,7 +61,7 @@ func dynamicHelperBundle(t *testing.T, sitemap bool) []byte {
 		`<ul>{{ range .products.items }}<li data-slug="{{ .slug }}">{{ with mediaURL .image }}<img src="{{ . }}" alt="{{ $.site.title }}">{{ end }}</li>{{ end }}</ul>` +
 		`{{ range .products.items }}<i data-pub="{{ .public_extra }}">{{ .public_extra }}</i>{{ end }}` +
 		`{{ with .query.ref }}{{ with mediaURL . }}<img id="ref" src="{{ . }}">{{ end }}{{ end }}` +
-		`{{ range .products.items }}<u data-id="{{ .id }}" data-created="{{ .created_at }}"></u>{{ end }}</body></html>`
+		`{{ range .products.items }}<u data-created="{{ .created_at }}"></u>{{ end }}</body></html>`
 	product := `<!doctype html><html lang="{{ .site.language }}"><head><title>{{ .product.title }}</title></head><body>` +
 		`<h1>{{ .product.title }}</h1>{{ with mediaURL .product.image }}<img id="hero" src="{{ . }}">{{ end }}</body></html>`
 
@@ -74,6 +76,7 @@ func dynamicHelperBundle(t *testing.T, sitemap bool) []byte {
 		"templates/pages/home.html":    `<!doctype html><html lang="{{ .site.language }}"><head><title>Home</title></head><body><h1>Home</h1></body></html>`,
 		"templates/pages/catalog.html": catalog,
 		"templates/pages/product.html": product,
+		"templates/pages/ids.html":     `<!doctype html><html lang="{{ .site.language }}"><head><title>Ids</title></head><body><ul>{{ range .products.items }}<li data-id="{{ .id }}">{{ .id }}</li>{{ end }}</ul></body></html>`,
 	} {
 		target, err := writer.Create(name)
 		if err != nil {
@@ -389,15 +392,27 @@ func TestDynamicManyQueryDoesNotLeakSystemFields(t *testing.T) {
 	if strings.Contains(body, `data-id="p-1"`) || strings.Contains(body, `data-id="`) == false {
 		// The marker must render (proving the probe works) but carry no value.
 	}
-	for _, leak := range []string{`data-id="p-1"`, `data-id="p-2"`} {
-		if strings.Contains(body, leak) {
-			t.Fatalf("undeclared system field reached the template: %s\n%s", leak, body)
-		}
-	}
-	if !strings.Contains(body, `data-id=""`) {
+	// The query declares id, so it arrives: that is the separate guarantee
+	// TestDynamicManyQueryKeepsRequestedSystemFields pins.
+	if !strings.Contains(body, `data-slug="bike"`) {
 		t.Fatalf("probe did not render; cannot conclude:\n%s", body)
 	}
 	if regexp.MustCompile(`data-created="20\d\d-`).MatchString(body) {
 		t.Fatalf("created_at leaked into the template:\n%s", body)
+	}
+}
+
+// Review P1: a query that explicitly declares a system field must receive it.
+// Narrowing the result to the SQL column list dropped id/created_at/updated_at
+// even when the query asked for them, so fields:["id"] produced empty objects.
+func TestDynamicManyQueryKeepsRequestedSystemFields(t *testing.T) {
+	setup := setupDynamicSite(t, false)
+	response := setup.h.publicGet(setup.slug, "/ids/")
+	if response.Status != http.StatusOK {
+		t.Fatalf("ids page: %d %s", response.Status, response.Body)
+	}
+	body := string(response.Body)
+	if !strings.Contains(body, `data-id="p-1"`) || !strings.Contains(body, `data-id="p-2"`) {
+		t.Fatalf("declared id column is missing from the result:\n%s", body)
 	}
 }
