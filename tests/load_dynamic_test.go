@@ -73,6 +73,14 @@ func TestLoadDynamicPages(t *testing.T) {
 	}
 	seed := time.Since(seedStart)
 
+	// The exact URL set the merged document must contain (A010-17): every
+	// published product and category route, plus the static pages the bundle
+	// ships. Computed from the dataset, not read back from the server.
+	expectedByHost := map[string]map[string]struct{}{
+		"dyn-a.localhost": expectedSitemapURLs(h, "dyn-a.localhost", products, categories),
+		"dyn-b.localhost": expectedSitemapURLs(h, "dyn-b.localhost", products, categories),
+	}
+
 	dataStart := time.Now()
 	for _, siteID := range []string{tenantA, tenantB, attacker} {
 		seedDynamicData(t, h, siteID, products, categories)
@@ -179,7 +187,7 @@ func TestLoadDynamicPages(t *testing.T) {
 					// are validated.
 					err := error(nil)
 					if sitemapDocument {
-						err = validateSitemapDocument(sitemapBody)
+						err = validateSitemapDocument(sitemapBody, expectedByHost[slug+".localhost"])
 					}
 					if err != nil {
 						sitemapInvalid.Add(1)
@@ -462,7 +470,7 @@ func dynamicLoadBundle(t *testing.T) []byte {
 // validateSitemapDocument checks the merged sitemap is a well-formed urlset with
 // absolute URLs and no duplicates, and that it carries the dynamic entries the
 // reference catalogue must produce (A010-17).
-func validateSitemapDocument(body []byte) error {
+func validateSitemapDocument(body []byte, expected map[string]struct{}) error {
 	if len(body) == 0 {
 		return errors.New("empty sitemap body")
 	}
@@ -495,16 +503,34 @@ func validateSitemapDocument(body []byte) error {
 		}
 		seen[loc] = struct{}{}
 	}
-	// The merged document must include the dynamic routes, not only static
-	// files: a static-only document is a silent partial answer.
-	var products int
-	for _, entry := range doc.URLs {
-		if strings.Contains(entry.Loc, "/products/") {
-			products++
+	// The document must contain EXACTLY the expected set: a missing entry means a
+	// silently truncated sitemap, and an extra one means a URL SSR may reject
+	// (A010-17).
+	if expected != nil {
+		missing := 0
+		var firstMissing string
+		for want := range expected {
+			if _, ok := seen[want]; !ok {
+				if missing == 0 {
+					firstMissing = want
+				}
+				missing++
+			}
 		}
-	}
-	if products == 0 {
-		return errors.New("sitemap has no dynamic product URLs")
+		extra := 0
+		var firstExtra string
+		for got := range seen {
+			if _, ok := expected[got]; !ok {
+				if extra == 0 {
+					firstExtra = got
+				}
+				extra++
+			}
+		}
+		if missing != 0 || extra != 0 {
+			return fmt.Errorf("url set mismatch: %d missing (first %q), %d unexpected (first %q), want %d got %d",
+				missing, firstMissing, extra, firstExtra, len(expected), len(seen))
+		}
 	}
 	return nil
 }
@@ -514,8 +540,31 @@ func validateSitemapDocument(body []byte) error {
 func TestValidateSitemapDocumentRejectsBadDocuments(t *testing.T) {
 	good := `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` +
 		`<url><loc>https://x.example/products/a/</loc></url><url><loc>https://x.example/about/</loc></url></urlset>`
-	if err := validateSitemapDocument([]byte(good)); err != nil {
+	if err := validateSitemapDocument([]byte(good), nil); err != nil {
 		t.Fatalf("a valid document was rejected: %v", err)
+	}
+	// The exact-set mode must catch a truncated and an unexpected document.
+	exact := map[string]struct{}{
+		"https://x.example/products/a/": {},
+		"https://x.example/about/":      {},
+	}
+	if err := validateSitemapDocument([]byte(good), exact); err != nil {
+		t.Fatalf("an exact match was rejected: %v", err)
+	}
+	// A static-only document is only detectable against the expected set, which is
+	// why the load scenario always passes one.
+	staticOnly := `<?xml version="1.0"?><urlset><url><loc>https://x.example/about/</loc></url></urlset>`
+	if err := validateSitemapDocument([]byte(staticOnly), exact); err == nil {
+		t.Fatal("a dynamic-only dataset accepted a static-only sitemap")
+	}
+	truncated := `<?xml version="1.0"?><urlset><url><loc>https://x.example/products/a/</loc></url></urlset>`
+	if err := validateSitemapDocument([]byte(truncated), exact); err == nil {
+		t.Fatal("a truncated document matched the expected set")
+	}
+	extra := `<?xml version="1.0"?><urlset><url><loc>https://x.example/products/a/</loc></url>` +
+		`<url><loc>https://x.example/about/</loc></url><url><loc>https://x.example/unlisted/</loc></url></urlset>`
+	if err := validateSitemapDocument([]byte(extra), exact); err == nil {
+		t.Fatal("a document with an unexpected URL matched the expected set")
 	}
 	cases := map[string]string{
 		"empty":        "",
@@ -524,12 +573,31 @@ func TestValidateSitemapDocumentRejectsBadDocuments(t *testing.T) {
 		"relative loc": `<urlset><url><loc>/products/a/</loc></url></urlset>`,
 		"duplicate": `<urlset><url><loc>https://x.example/products/a/</loc></url>` +
 			`<url><loc>https://x.example/products/a/</loc></url></urlset>`,
-		"static only": `<urlset><url><loc>https://x.example/about/</loc></url></urlset>`,
-		"wrong root":  `<sitemapindex><url><loc>https://x.example/products/a/</loc></url></sitemapindex>`,
+		"wrong root": `<sitemapindex><url><loc>https://x.example/products/a/</loc></url></sitemapindex>`,
 	}
 	for name, body := range cases {
-		if err := validateSitemapDocument([]byte(body)); err == nil {
+		if err := validateSitemapDocument([]byte(body), nil); err == nil {
 			t.Fatalf("%s: invalid document accepted", name)
 		}
 	}
+}
+
+// expectedSitemapURLs builds the set of URLs the merged sitemap must contain for
+// one tenant: one entry per product and per category, plus the bundle's static
+// pages. The base URL is the verified site origin the server uses.
+func expectedSitemapURLs(h *harness, host string, products, categories int) map[string]struct{} {
+	// The test server is not TLS, but a dotted host resolves to https, exactly as
+	// siteBaseURL decides.
+	base := "https://" + host
+	// Only URLs the release actually declares contribute: this fixture marks
+	// neither "/" nor "/catalog/" as sitemap routes, so the document is the
+	// product and category routes alone.
+	expected := map[string]struct{}{}
+	for i := 0; i < products; i++ {
+		expected[fmt.Sprintf("%s/products/p-%04d/", base, i)] = struct{}{}
+	}
+	for i := 0; i < categories; i++ {
+		expected[fmt.Sprintf("%s/categories/c-%03d/", base, i)] = struct{}{}
+	}
+	return expected
 }
