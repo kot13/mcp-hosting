@@ -123,7 +123,9 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 		return
 	}
 	if !trailing {
-		if _, exists := release.Index[rel]; exists && readMethod {
+		// sitemap.xml is handled below: a dynamic release must go through the
+		// merge and its budget even when the bundle ships public/sitemap.xml.
+		if _, exists := release.Index[rel]; exists && readMethod && rel != "sitemap.xml" {
 			s.serveReleaseFile(w, r, release, rel, http.StatusOK, preview)
 			return
 		}

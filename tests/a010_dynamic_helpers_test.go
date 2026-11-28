@@ -68,9 +68,11 @@ func dynamicHelperBundle(t *testing.T, sitemap bool) []byte {
 	var buf bytes.Buffer
 	writer := zip.NewWriter(&buf)
 	for name, body := range map[string]string{
-		"manifest.json":                manifest,
-		"public/404.html":              `<!doctype html><title>404</title>`,
-		"public/about/index.html":      `<!doctype html><title>About</title>`,
+		"manifest.json":           manifest,
+		"public/404.html":         `<!doctype html><title>404</title>`,
+		"public/about/index.html": `<!doctype html><title>About</title>`,
+		// A bundle may ship its own sitemap; a dynamic release must still merge.
+		"public/sitemap.xml":           `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://bundled.example/only-this/</loc></url></urlset>`,
 		"backend/collections.json":     dynamicHelperSchema,
 		"backend/routes.json":          dynamicHelperRoutes,
 		"templates/pages/home.html":    `<!doctype html><html lang="{{ .site.language }}"><head><title>Home</title></head><body><h1>Home</h1></body></html>`,
@@ -414,5 +416,24 @@ func TestDynamicManyQueryKeepsRequestedSystemFields(t *testing.T) {
 	body := string(response.Body)
 	if !strings.Contains(body, `data-id="p-1"`) || !strings.Contains(body, `data-id="p-2"`) {
 		t.Fatalf("declared id column is missing from the result:\n%s", body)
+	}
+}
+
+// Review P1: a bundle that ships public/sitemap.xml must not bypass the merged
+// document. Serving the file first skipped the dynamic entries and the budget.
+func TestBundledSitemapDoesNotBypassMerge(t *testing.T) {
+	setup := setupDynamicSite(t, true)
+	response := setup.h.publicGet(setup.slug, "/sitemap.xml")
+	if response.Status != http.StatusOK {
+		t.Fatalf("sitemap: %d", response.Status)
+	}
+	body := string(response.Body)
+	// The bundled entry is merged in (deduplicated union), and the dynamic
+	// entries are present too.
+	if !strings.Contains(body, "only-this") {
+		t.Fatalf("the bundle's own entry was dropped:\n%s", body)
+	}
+	if !strings.Contains(body, "/catalog/") || !strings.Contains(body, "/about/") {
+		t.Fatalf("the merged document was bypassed by the bundled file:\n%s", body)
 	}
 }

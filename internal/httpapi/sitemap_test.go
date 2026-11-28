@@ -36,7 +36,11 @@ func TestDynamicSitemapKeepsStaticAndLiteralRoutes(t *testing.T) {
 	dynamic := []string{"https://shop.example/products/bike/"}
 	literal := []string{"https://shop.example/catalog/"}
 
-	body, err := mergeSitemap("https://shop.example", static, dynamic, literal)
+	staticURLs, err := sitemapLocations([]string{static})
+	if err != nil {
+		t.Fatalf("static sitemap: %v", err)
+	}
+	body, err := mergeSitemap("https://shop.example", staticURLs, dynamic, literal)
 	if err != nil {
 		t.Fatalf("mergeSitemap: %v", err)
 	}
@@ -68,7 +72,11 @@ func TestMergeSitemapDeduplicates(t *testing.T) {
   <url><loc>https://shop.example/catalog/</loc></url>
 </urlset>
 `
-	body, err := mergeSitemap("https://shop.example", static,
+	staticURLs, err := sitemapLocations([]string{static})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := mergeSitemap("https://shop.example", staticURLs,
 		[]string{"https://shop.example/catalog/", "https://shop.example/a/"},
 		[]string{"https://shop.example/catalog/"})
 	if err != nil {
@@ -85,7 +93,7 @@ func TestMergeSitemapDeduplicates(t *testing.T) {
 
 // F8: a malformed static sitemap must not be silently dropped from the merge.
 func TestMergeSitemapRejectsMalformedStatic(t *testing.T) {
-	if _, err := mergeSitemap("https://shop.example", "<urlset><url>", nil, nil); err == nil {
+	if _, err := sitemapLocations([]string{"<urlset><url>"}); err == nil {
 		t.Fatal("malformed static sitemap must be reported")
 	}
 }

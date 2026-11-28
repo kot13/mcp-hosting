@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
-	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -31,7 +31,18 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 		return false
 	}
 	site, err := s.dynamicSiteFor(release)
-	if err != nil || site == nil {
+	if err != nil {
+		// The release declares dynamic pages but its registry cannot be built.
+		// Falling through would serve the raw public/sitemap.xml with 200: a
+		// document that skips the merge and the budget entirely (review P1).
+		logDynamicFailure(s.deps.Logger, dynamicFailure{
+			Event: eventSitemapFailed, RequestID: requestIDFrom(r.Context()),
+			SiteID: release.SiteID, ReleaseID: release.DeploymentID, Error: err, StatusClass: "5xx",
+		})
+		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
+		return true
+	}
+	if site == nil {
 		return false
 	}
 	// Only routes with a sitemap object contribute dynamic entries.
@@ -112,13 +123,22 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 	// Static pages and literal routes are part of the same document: dropping
 	// them would replace a complete sitemap with a partial one (FR-276). They
 	// are charged against the same budget before the document is built.
-	staticXML := s.readStaticSitemap(release)
-	literal := literalSitemapURLs(baseURL, &site.routesDoc)
-	if err := budget.ChargeURLs(len(literal) + countSitemapLocs(staticXML)); err != nil {
+	staticXML, staticErr := s.readStaticSitemap(release, budget.MaxURLs)
+	if staticErr != nil {
+		// An oversized static sitemap is an overflow, reported as such.
 		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
 		return true
 	}
-	body, err := mergeSitemap(baseURL, staticXML, dynamicURLs, literal)
+	literal := literalSitemapURLs(baseURL, &site.routesDoc)
+	staticURLs := []string{}
+	if staticXML != "" {
+		staticURLs = strings.Split(staticXML, "\n")
+	}
+	if err := budget.ChargeURLs(len(literal) + len(staticURLs)); err != nil {
+		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
+		return true
+	}
+	body, err := mergeSitemap(baseURL, staticURLs, dynamicURLs, literal)
 	if err != nil {
 		logDynamicFailure(s.deps.Logger, dynamicFailure{
 			Event: eventSitemapMerge, RequestID: requestIDFrom(r.Context()),
@@ -141,18 +161,74 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 
 // readStaticSitemap returns the release's derived sitemap.xml, or "" when the
 // release ships none.
-func (s *Server) readStaticSitemap(release *deploy.Release) string {
+//
+// The static document is read with a size limit proportional to the budget:
+// reading an arbitrarily large file into memory before the budget check defeats
+// the budget itself (review P1). maxURLs bounds it because each entry costs at
+// least one line.
+func (s *Server) readStaticSitemap(release *deploy.Release, maxURLs int) (string, error) {
+	limit := int64(maxURLs)*maxSitemapEntryBytes + maxSitemapPrologueBytes
+	// Both roots contribute: the SEO overlay holds the derived document, and the
+	// bundle's own public/sitemap.xml is preserved when it is not derived. The
+	// overlay used to win outright, silently dropping the bundled entries.
+	var bodies []string
 	for _, root := range []string{release.OverlayDir, release.PublicDir} {
 		if root == "" {
 			continue
 		}
-		body, err := os.ReadFile(filepath.Join(root, "sitemap.xml"))
-		if err == nil {
-			return string(body)
+		path := filepath.Join(root, "sitemap.xml")
+		file, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(file, limit+1))
+		_ = file.Close()
+		if readErr != nil {
+			continue
+		}
+		if int64(len(body)) > limit {
+			return "", resolver.ErrSitemapLimitExceeded
+		}
+		bodies = append(bodies, string(body))
+	}
+	// One document, not a concatenation: the entries are unioned by mergeSitemap.
+	locations, err := sitemapLocations(bodies)
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(locations, "\n"), nil
+}
+
+// sitemapLocations extracts the <loc> values of one or more sitemap documents.
+func sitemapLocations(documents []string) ([]string, error) {
+	var out []string
+	for _, document := range documents {
+		if strings.TrimSpace(document) == "" {
+			continue
+		}
+		var doc struct {
+			URLs []struct {
+				Loc string `xml:"loc"`
+			} `xml:"url"`
+		}
+		if err := xml.Unmarshal([]byte(document), &doc); err != nil {
+			return nil, err
+		}
+		for _, u := range doc.URLs {
+			if loc := strings.TrimSpace(u.Loc); loc != "" {
+				out = append(out, loc)
+			}
 		}
 	}
-	return ""
+	return out, nil
 }
+
+// Sitemap reading bounds: one <url><loc/></url> entry is small; the prologue is
+// the XML header and urlset element.
+const (
+	maxSitemapEntryBytes    = 256
+	maxSitemapPrologueBytes = 4 << 10
+)
 
 // literalSitemapURLs lists the absolute canonical URLs of routes whose path has
 // no parameters and which declare sitemap: true. Parameterized routes are
@@ -178,21 +254,11 @@ func literalSitemapURLs(baseURL string, doc *routes.Doc) []string {
 // mergeSitemap combines the static document with the dynamic and literal URLs
 // into one deduplicated, stably ordered urlset. A malformed static document is
 // an error: silently dropping it would publish a partial sitemap.
-func mergeSitemap(baseURL, staticXML string, dynamicURLs, literalURLs []string) ([]byte, error) {
+func mergeSitemap(baseURL string, staticURLs, dynamicURLs, literalURLs []string) ([]byte, error) {
 	urls := map[string]struct{}{}
-	if strings.TrimSpace(staticXML) != "" {
-		var doc struct {
-			URLs []struct {
-				Loc string `xml:"loc"`
-			} `xml:"url"`
-		}
-		if err := xml.Unmarshal([]byte(staticXML), &doc); err != nil {
-			return nil, fmt.Errorf("static sitemap is malformed: %w", err)
-		}
-		for _, u := range doc.URLs {
-			if loc := strings.TrimSpace(u.Loc); loc != "" {
-				urls[loc] = struct{}{}
-			}
+	for _, loc := range staticURLs {
+		if loc = strings.TrimSpace(loc); loc != "" {
+			urls[loc] = struct{}{}
 		}
 	}
 	for _, u := range literalURLs {
@@ -247,20 +313,3 @@ func staticSitemapExists(release *deploy.Release) bool {
 }
 
 var _ = context.Background
-
-// countSitemapLocs counts <loc> entries of a static sitemap. A malformed
-// document counts as zero here and is reported by mergeSitemap.
-func countSitemapLocs(staticXML string) int {
-	if strings.TrimSpace(staticXML) == "" {
-		return 0
-	}
-	var doc struct {
-		URLs []struct {
-			Loc string `xml:"loc"`
-		} `xml:"url"`
-	}
-	if err := xml.Unmarshal([]byte(staticXML), &doc); err != nil {
-		return 0
-	}
-	return len(doc.URLs)
-}
