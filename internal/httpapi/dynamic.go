@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -507,7 +508,9 @@ func unhex(c byte) int {
 
 // readReleaseTemplates loads the materialized private templates of a release
 // into render sources. Templates are read from the immutable release directory
-// only, never from a mutable staging area (FR-268).
+// only, never from a mutable staging area (FR-268). Nested directories under
+// pages/ and partials/ are allowed by the contract (FR-249), so the walk is
+// recursive, exactly like validation and serving must agree.
 func readReleaseTemplates(templatesDir string) ([]render.Source, error) {
 	if templatesDir == "" {
 		return nil, errors.New("dynamic release has no materialized templates")
@@ -515,22 +518,32 @@ func readReleaseTemplates(templatesDir string) ([]render.Source, error) {
 	var sources []render.Source
 	for _, root := range []string{"pages", "partials"} {
 		dir := filepath.Join(templatesDir, root)
-		entries, err := os.ReadDir(dir)
-		if err != nil {
+		if _, err := os.Stat(dir); err != nil {
 			if root == "partials" && os.IsNotExist(err) {
 				continue
 			}
 			return nil, errors.New("dynamic release templates unavailable")
 		}
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".html") {
-				continue
-			}
-			body, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
-				return nil, errors.New("dynamic release template unreadable")
+				return err
 			}
-			sources = append(sources, render.Source{Path: root + "/" + entry.Name(), Body: string(body)})
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".html") {
+				return nil
+			}
+			relative, err := filepath.Rel(templatesDir, path)
+			if err != nil {
+				return err
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			sources = append(sources, render.Source{Path: filepath.ToSlash(relative), Body: string(body)})
+			return nil
+		})
+		if err != nil {
+			return nil, errors.New("dynamic release template unreadable")
 		}
 	}
 	return sources, nil

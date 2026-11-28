@@ -473,8 +473,9 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 		for _, tmpl := range templates {
 			sources = append(sources, render.Source{Path: tmpl.Path, Body: string(tmpl.Body)})
 		}
-		if _, err := render.Build(sources); err != nil {
-			addError("invalid_template", "templates/", err.Error())
+		built, buildErr := render.Build(sources)
+		if buildErr != nil {
+			addError("invalid_template", "templates/", buildErr.Error())
 		} else if routesSeen {
 			// Each route's entry page must be context-renderable on its own.
 			// Template parsing alone does not prove that: html/template resolves
@@ -482,7 +483,7 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 			// ever included from a balanced context can still be unreachable when
 			// used directly (F7). A single render of the page itself, with an
 			// empty presentation context, catches that at deploy time.
-			verifyRouteEntryPoints(routesDoc, templates, addError)
+			verifyRouteEntryPoints(built, routesDoc, addError)
 		}
 	}
 	if report.Manifest != nil && report.Manifest.Backend != nil && report.Manifest.Backend.Forms != "" && !formsSeen {
@@ -614,22 +615,16 @@ func utf8ValidBody(body []byte) bool {
 
 // verifyRouteEntryPoints renders each route's template once as an entry point
 // so context errors are reported at validation, never at the first request.
-func verifyRouteEntryPoints(doc routes.Doc, templates []TemplateFile, addError func(code, path, message string)) {
-	bodies := make(map[string]string, len(templates))
-	for _, tmpl := range templates {
-		bodies[tmpl.Path] = string(tmpl.Body)
-	}
+func verifyRouteEntryPoints(registry *render.Registry, doc routes.Doc, addError func(code, path, message string)) {
 	seen := map[string]struct{}{}
 	for _, rt := range doc.Routes {
 		if _, done := seen[rt.Template]; done {
 			continue
 		}
 		seen[rt.Template] = struct{}{}
-		body, ok := bodies[rt.Template]
-		if !ok {
-			continue // reported as route_template_missing
-		}
-		if err := render.VerifyEntryPoint(render.Source{Path: rt.Template, Body: body}); err != nil {
+		// Render through the release registry, so the page sees exactly the
+		// partials it will see when served.
+		if err := registry.VerifyPage(rt.Template); err != nil {
 			addError("invalid_template", "backend/routes.json",
 				fmt.Sprintf("route %q template %q cannot be rendered: %v", rt.Name, rt.Template, err))
 		}

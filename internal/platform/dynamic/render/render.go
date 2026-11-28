@@ -907,20 +907,26 @@ func defaultFunc(fallback, v any) any {
 	return v
 }
 
-// VerifyEntryPoint parses one page as the entry point of its own registry and
-// executes it once with an empty presentation context. It proves that the page
-// is renderable on its own, which is what a route needs; template parsing alone
-// does not (html/template resolves HTML context per executed entry point). The
-// context is empty on purpose: only {missingkey=default} semantics apply, no
-// site data is involved.
-func VerifyEntryPoint(src Source) error {
-	root := template.New("root").Funcs(BaseFuncMap())
-	if _, err := root.New(src.Path).Parse(src.Body); err != nil {
-		return err
+// VerifyPage executes one page once against the release registry, with an
+// empty presentation context. It proves that a route's page is renderable as
+// an entry point; template parsing alone does not (html/template resolves HTML
+// context per executed entry point). Partials resolve exactly as they will at
+// serving time, because this is the same registry. The empty context means only
+// {missingkey=default} semantics apply: no site data is involved.
+func (r *Registry) VerifyPage(pageName string) error {
+	if _, ok := r.pages[pageName]; !ok {
+		return fmt.Errorf("render: unknown page %q", pageName)
+	}
+	clone, err := r.root.Clone()
+	if err != nil {
+		return fmt.Errorf("render: clone: %w", err)
 	}
 	var buf bytes.Buffer
 	w := &boundedWriter{w: &buf, remaining: MaxHTMLBytes}
-	return root.ExecuteTemplate(w, src.Path, map[string]any{})
+	if err := clone.ExecuteTemplate(w, pageName, map[string]any{}); err != nil {
+		return fmt.Errorf("render: entry point %q: %w", pageName, err)
+	}
+	return nil
 }
 
 // Execute renders a page to a bounded buffer using the base (request-neutral)

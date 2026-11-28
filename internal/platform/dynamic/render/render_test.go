@@ -213,20 +213,3 @@ func TestRejectMissingInclude(t *testing.T) {
 		})
 	}
 }
-
-// F7: a page used as a route entry point must render on its own. This catches
-// the HTML-context failures that parsing alone defers to execution.
-func TestVerifyEntryPoint(t *testing.T) {
-	ok := Source{Path: "pages/ok.html", Body: `<!doctype html><html><body>{{ range .products.items }}<b>{{ .title }}</b>{{ end }}</body></html>`}
-	if err := VerifyEntryPoint(ok); err != nil {
-		t.Fatalf("well-formed entry point rejected: %v", err)
-	}
-	// The profile allows no construct that can unbalance HTML context without
-	// also being banned statically, so a syntactically valid entry point cannot
-	// be made unrenderable here. The guard is still exercised for its error
-	// path by a dangling include in the entry point's own registry.
-	bad := Source{Path: "pages/bad.html", Body: `{{ template "partials/absent" . }}`}
-	if err := VerifyEntryPoint(bad); err == nil {
-		t.Fatal("entry point with an unresolved include accepted")
-	}
-}

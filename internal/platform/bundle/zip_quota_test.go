@@ -156,3 +156,30 @@ func TestDynamicRoutesMustBeSatisfiable(t *testing.T) {
 		}
 	})
 }
+
+// Review R3: a route whose page includes partials must validate. The entry
+// point check built a one-file registry, so every real bundle failed with
+// "includes undefined template".
+func TestRoutePagesMayUsePartials(t *testing.T) {
+	enableDynamicPages(t)
+	const manifest = `{"schema_version":1,"name":"Partials","backend":{"routes":"backend/routes.json"}}`
+	const routesJSON = `{"schema_version":1,"template_engine":"go-html-v1","routes":[
+	 {"name":"home","path":"/","template":"pages/home.html"},
+	 {"name":"post","path":"/blog/{slug}/","template":"pages/blog/post.html","queries":{}}]}`
+	entries := []zipEntry{
+		{Name: "manifest.json", Body: []byte(manifest)},
+		{Name: "backend/routes.json", Body: []byte(routesJSON)},
+		{Name: "templates/pages/home.html", Body: []byte(`<!doctype html><body>{{ template "partials/header" . }}</body>`)},
+		// A nested page directory and a nested partial are both allowed.
+		{Name: "templates/pages/blog/post.html", Body: []byte(`<!doctype html><body>{{ template "partials/cards/meta" . }}</body>`)},
+		{Name: "templates/partials/header.html", Body: []byte(`{{ define "partials/header" }}<header>x</header>{{ end }}`)},
+		{Name: "templates/partials/cards/meta.html", Body: []byte(`{{ define "partials/cards/meta" }}<p>meta</p>{{ end }}`)},
+	}
+	report, _, err := ValidateArchive(writeArchive(t, archiveBytes(t, entries)), defaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Errors) != 0 {
+		t.Fatalf("a bundle with partials must validate: %v", report.Errors)
+	}
+}
