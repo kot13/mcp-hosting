@@ -45,16 +45,12 @@ type sitesEnvelope struct {
 }
 
 func (s *Server) toSiteDTO(site model.Site) siteDTO {
-	status := site.Status
-	if site.ActiveDeploymentID != "" {
-		status = "published"
-	}
 	return siteDTO{
 		ID:                 site.ID,
 		Slug:               site.Slug,
 		Name:               site.Name,
 		OwnerAccountID:     site.AccountID,
-		Status:             status,
+		Status:             site.PublicationStatus(),
 		ActiveDeploymentID: site.ActiveDeploymentID,
 		PotentialURL:       s.potentialURL(site),
 		CreatedAt:          site.CreatedAt.UTC().Format(time.RFC3339),

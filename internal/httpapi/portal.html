@@ -1,0 +1,377 @@
+{{define "page"}}
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} — MCP Hosting</title>
+  <style>{{.Styles}}</style>
+  <script>
+    document.addEventListener("DOMContentLoaded", () => {
+      const button = document.querySelector("[data-copy-invitation]");
+      if (!button) return;
+      button.hidden = false;
+      button.addEventListener("click", async () => {
+        const input = document.getElementById("invitation-link");
+        const status = document.getElementById("invitation-copy-status");
+        try {
+          await navigator.clipboard.writeText(input.value);
+          status.textContent = "Ссылка скопирована.";
+        } catch {
+          input.focus();
+          input.select();
+          status.textContent = "Ссылка выделена. Скопируйте её с клавиатуры.";
+        }
+      });
+    });
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/portal">MCP Hosting</a>
+      {{if .User.ID}}
+      <div class="signed-in">
+        <span>{{.User.Email}}</span>
+        {{if .CSRF}}
+        <form method="post" action="/portal/logout">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <button class="quiet">Выйти</button>
+        </form>
+        {{end}}
+      </div>
+      {{end}}
+    </div>
+  </header>
+  {{if .Dashboard}}
+  <main class="dashboard">{{.Content}}</main>
+  {{else}}
+  <main class="card auth">
+    <h1>{{.Title}}</h1>
+    {{.Content}}
+  </main>
+  {{end}}
+</body>
+</html>
+{{end}}
+
+{{define "login"}}
+  {{if .Message}}<p class="error" role="alert">{{.Message}}</p>{{end}}
+  <form class="stack" method="post" action="/portal/login?next={{.Next}}">
+    <label class="field">E-mail <input type="email" name="email" required autocomplete="username"></label>
+    <label class="field">Пароль <input type="password" name="password" required autocomplete="current-password"></label>
+    <button>Войти</button>
+  </form>
+  {{if .CanRegister}}
+  <p class="auth-link"><a href="/portal/register">{{if .Invite}}Зарегистрироваться по приглашению{{else}}Зарегистрироваться{{end}}</a></p>
+  {{end}}
+{{end}}
+
+{{define "register"}}
+  {{if .Message}}<p class="error" role="alert">{{.Message}}</p>{{end}}
+  {{if not .Unavailable}}
+  {{if .Account.ID}}
+  <p>Аккаунт <strong>{{.Account.AccountName}}</strong> приглашает вас с ролью <strong>{{.Account.Role}}</strong>.</p>
+  {{else if .CodeNeeded}}
+  <p class="muted">Введите e-mail, указанный при создании приглашения.</p>
+  {{end}}
+  <form class="stack" method="post" action="/portal/register">
+    <label class="field">E-mail <input type="email" name="email" required autocomplete="email"{{if .Account.ID}} value="{{.Account.Email}}" readonly{{end}}></label>
+    {{if not .Account.ExistingUser}}
+    <label class="field">Имя <input name="display_name" required autocomplete="name"></label>
+    {{end}}
+    {{if .InviteCode}}
+    <input type="hidden" name="invite_code" value="{{.InviteCode}}">
+    {{else if .CodeNeeded}}
+    <label class="field">Код приглашения <input name="invite_code" required autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+    {{end}}
+    {{if .Account.ExistingUser}}
+    <label class="field">Текущий пароль <input type="password" name="password" required autocomplete="current-password"></label>
+    {{else}}
+    <label class="field">Пароль <input type="password" name="password" required autocomplete="new-password" aria-describedby="password-help">
+      <small id="password-help" class="muted">Не короче 12 символов.</small>
+    </label>
+    {{end}}
+    <button>{{if .Account.ExistingUser}}Войти и принять{{else if .Account.ID}}Зарегистрироваться и принять{{else}}Создать аккаунт{{end}}</button>
+  </form>
+  {{end}}
+  <p class="auth-link"><a href="/portal/login">Войти в существующий аккаунт</a></p>
+{{end}}
+
+{{define "dashboard"}}
+  <div class="workspace">
+    <div class="workspace-heading">
+      {{if .SelectedAccount.ID}}
+      <h1>{{.SelectedAccount.Name}}</h1>
+      <span class="pill">{{.SelectedAccount.Role}}</span>
+      {{if ne .SelectedAccount.Status "active"}}<span class="pill">Заблокирован</span>{{end}}
+      {{else}}
+      <h1>Портал</h1>
+      {{end}}
+    </div>
+    <nav class="tabs" aria-label="Разделы портала">
+      {{range .Tabs}}
+      <a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>
+      {{end}}
+    </nav>
+    {{if .Message}}<p class="ok" role="status">{{.Message}}</p>{{end}}
+    <section class="card">
+      {{if eq .Tab "sites"}}{{template "sites" .}}{{end}}
+      {{if eq .Tab "members"}}{{template "members" .}}{{end}}
+      {{if eq .Tab "tokens"}}{{template "tokens" .}}{{end}}
+      {{if eq .Tab "mcp"}}{{template "mcp" .}}{{end}}
+      {{if eq .Tab "accounts"}}{{template "accounts" .}}{{end}}
+    </section>
+  </div>
+{{end}}
+
+{{define "sites"}}
+  <h2>Сайты</h2>
+  {{if .Sites}}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Список сайтов">
+    <table>
+      <thead><tr><th scope="col">Сайт</th><th scope="col">Статус</th><th scope="col">Активный релиз</th><th scope="col">Адрес</th></tr></thead>
+      <tbody>
+        {{range .Sites}}
+        <tr>
+          <th scope="row">{{.Name}}<span class="cell-detail muted">{{.Slug}} · <code>{{.ID}}</code></span></th>
+          <td>{{if eq .Status "published"}}<span class="pill live">Опубликован</span>{{else}}<span class="pill">Не опубликован</span>{{end}}</td>
+          <td>{{if .ActiveDeploymentID}}<code>{{.ActiveDeploymentID}}</code>{{else}}<span class="muted">—</span>{{end}}</td>
+          <td>{{if eq .Status "published"}}<a href="{{.PotentialURL}}" target="_blank" rel="noopener noreferrer">Открыть <span aria-hidden="true">↗</span></a>{{else}}<span class="muted">—</span>{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<p class="muted">Сайтов пока нет. Создайте первый сайт через MCP.</p>{{end}}
+{{end}}
+
+{{define "account-fields"}}
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="account_id" value="{{.SelectedAccount.ID}}">
+{{end}}
+
+{{define "members"}}
+  <h2>Участники</h2>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Список участников">
+    <table>
+      <thead><tr><th scope="col">Пользователь</th><th scope="col">Роль</th>{{if .CanManage}}<th scope="col">Изменение роли</th>{{end}}</tr></thead>
+      <tbody>
+        {{range .Members}}
+        <tr>
+          <th scope="row">{{.DisplayName}}<span class="cell-detail muted">{{.Email}}</span></th>
+          <td><span class="pill">{{.Role}}</span></td>
+          {{if $.CanManage}}
+          <td>
+            {{if or $.IsOwner (ne .Role "owner")}}
+            <form method="post" action="/portal/members/role" class="row">
+              {{template "account-fields" $}}
+              <input type="hidden" name="user_id" value="{{.UserID}}">
+              <select name="role" aria-label="Роль для {{.Email}}">
+                {{$current := .Role}}
+                {{range $.Roles}}<option value="{{.}}"{{if eq . $current}} selected{{end}}>{{.}}</option>{{end}}
+              </select>
+              <button class="quiet">Изменить</button>
+            </form>
+            {{end}}
+          </td>
+          {{end}}
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{if .CanManage}}
+  <div class="section-form">
+    <h3>Добавить участника</h3>
+    {{if .CanInvite}}<p class="muted">Для нового пользователя портал предложит создать приглашение.</p>{{end}}
+    <form method="post" action="/portal/members" class="row fields">
+      {{template "account-fields" .}}
+      <label class="field">E-mail <input type="email" name="email" autocomplete="off" required></label>
+      <label class="field">Роль
+        <select name="role">
+          {{range .Roles}}<option value="{{.}}"{{if eq . "member"}} selected{{end}}>{{.}}</option>{{end}}
+        </select>
+      </label>
+      <button>Добавить</button>
+    </form>
+  </div>
+  {{end}}
+  {{if .Invites}}
+  <div class="section-form">
+    <h3>Ожидают принятия</h3>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Ожидающие приглашения">
+      <table>
+        <thead><tr><th scope="col">E-mail</th><th scope="col">Роль</th><th scope="col">Приглашение</th></tr></thead>
+        <tbody>
+          {{range .Invites}}
+          <tr><th scope="row">{{.Email}}</th><td>{{.Role}}</td><td><a href="{{.URL}}">Открыть ссылку</a></td></tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {{end}}
+{{end}}
+
+{{define "tokens"}}
+  <h2>Персональные и сервисные токены</h2>
+  {{if .Tokens}}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Список токенов">
+    <table>
+      <thead><tr><th scope="col">Префикс</th><th scope="col">Тип</th><th scope="col">Разрешения</th><th scope="col">Создан</th>{{if .CanManage}}<th scope="col">Действие</th>{{end}}</tr></thead>
+      <tbody>
+        {{range .Tokens}}
+        <tr>
+          <th scope="row"><code>{{.Prefix}}…</code></th>
+          <td>{{.Kind}}</td>
+          <td>{{range .Scopes}}<code class="scope">{{.}}</code>{{end}}</td>
+          <td>{{if .RevokedAt}}<span class="pill">Отозван</span>{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}</td>
+          {{if $.CanManage}}
+          <td>
+            {{if not .RevokedAt}}
+            <form method="post" action="/portal/tokens/revoke">
+              {{template "account-fields" $}}
+              <input type="hidden" name="token_id" value="{{.ID}}">
+              <button class="quiet">Отозвать</button>
+            </form>
+            {{end}}
+          </td>
+          {{end}}
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<p class="muted">Токенов пока нет.</p>{{end}}
+  {{if .CanManage}}
+  <div class="section-form">
+    <h3>Создать токен</h3>
+    <p class="muted">Сохраните токен после создания. Его значение показывается один раз.</p>
+    <form method="post" action="/portal/tokens" class="row fields">
+      {{template "account-fields" .}}
+      <label class="field">Тип
+        <select name="kind"><option value="personal">Персональный</option><option value="service">Сервисный</option></select>
+      </label>
+      <fieldset>
+        <legend>Разрешения</legend>
+        <div class="row">
+          <label class="check"><input type="checkbox" name="scope_sites_read" checked> sites:read</label>
+          <label class="check"><input type="checkbox" name="scope_sites_write" checked> sites:write</label>
+        </div>
+      </fieldset>
+      <button>Создать</button>
+    </form>
+  </div>
+  {{end}}
+{{end}}
+
+{{define "mcp"}}
+  <h2>MCP-клиенты</h2>
+  <div class="connection">
+    <label class="field">Адрес MCP-сервера
+      <input type="url" value="{{.MCPURL}}" readonly spellcheck="false">
+    </label>
+    <p class="muted">Укажите этот адрес в MCP-клиенте. Войдите в браузере, выберите аккаунт и подтвердите разрешения.</p>
+  </div>
+  {{if .Grants}}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Подключённые MCP-клиенты">
+    <table>
+      <thead><tr><th scope="col">Клиент</th><th scope="col">Разрешения</th><th scope="col">Подключён</th>{{if .CanRevokeGrant}}<th scope="col">Действие</th>{{end}}</tr></thead>
+      <tbody>
+        {{range .Grants}}
+        <tr>
+          <th scope="row">{{.ClientName}}<code class="cell-detail muted">{{.ClientID}}</code></th>
+          <td>{{range .Scopes}}<code class="scope">{{.}}</code>{{end}}</td>
+          <td>{{.CreatedAt.Format "2006-01-02"}}</td>
+          {{if $.CanRevokeGrant}}
+          <td>
+            <form method="post" action="/portal/grants/revoke">
+              {{template "account-fields" $}}
+              <input type="hidden" name="grant_id" value="{{.ID}}">
+              <button class="quiet">Отозвать</button>
+            </form>
+          </td>
+          {{end}}
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<p class="muted">Подключённых клиентов пока нет.</p>{{end}}
+{{end}}
+
+{{define "accounts"}}
+  <h2>Аккаунты</h2>
+  {{if .Accounts}}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Список аккаунтов">
+    <table>
+      <thead><tr><th scope="col">Аккаунт</th><th scope="col">Роль</th><th scope="col">Статус</th><th scope="col">Действия</th></tr></thead>
+      <tbody>
+        {{range .Accounts}}
+        <tr>
+          <th scope="row">{{.Name}}{{if .Current}}<span class="cell-detail muted">Выбран</span>{{end}}</th>
+          <td><span class="pill">{{.Role}}</span></td>
+          <td>{{if eq .Status "active"}}<span class="pill live">Активен</span>{{else}}<span class="pill">Заблокирован</span>{{end}}</td>
+          <td><div class="row">
+            {{if eq .Status "active"}}<a href="{{.URL}}">Открыть</a>{{end}}
+            {{if .CanBlock}}
+            <form method="post" action="/portal/accounts/status">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="account_id" value="{{.ID}}">
+              {{if eq .Status "active"}}
+              <button class="quiet" name="status" value="blocked">Заблокировать</button>
+              {{else}}
+              <button class="quiet" name="status" value="active">Разблокировать</button>
+              {{end}}
+            </form>
+            {{end}}
+          </div></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted account-note">Блокировка приостанавливает управление аккаунтом. Опубликованные сайты остаются доступны.</p>
+  {{else}}<p class="muted">У вас пока нет аккаунтов.</p>{{end}}
+  <div class="section-form">
+    <h3>Создать аккаунт</h3>
+    <form method="post" action="/portal/accounts" class="row fields">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label class="field">E-mail владельца <input type="email" name="email" autocomplete="off" maxlength="254" required></label>
+      <button>Создать</button>
+    </form>
+    {{if .CanInvite}}<p class="muted account-note">Если владелец ещё не зарегистрирован, портал покажет ссылку для приглашения.</p>{{end}}
+  </div>
+{{end}}
+
+{{define "invite-confirm"}}
+  <p>Для <strong>{{.Email}}</strong> будет создано приглашение с ролью <strong>{{.Role}}</strong>. Пользователь зарегистрируется по ссылке и получит доступ к аккаунту.</p>
+  <form method="post" action="/portal/members" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="account_id" value="{{.AccountID}}">
+    <input type="hidden" name="email" value="{{.Email}}">
+    <input type="hidden" name="role" value="{{.Role}}">
+    <button name="confirm_invite" value="yes">Создать приглашение</button>
+    <a href="{{.BackURL}}">Отмена</a>
+  </form>
+{{end}}
+
+{{define "invite-link"}}
+  <p>Отправьте ссылку пользователю <strong>{{.Email}}</strong> для доступа к аккаунту <strong>{{.AccountName}}</strong>.</p>
+  <label class="field">Ссылка для приглашения
+    <input id="invitation-link" type="url" value="{{.URL}}" readonly spellcheck="false">
+  </label>
+  <div class="row account-note">
+    <button type="button" data-copy-invitation hidden>Скопировать ссылку</button>
+    <span id="invitation-copy-status" class="muted" role="status"></span>
+  </div>
+  <p class="muted account-note">До принятия или истечения срока ссылку можно снова открыть во вкладке «Участники».</p>
+  <div class="row account-note"><a href="{{.MembersURL}}">К участникам</a><a href="{{.AccountsURL}}">К аккаунтам</a></div>
+{{end}}
+
+{{define "issued-token"}}
+  <p>Сохраните токен сейчас. Его значение показывается один раз.</p>
+  <p><code>{{.Token}}</code></p>
+  <p><a href="{{.BackURL}}">К токенам</a></p>
+{{end}}

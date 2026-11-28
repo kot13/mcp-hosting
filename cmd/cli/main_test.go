@@ -29,6 +29,22 @@ func runCLI(t *testing.T, environment map[string]string, args ...string) cliResu
 	return cliResult{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
 
+func TestInviteCreateRequiresInvitePolicy(t *testing.T) {
+	environment := map[string]string{"DATA_DIR": t.TempDir(), "ACCOUNT_REGISTRATION": "closed"}
+	args := []string{"invite", "create", "--email", "guest@example.com"}
+	closed := runCLI(t, environment, args...)
+	if closed.code == 0 || closed.stdout != "" {
+		t.Fatalf("invite command unexpectedly succeeded with closed registration, code = %d", closed.code)
+	}
+
+	environment["ACCOUNT_REGISTRATION"] = "invite"
+	issued := runCLI(t, environment, args...)
+	if issued.code != 0 || !strings.Contains(issued.stdout, "Registration link (shown once): ") ||
+		!strings.Contains(issued.stdout, "/portal/register?invite_code=inv_") {
+		t.Fatalf("invite command did not issue a code, exit code = %d", issued.code)
+	}
+}
+
 func TestBootstrapIsOneTimeAndCredentialsWork(t *testing.T) {
 	dir := t.TempDir()
 	environment := map[string]string{"DATA_DIR": dir}

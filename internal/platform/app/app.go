@@ -302,13 +302,14 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		}
 	}
 	mediaService, err := media.New(media.Config{
-		Manager:    siteDatabases,
-		SigningKey: mediaKey,
-		MaxBytes:   cfg.MediaMaxBytes,
-		QuotaBytes: cfg.MediaQuotaBytes,
-		UploadTTL:  cfg.MediaUploadTTL,
-		Logger:     logger,
-		Now:        now,
+		Manager:       siteDatabases,
+		SigningKey:    mediaKey,
+		MaxBytes:      cfg.MediaMaxBytes,
+		QuotaBytes:    cfg.MediaQuotaBytes,
+		UploadTTL:     cfg.MediaUploadTTL,
+		Logger:        logger,
+		Now:           now,
+		UploadAllowed: store.SiteAccountActive,
 	})
 	if err != nil {
 		_ = siteDatabases.Close()
@@ -350,7 +351,16 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 			return nil, fmt.Errorf("app: ensure mcp confirmation key: %w", err)
 		}
 	}
-	identityService := identity.New(store.DB(), now)
+	var inviteKey []byte
+	if migrationErr == nil {
+		inviteKey, err = invitationSigningKey(cfg.DataDir)
+		if err != nil {
+			_ = siteDatabases.Close()
+			_ = store.Close()
+			return nil, fmt.Errorf("app: open invitation signing key: %w", err)
+		}
+	}
+	identityService := identity.New(store.DB(), now, inviteKey)
 	oauthService, err := identity.NewOAuth(store.DB(), identity.OAuthConfig{
 		Issuer:    cfg.OAuthIssuer,
 		Resource:  cfg.OAuthResource,

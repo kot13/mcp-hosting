@@ -47,25 +47,57 @@ hosting bootstrap --json          # печатает admin-токен один �
 
 ## Локальная разработка
 
+Требуется только Go 1.26+ (CGO не нужен). Краткая версия — в
+[README](../README.md#локальный-запуск-из-исходников).
+
+### Сборка и первый запуск
+
 ```bash
 go build -o bin/hosting-server ./cmd/server
 go build -o bin/hosting ./cmd/cli
 
-export DATA_DIR="$PWD/data"
+export DATA_DIR="$PWD/data"             # локальный каталог, в .gitignore
 ./bin/hosting init
-./bin/hosting bootstrap --json          # один раз; сохраните token
-./bin/hosting-server                    # 127.0.0.1:8080, метрики 127.0.0.1:9090
+./bin/hosting bootstrap --json          # один раз; сохраните token и пароль портала
+./bin/hosting-server                    # HTTP 127.0.0.1:8080, operator/metrics 127.0.0.1:9090
+./bin/hosting healthcheck               # GET /readyz → ready
 ```
+
+`init` создаёт каталог данных и проверяет права на запись; миграции применяет
+`bootstrap`, он же создаёт installation admin и печатает admin-токен
+(`token_visible_once: true`) и credentials портала. Повторный `bootstrap`
+завершается с кодом 1, ничего не меняя.
+
+### Проверка, токен и сайт
 
 ```bash
-export DATA_DIR="$PWD/data"
+export HOSTING_API_URL=http://127.0.0.1:8080
+export HOSTING_API_TOKEN="<admin-токен из bootstrap>"
+
+./bin/hosting sites list --json                  # → []
 ./bin/hosting account create --name "Bike Store" --json
 ./bin/hosting token create --account acc_... --scope sites:read,sites:write --expires 720h --json
+
+# сайт создаётся через Management API (Host: localhost — management origin)
+curl -X POST -H "Host: localhost" -H "Authorization: Bearer $HOSTING_API_TOKEN" \
+  -H "Content-Type: application/json" -d '{"name":"Demo","slug":"demo"}' \
+  http://127.0.0.1:8080/management/v1/sites     # → site_...
+
 ./bin/hosting bundle validate ./my-site
-./bin/hosting deploy ./my-site --site site_... --api http://localhost:8080 --token "$TOKEN"
+./bin/hosting deploy ./my-site --site site_...
+curl -H "Host: demo.localhost" http://127.0.0.1:8080/
 ```
 
-Локальные origins: management `http://localhost:8080`, сайты
-`http://<slug>.localhost:8080`.
+- Management origin — `http://localhost:8080` / `127.0.0.1:8080` (другой `Host`
+  отклоняется, это default deny); сайты — `http://<slug>.localhost:8080`
+  (в URLs релиза порт — из `PUBLIC_PORT`); портал — `http://localhost:8080/portal`.
+- MCP: `http://localhost:8080/mcp` (OAuth 2.1 обязателен) или stdio-bridge
+  `./bin/hosting mcp serve --api http://127.0.0.1:8080` с `HOSTING_API_TOKEN`.
+- Локальный профиль: `TLS_ENABLE=0`, `PUBLIC_SCHEME=http`; остальные
+  переменные — [reference: конфигурация](reference.md#конфигурация).
+- Сброс: остановить `hosting-server` и удалить `data/`.
+- Сквозная проверка на чистом каталоге: `scripts/smoke-bare-metal.sh`
+  (собирает бинарники, поднимает сервер, публикует сайт, перезапускает);
+  unit/integration — `go test ./...`; перед PR — `scripts/ci.sh`.
 
 --- 

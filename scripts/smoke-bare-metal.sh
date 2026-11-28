@@ -98,6 +98,8 @@ export HOSTING_API_TOKEN="$ADMIN_TOKEN"
 log "reading the published site over HTTP"
 SITE_BODY="$(curl -sS --fail -H "Host: bare-metal.localhost" "http://127.0.0.1:$PORT/")"
 grep -q 'bare metal works' <<<"$SITE_BODY" || fail "site body did not contain expected content"
+SITE_LIST="$("$WORK/hosting" sites list --json)"
+grep -q '"status": "published"' <<<"$SITE_LIST" || fail "CLI did not show the published site"
 
 log "restarting the server to prove persistence"
 kill "$SERVER_PID" 2>/dev/null || true

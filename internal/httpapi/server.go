@@ -174,6 +174,8 @@ func New(deps Deps) (*Server, error) {
 		{Method: http.MethodPost, Pattern: "/portal/members", Description: "Add an account member."},
 		{Method: http.MethodPost, Pattern: "/portal/members/role", Description: "Change a member role."},
 		{Method: http.MethodPost, Pattern: "/portal/accounts", Description: "Create an account."},
+		{Method: http.MethodPost, Pattern: "/portal/accounts/status", Description: "Block or unblock account management access."},
+		{Method: http.MethodGet, Pattern: "/portal/invitations", Description: "Show a pending account invitation link."},
 	}
 	return s, nil
 }
@@ -261,6 +263,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /portal/members", s.managementPublic(s.handlePortalAddMember))
 	mux.Handle("POST /portal/members/role", s.managementPublic(s.handlePortalSetRole))
 	mux.Handle("POST /portal/accounts", s.managementPublic(s.handlePortalCreateAccount))
+	mux.Handle("POST /portal/accounts/status", s.managementPublic(s.handlePortalAccountStatus))
+	mux.Handle("GET /portal/invitations", s.managementPublic(s.handlePortalInvitation))
 	mux.Handle(deploy.PreviewPathPrefix, s.previewHandler())
 	mux.Handle("/", http.HandlerFunc(s.handleFallback))
 

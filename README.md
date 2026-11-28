@@ -61,9 +61,55 @@
 Локальная проверка перед PR — `go test ./...` (unit + интеграционные) и
 `scripts/ci.sh` (gofmt, vet, race, govulncheck, release gates).
 
-## Как быстро запустить
+## Локальный запуск (из исходников)
 
-### Bare-metal (рекомендуется)
+Нужен только Go 1.26+ (CGO не требуется); Node/npm и базы данных нет.
+
+```bash
+git clone <repo> && cd mcp-hosting
+go build -o bin/hosting-server ./cmd/server
+go build -o bin/hosting        ./cmd/cli
+
+export DATA_DIR="$PWD/data"                 # каталог данных (в .gitignore)
+./bin/hosting init                          # создаёт каталог данных
+./bin/hosting bootstrap --json              # один раз: миграции + admin-токен и пароль портала
+./bin/hosting-server &                      # HTTP 127.0.0.1:8080, метрики 127.0.0.1:9090
+./bin/hosting healthcheck                   # GET http://127.0.0.1:8080/readyz → ready
+```
+
+Дальше — публикация сайта и MCP:
+
+```bash
+export HOSTING_API_URL=http://127.0.0.1:8080 HOSTING_API_TOKEN="<admin-токен>"
+
+mkdir -p my-site/public
+printf '{"schema_version":1,"name":"Demo","public_dir":"public"}' > my-site/manifest.json
+echo '<!doctype html><html><head><title>demo</title></head><body><h1>demo works</h1></body></html>' \
+  > my-site/public/index.html
+
+./bin/hosting sites list --json             # пустой список
+curl -X POST -H "Host: localhost" -H "Authorization: Bearer $HOSTING_API_TOKEN" \
+  -H "Content-Type: application/json" -d '{"name":"Demo","slug":"demo"}' \
+  http://127.0.0.1:8080/management/v1/sites # → site_...
+
+./bin/hosting bundle validate my-site
+./bin/hosting deploy my-site --site site_...
+curl -H "Host: demo.localhost" http://127.0.0.1:8080/
+```
+
+- Local origins: management — `http://localhost:8080` (запросы требуют
+  `Host: localhost`/`127.0.0.1`), сайты — `http://<slug>.localhost:8080`,
+  Account Portal — `http://localhost:8080/portal`.
+- MCP: endpoint `http://localhost:8080/mcp` (OAuth обязателен), либо stdio-bridge
+  `./bin/hosting mcp serve --api http://127.0.0.1:8080` с `HOSTING_API_TOKEN`.
+- TLS в локальном профиле выключен (`TLS_ENABLE=0`, `PUBLIC_SCHEME=http`);
+  остальные переменные — [docs/reference.md](./docs/reference.md#конфигурация).
+- Сброс окружения: остановить сервер и удалить `data/`.
+- Сквозная проверка двух бинарников на чистом каталоге (build → bootstrap →
+  deploy → restart): `scripts/smoke-bare-metal.sh`; тесты — `go test ./...`.
+- Перед PR: `scripts/ci.sh` (gofmt, vet, race, govulncheck, release gates).
+
+### Bare-metal (рекомендуется для продакшена)
 
 Два бинарника и каталог данных:
 

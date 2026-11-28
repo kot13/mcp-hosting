@@ -2184,6 +2184,19 @@
       "get": {
         "operationId": "portalDashboard",
         "summary": "Account Portal: accounts, sites, tokens, MCP clients and members.",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "description": "Selected account ID from the signed-in user's memberships.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "tab",
+            "in": "query",
+            "schema": { "type": "string", "enum": ["sites", "members", "tokens", "mcp", "accounts"] }
+          }
+        ],
         "security": [
           {
             "portalSession": []
@@ -2262,7 +2275,7 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "HTML page or redirect.",
+            "description": "Registration form with an invite field when required.",
             "content": {
               "text/html": {
                 "schema": {
@@ -2270,8 +2283,22 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "Registration is closed."
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "invite_code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional invitation code supplied in a link."
+          }
+        ]
       },
       "post": {
         "operationId": "portalRegister",
@@ -2282,7 +2309,28 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": [
+                  "email",
+                  "password"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 12
+                  },
+                  "invite_code": {
+                    "type": "string",
+                    "description": "Required in invite mode."
+                  }
+                }
               }
             }
           }
@@ -2291,8 +2339,11 @@
           "302": {
             "description": "Session cookie and redirect."
           },
+          "400": {
+            "description": "Invalid registration form."
+          },
           "403": {
-            "description": "HTML page or redirect.",
+            "description": "Registration is closed or a valid invitation is required.",
             "content": {
               "text/html": {
                 "schema": {
@@ -2300,6 +2351,9 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The existing user could not sign in to accept the invitation."
           }
         }
       }
@@ -2313,9 +2367,24 @@
             "portalSession": []
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": ["csrf"],
+                "properties": { "csrf": { "type": "string" } }
+              }
+            }
+          }
+        },
         "responses": {
           "302": {
             "description": "Redirect to login."
+          },
+          "400": {
+            "description": "Invalid or missing CSRF token."
           }
         }
       }
@@ -2438,7 +2507,7 @@
     "/portal/members": {
       "post": {
         "operationId": "portalAddMember",
-        "summary": "Add an account member (role admin+).",
+        "summary": "Add an existing user or issue a confirmed invitation (role admin+).",
         "security": [
           {
             "portalSession": []
@@ -2449,24 +2518,47 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": [
+                  "account_id",
+                  "email",
+                  "role",
+                  "csrf"
+                ],
+                "properties": {
+                  "account_id": {
+                    "type": "string"
+                  },
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  },
+                  "role": {
+                    "type": "string"
+                  },
+                  "csrf": {
+                    "type": "string"
+                  },
+                  "confirm_invite": {
+                    "const": "yes"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
+          "200": {
+            "description": "Confirm the invitation for an unregistered user."
+          },
           "302": {
-            "description": "Redirect back."
+            "description": "Open the members tab or the created invitation."
+          },
+          "400": {
+            "description": "Invalid form, role or CSRF token."
           },
           "403": {
-            "description": "HTML page or redirect.",
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
+            "description": "Insufficient access or registration is closed."
           }
         }
       }
@@ -2510,7 +2602,7 @@
     "/portal/accounts": {
       "post": {
         "operationId": "portalCreateAccount",
-        "summary": "Create an account owned by the user.",
+        "summary": "Create an account with the specified email as an owner or invite that owner to register.",
         "security": [
           {
             "portalSession": []
@@ -2521,17 +2613,33 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": [
+                  "email",
+                  "csrf"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  },
+                  "csrf": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
           "302": {
-            "description": "Redirect back."
+            "description": "Open the accounts tab or the created invitation."
+          },
+          "400": {
+            "description": "Invalid email, CSRF token or account name conflict."
           },
           "403": {
-            "description": "HTML page or redirect.",
+            "description": "Registration is closed and the requested owner has no user account.",
             "content": {
               "text/html": {
                 "schema": {
@@ -2539,6 +2647,101 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/portal/accounts/status": {
+      "post": {
+        "operationId": "portalSetAccountStatus",
+        "summary": "Block or unblock account management (owner only).",
+        "security": [
+          {
+            "portalSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "account_id",
+                  "status",
+                  "csrf"
+                ],
+                "properties": {
+                  "account_id": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "active",
+                      "blocked"
+                    ]
+                  },
+                  "csrf": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "302": {
+            "description": "Open the accounts tab."
+          },
+          "400": {
+            "description": "Invalid form or CSRF token."
+          },
+          "403": {
+            "description": "The caller cannot change this account's status."
+          }
+        }
+      }
+    },
+    "/portal/invitations": {
+      "get": {
+        "operationId": "portalInvitationLink",
+        "summary": "Show the link for a pending account invitation (role admin+).",
+        "security": [
+          {
+            "portalSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTML page with the invitation link."
+          },
+          "302": {
+            "description": "Redirect to login."
+          },
+          "403": {
+            "description": "Invitation management is unavailable to the caller."
+          },
+          "404": {
+            "description": "The invitation is unavailable."
           }
         }
       }

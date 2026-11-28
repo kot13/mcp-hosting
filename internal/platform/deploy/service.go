@@ -49,6 +49,7 @@ var (
 // Store is the persistence port of the deployment service.
 type Store interface {
 	GetSite(ctx context.Context, id string) (model.Site, error)
+	SiteAccountActive(ctx context.Context, siteID string) (bool, error)
 	SiteBySlug(ctx context.Context, slug string) (model.Site, error)
 	ListSites(ctx context.Context, accountID string, all bool) ([]model.Site, error)
 	PatchSiteReleasePointers(ctx context.Context, siteID, activeID, previousID string, now time.Time) error
@@ -320,6 +321,9 @@ func (s *Service) Upload(ctx context.Context, uploadToken string, body io.Reader
 	hash := sha256.Sum256([]byte(token))
 	dep, err := s.store.FindDeploymentByUploadToken(ctx, hash[:])
 	if err != nil {
+		return model.Deployment{}, ErrUploadExpired
+	}
+	if active, err := s.store.SiteAccountActive(ctx, dep.SiteID); err != nil || !active {
 		return model.Deployment{}, ErrUploadExpired
 	}
 	now := s.now().UTC()

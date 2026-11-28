@@ -42,6 +42,8 @@ type Config struct {
 	UploadTTL  time.Duration
 	Logger     *slog.Logger
 	Now        func() time.Time
+	// UploadAllowed checks whether the site still accepts management uploads.
+	UploadAllowed func(context.Context, string) (bool, error)
 }
 
 // AllowedMIME lists the accepted media types. SVG and active content are absent
@@ -171,6 +173,11 @@ func (s *Service) Upload(ctx context.Context, token string, body io.Reader) (Obj
 	claim, err := s.verify(token)
 	if err != nil {
 		return Object{}, err
+	}
+	if s.cfg.UploadAllowed != nil {
+		if allowed, err := s.cfg.UploadAllowed(ctx, claim.SiteID); err != nil || !allowed {
+			return Object{}, ErrTokenInvalid
+		}
 	}
 	handle, err := s.acquire(ctx, claim.SiteID)
 	if err != nil {

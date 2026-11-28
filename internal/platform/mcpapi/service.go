@@ -429,7 +429,7 @@ func (s *Service) siteDTO(ctx context.Context, site model.Site) map[string]any {
 		"id":            site.ID,
 		"slug":          site.Slug,
 		"name":          site.Name,
-		"status":        site.Status,
+		"status":        site.PublicationStatus(),
 		"account_id":    site.AccountID,
 		"created_at":    site.CreatedAt.UTC().Format(time.RFC3339),
 		"updated_at":    site.UpdatedAt.UTC().Format(time.RFC3339),
@@ -437,7 +437,6 @@ func (s *Service) siteDTO(ctx context.Context, site model.Site) map[string]any {
 	}
 	if site.ActiveDeploymentID != "" {
 		out["active_deployment_id"] = site.ActiveDeploymentID
-		out["status"] = model.SiteStatusPublished
 	}
 	if site.PreviousDeploymentID != "" {
 		out["previous_deployment_id"] = site.PreviousDeploymentID
