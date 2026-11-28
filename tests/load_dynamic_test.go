@@ -77,6 +77,7 @@ func TestLoadDynamicPages(t *testing.T) {
 	}
 
 	var requests, failures, status5xx, status429 atomic.Int64
+	var sitemapHits, sitemapFailures atomic.Int64
 	var statusMu sync.Mutex
 	statusCodes := map[int]int{}
 	var latencyMu sync.Mutex
@@ -107,8 +108,12 @@ func TestLoadDynamicPages(t *testing.T) {
 				path = fmt.Sprintf("/catalog/?page=%d", 1+rnd%5)
 			case b < 75:
 				path = fmt.Sprintf("/products/p-%04d/", rnd%uint64(productsOr(products)))
-			case b < 95:
+			case b < 93:
 				path = fmt.Sprintf("/categories/c-%03d/", rnd%uint64(categories))
+			case b < 97:
+				// The merged sitemap enumerates every product and category, so
+				// it is the heaviest dynamic endpoint (A010-17).
+				path = "/sitemap.xml"
 			default:
 				path = "/"
 			}
@@ -141,6 +146,15 @@ func TestLoadDynamicPages(t *testing.T) {
 				status5xx.Add(1)
 			case resp.StatusCode >= 400:
 				failures.Add(1)
+			}
+			if path == "/sitemap.xml" {
+				if resp.StatusCode != http.StatusOK {
+					// A sitemap that answers 503 under load is the failure mode
+					// this scenario exists to catch.
+					sitemapFailures.Add(1)
+				} else {
+					sitemapHits.Add(1)
+				}
 			}
 			latencyMu.Lock()
 			latencies = append(latencies, elapsed)
@@ -265,12 +279,13 @@ func TestLoadDynamicPages(t *testing.T) {
 		"workload": map[string]any{
 			"concurrency": concurrency, "attackers": 2, "writers": 1,
 			"duration_seconds": int(duration.Seconds()), "warmup_seconds": warmupSeconds,
-			"mix": "40% catalog(page), 35% product, 20% category, 5% home; 25% HEAD; plus attacker + writer",
+			"mix": "40% catalog(page), 35% product, ~16% category, 4% sitemap, 5% home; 25% HEAD; plus attacker + writer",
 		},
 		"results": map[string]any{
 			"requests": requests.Load(), "rps": float64(requests.Load()) / duration.Seconds(),
 			"failures_client_4xx": failures.Load(), "http_429": status429.Load(), "http_5xx": status5xx.Load(),
 			"p50_ms": percentile(0.50), "p95_ms": percentile(0.95), "p99_ms": percentile(0.99),
+			"sitemap_ok": sitemapHits.Load(), "sitemap_failed": sitemapFailures.Load(),
 		},
 		"status_codes": statusCodesSnapshot(&statusMu, statusCodes),
 		"sqlite": map[string]any{
@@ -285,6 +300,9 @@ func TestLoadDynamicPages(t *testing.T) {
 	t.Logf("DYN_BENCH_RESULT %s", encoded)
 	if path := os.Getenv("LOAD_REPORT"); path != "" {
 		_ = os.WriteFile(path, append(encoded, '\n'), 0o600)
+	}
+	if sitemapFailures.Load() > 0 {
+		t.Fatalf("the merged sitemap failed %d times under load (A010-17)", sitemapFailures.Load())
 	}
 	if status5xx.Load() > 0 {
 		t.Logf("SERVER LOGS:\n%s", h.logBuf.String())
