@@ -104,9 +104,33 @@ const MaxBackendLimit = 100
 const MaxPageOffset = 10000
 
 // ErrSitemapLimitExceeded signals the sitemap enumeration reached its bounded
-// row limit without terminating (FR-277): the caller must return 503, never a
+// budget without terminating (FR-277): the caller must return 503, never a
 // partial 200.
 var ErrSitemapLimitExceeded = errors.New("resolver: sitemap limit exceeded")
+
+// SitemapBudget is the shared enumeration budget for one sitemap document.
+// Routes contribute in sequence and draw from the same rows/URLs counters, so a
+// release with many enumerable routes cannot exceed the operator limit by
+// adding routes (FR-277: one budget, 503 on overflow).
+type SitemapBudget struct {
+	// MaxRows bounds records inspected across all routes.
+	MaxRows int
+	// MaxURLs bounds URLs emitted across all routes, including literal and
+	// static ones the caller adds.
+	MaxURLs int
+	Rows    int
+	URLs    int
+}
+
+// ChargeURLs accounts URLs produced outside the iterator (static pages and
+// literal routes) against the same budget.
+func (b *SitemapBudget) ChargeURLs(n int) error {
+	b.URLs += n
+	if b.URLs > b.MaxURLs {
+		return ErrSitemapLimitExceeded
+	}
+	return nil
+}
 
 // IterateResult is the outcome of a dynamic sitemap enumeration.
 type IterateResult struct {
@@ -118,9 +142,12 @@ type IterateResult struct {
 // SitemapURLs enumerates canonical URLs for a parameterized dynamic route using
 // the stable-id keyset iterator (FR-258, FR-276, FR-277). It applies the same
 // predicate, projection and public policy as SSR lookup, never doing a full SSR
-// per record. maxURLs bounds the returned count; exceeding the internal row
-// budget returns ErrSitemapLimitExceeded.
-func (e *Evaluator) SitemapURLs(ctx context.Context, sc SiteContext, route *routes.Route, maxURLs int) (IterateResult, error) {
+// per record. The route draws from the shared budget; exhausting it returns
+// ErrSitemapLimitExceeded, never a truncated result.
+func (e *Evaluator) SitemapURLs(ctx context.Context, sc SiteContext, route *routes.Route, budget *SitemapBudget) (IterateResult, error) {
+	if budget == nil {
+		return IterateResult{}, errors.New("resolver: sitemap requires a budget")
+	}
 	if route.Sitemap == nil || !route.Sitemap.IsObject {
 		return IterateResult{}, nil
 	}
@@ -149,9 +176,8 @@ func (e *Evaluator) SitemapURLs(ctx context.Context, sc SiteContext, route *rout
 
 	const chunkSize = 100
 	afterID := ""
-	urls := make([]string, 0, maxURLs)
+	urls := make([]string, 0)
 	seen := map[string]struct{}{}
-	rows := 0
 
 	for {
 		records, err := e.backend.ListKeyset(ctx, sc.SiteID, src.Collection, literalFilters, afterID, chunkSize)
@@ -163,8 +189,8 @@ func (e *Evaluator) SitemapURLs(ctx context.Context, sc SiteContext, route *rout
 		}
 		afterID = records[len(records)-1].ID
 		for _, rec := range records {
-			rows++
-			if rows > e.maxRows {
+			budget.Rows++
+			if budget.Rows > budget.MaxRows {
 				return IterateResult{}, ErrSitemapLimitExceeded
 			}
 			path, ok := buildSitemapPath(route.Path, spec.Params, rec.Values)
@@ -175,11 +201,14 @@ func (e *Evaluator) SitemapURLs(ctx context.Context, sc SiteContext, route *rout
 			if _, dup := seen[full]; dup {
 				continue
 			}
+			// Exceed the limit explicitly: returning the so-far URLs with a nil
+			// error was a silently truncated document served as 200.
+			budget.URLs++
+			if budget.URLs > budget.MaxURLs {
+				return IterateResult{}, ErrSitemapLimitExceeded
+			}
 			seen[full] = struct{}{}
 			urls = append(urls, full)
-			if len(urls) >= maxURLs {
-				return IterateResult{URLs: urls}, nil
-			}
 		}
 		if len(records) < chunkSize {
 			break

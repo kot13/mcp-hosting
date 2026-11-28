@@ -301,7 +301,7 @@ func TestSitemapURLs(t *testing.T) {
 
 	sc := baseContext()
 	sc.BaseURL = "https://store.example"
-	res, err := e.SitemapURLs(context.Background(), sc, route, 100)
+	res, err := e.SitemapURLs(context.Background(), sc, route, sitemapBudget(100))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestSitemapURLsSkipsInvalidSlug(t *testing.T) {
 
 	sc := baseContext()
 	sc.BaseURL = "https://store.example"
-	res, err := e.SitemapURLs(context.Background(), sc, route, 100)
+	res, err := e.SitemapURLs(context.Background(), sc, route, sitemapBudget(100))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,4 +561,56 @@ func TestPageOutOfRangeIsBadRequest(t *testing.T) {
 			t.Fatalf("page %d: err = %v, want ErrBadRequest", page, err)
 		}
 	}
+}
+
+func sitemapBudget(max int) *SitemapBudget {
+	return &SitemapBudget{MaxRows: max, MaxURLs: max}
+}
+
+// Review R4 (spec 010 P1): exceeding the URL limit must be reported, not
+// returned as a shorter list with a nil error — that produced a silently
+// truncated sitemap served with 200.
+func TestSitemapOverflowIsReported(t *testing.T) {
+	e := New(newCatalogBackend(), 500)
+	route := parseRoute(t, `{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"product","path":"/products/{slug}/","template":"pages/product.html","queries":{"product":{"collection":"products","mode":"one","fields":["id","slug","title"],"filter":{"slug":{"from":"route.slug"}},"required":true}},"sitemap":{"query":"product","params":{"slug":"slug"}}}]}`)
+	sc := baseContext()
+	sc.BaseURL = "https://store.example"
+
+	// 3 products under the limit.
+	res, err := e.SitemapURLs(context.Background(), sc, route, sitemapBudget(10))
+	if err != nil || len(res.URLs) != 3 {
+		t.Fatalf("under limit: %v (%d urls)", err, len(res.URLs))
+	}
+	// Two would already be a truncated document: report the overflow.
+	if _, err := e.SitemapURLs(context.Background(), sc, route, sitemapBudget(2)); !errors.Is(err, ErrSitemapLimitExceeded) {
+		t.Fatalf("overflow err = %v, want ErrSitemapLimitExceeded", err)
+	}
+	// An exhausted row budget is reported too.
+	exhausted := &SitemapBudget{MaxRows: 1, MaxURLs: 10, Rows: 1}
+	if _, err := e.SitemapURLs(context.Background(), sc, route, exhausted); !errors.Is(err, ErrSitemapLimitExceeded) {
+		t.Fatalf("row overflow err = %v, want ErrSitemapLimitExceeded", err)
+	}
+}
+
+// Review R4: routes share one budget, so adding routes cannot exceed the limit.
+func TestSitemapBudgetIsSharedAcrossRoutes(t *testing.T) {
+	e := New(newCatalogBackend(), 500)
+	template := `{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"NAME","path":"/NAME/{slug}/","template":"pages/product.html","queries":{"product":{"collection":"products","mode":"one","fields":["id","slug","title"],"filter":{"slug":{"from":"route.slug"}},"required":true}},"sitemap":{"query":"product","params":{"slug":"slug"}}}]}`
+	first := parseRoute(t, templateWithName(template, "a"))
+	second := parseRoute(t, templateWithName(template, "b"))
+	sc := baseContext()
+	sc.BaseURL = "https://store.example"
+
+	budget := sitemapBudget(5)
+	if _, err := e.SitemapURLs(context.Background(), sc, first, budget); err != nil {
+		t.Fatalf("first route: %v", err)
+	}
+	// The first route used 3 of 5; the second may only add 2 more.
+	if _, err := e.SitemapURLs(context.Background(), sc, second, budget); !errors.Is(err, ErrSitemapLimitExceeded) {
+		t.Fatalf("second route err = %v, want ErrSitemapLimitExceeded", err)
+	}
+}
+
+func templateWithName(doc, name string) string {
+	return strings.ReplaceAll(doc, "NAME", name)
 }

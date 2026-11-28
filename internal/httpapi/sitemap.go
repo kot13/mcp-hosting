@@ -68,6 +68,10 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 	defer closeBackend()
 	evaluator := resolver.New(backend, limits.SitemapMaxURLs)
 
+	// One budget for the whole document (FR-277): every route, and the static
+	// and literal entries charged below, draw from it.
+	budget := &resolver.SitemapBudget{MaxRows: limits.SitemapMaxURLs, MaxURLs: limits.SitemapMaxURLs}
+
 	var dynamicURLs []string
 	for _, rt := range enumerable {
 		sc := resolver.SiteContext{
@@ -79,26 +83,35 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 			Path:      rt.Path,
 			Preview:   false,
 		}
-		result, iterErr := evaluator.SitemapURLs(ctx, sc, rt, limits.SitemapMaxURLs)
+		result, iterErr := evaluator.SitemapURLs(ctx, sc, rt, budget)
 		if iterErr != nil {
 			if errors.Is(iterErr, resolver.ErrSitemapLimitExceeded) {
 				// Overflow is a diagnostic 503, never a silently truncated 200.
 				s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
 				return true
 			}
+			// The merged document is the only correct answer; falling back to the
+			// static file would serve a partial sitemap with 200.
 			logDynamicFailure(s.deps.Logger, dynamicFailure{
 				Event: eventSitemapFailed, RequestID: requestIDFrom(r.Context()),
 				SiteID: release.SiteID, ReleaseID: release.DeploymentID, Route: rt.Name, Error: iterErr, StatusClass: "5xx",
 			})
-			return false
+			s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
+			return true
 		}
 		dynamicURLs = append(dynamicURLs, result.URLs...)
 	}
 
 	// Static pages and literal routes are part of the same document: dropping
-	// them would replace a complete sitemap with a partial one (FR-276).
-	body, err := mergeSitemap(baseURL, s.readStaticSitemap(release), dynamicURLs,
-		literalSitemapURLs(baseURL, &site.routesDoc))
+	// them would replace a complete sitemap with a partial one (FR-276). They
+	// are charged against the same budget before the document is built.
+	staticXML := s.readStaticSitemap(release)
+	literal := literalSitemapURLs(baseURL, &site.routesDoc)
+	if err := budget.ChargeURLs(len(literal) + countSitemapLocs(staticXML)); err != nil {
+		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
+		return true
+	}
+	body, err := mergeSitemap(baseURL, staticXML, dynamicURLs, literal)
 	if err != nil {
 		logDynamicFailure(s.deps.Logger, dynamicFailure{
 			Event: eventSitemapMerge, RequestID: requestIDFrom(r.Context()),
@@ -227,3 +240,20 @@ func staticSitemapExists(release *deploy.Release) bool {
 }
 
 var _ = context.Background
+
+// countSitemapLocs counts <loc> entries of a static sitemap. A malformed
+// document counts as zero here and is reported by mergeSitemap.
+func countSitemapLocs(staticXML string) int {
+	if strings.TrimSpace(staticXML) == "" {
+		return 0
+	}
+	var doc struct {
+		URLs []struct {
+			Loc string `xml:"loc"`
+		} `xml:"url"`
+	}
+	if err := xml.Unmarshal([]byte(staticXML), &doc); err != nil {
+		return 0
+	}
+	return len(doc.URLs)
+}
