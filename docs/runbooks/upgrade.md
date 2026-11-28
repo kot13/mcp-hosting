@@ -22,7 +22,7 @@ systemd (ADR-0030). См. [bare-metal.md](bare-metal.md).
 2. Скачать release bundle нужной версии и проверить контрольную сумму:
 
    ```bash
-   VERSION=0.1.6
+   VERSION=0.1.7
    ARCH=amd64   # или arm64
    cd /tmp
    curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
@@ -65,6 +65,12 @@ systemd (ADR-0030). См. [bare-metal.md](bare-metal.md).
 
    `doctor` не должен показывать `migration_error`; `bootstrapped=true`. Проверить
    публичный сайт, форму и MCP `get_capabilities`.
+
+   0.1.7 не добавляет миграций: достаточно заменить оба бинарника и
+   перезапустить сервис. В 0.1.7 формы учитывают квоту Site DB (при нехватке
+   места — `503` с причиной `site_storage_quota_exceeded`), а публичный Data
+   API применяет серверный `where` ко всем чтениям; поведение сайтов с
+   корректными политиками доступа не меняется.
 
    Обновление с 0.1.1 на 0.1.2 добавляет миграцию `0006`. Перед шагом 4
    проверьте, что ни у одного сайта нет нескольких `active` доменов (ADR-0032):

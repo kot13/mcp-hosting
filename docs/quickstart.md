@@ -15,8 +15,8 @@ runbooks по эксплуатации — в [runbooks/](runbooks/).
 `hosting-server` и `hosting` плюс каталог данных.
 
 ```bash
-# Скачать релиз (пример v0.1.6, amd64)
-VERSION=0.1.6; ARCH=amd64
+# Скачать релиз (пример v0.1.7, amd64)
+VERSION=0.1.7; ARCH=amd64
 curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
   "https://github.com/<owner>/<repo>/releases/download/v${VERSION}/mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz"
 sha256sum -c "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz.sha256"

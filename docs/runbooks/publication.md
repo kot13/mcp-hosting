@@ -33,7 +33,7 @@ TLS терминирует сам сервис: CertMagic внутри `hosting-
 скачайте архив под вашу архитектуру (amd64):
 
 ```bash
-VERSION=0.1.6
+VERSION=0.1.7
 ARCH=amd64   # или arm64
 curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
   "https://github.com/kot13/mcp-hosting/releases/download/v${VERSION}/mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz"
