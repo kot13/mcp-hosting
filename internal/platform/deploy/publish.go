@@ -392,7 +392,12 @@ func (s *Service) releaseFor(dep model.Deployment) (*Release, error) {
 	if err != nil {
 		return nil, ErrIntegrity
 	}
-	if dep.FilesChecksum != "" && checksum != dep.FilesChecksum {
+	// The recorded checksum also covers the integrity manifest.
+	manifestHash, _, hashErr := hashFile(filepath.Join(releaseDir, integrityManifestFilename))
+	if hashErr != nil {
+		return nil, ErrIntegrity
+	}
+	if dep.FilesChecksum != "" && sha256OfChecksum(checksum, manifestHash) != dep.FilesChecksum {
 		return nil, ErrIntegrity
 	}
 	var manifest bundle.Manifest
@@ -414,7 +419,14 @@ func (s *Service) releaseFor(dep model.Deployment) (*Release, error) {
 	// the public files (FR-246). Absence of backend.routes means a static
 	// release: no templates register is built.
 	if manifest.Backend != nil && strings.TrimSpace(manifest.Backend.Routes) != "" {
-		templateRecord, err := readTemplateIndex(releaseDir)
+		integrity, err := readIntegrityManifest(releaseDir)
+		if err != nil {
+			return nil, err
+		}
+		if !integrity.Dynamic {
+			return nil, fmt.Errorf("%w: integrity manifest disagrees with the release manifest", ErrIntegrity)
+		}
+		templateRecord, err := readTemplateIndex(releaseDir, integrity.TemplateCount)
 		if err != nil {
 			return nil, err
 		}
@@ -450,18 +462,38 @@ func (s *Service) verifyRelease(dep model.Deployment) error {
 	if err != nil {
 		return err
 	}
-	if dep.FilesChecksum != "" && checksum != dep.FilesChecksum {
+	// The integrity manifest is the authority for the private part of a release:
+	// it says whether routes.json must be present and what its hash is, so a
+	// missing declaration can no longer be read as "static release". Its hash is
+	// folded into the recorded checksum.
+	integrity, err := readIntegrityManifest(releaseDir)
+	if err != nil {
+		return err
+	}
+	manifestHash, _, hashErr := hashFile(filepath.Join(releaseDir, integrityManifestFilename))
+	if hashErr != nil {
+		return fmt.Errorf("%w: integrity manifest is unreadable", ErrIntegrity)
+	}
+	if dep.FilesChecksum != "" && sha256OfChecksum(checksum, manifestHash) != dep.FilesChecksum {
 		return ErrIntegrity
 	}
-	// A dynamic release may satisfy the home-page requirement with a "/" route.
 	routesRoot := false
-	dynamic := false
 	routes, err := readReleaseRoutes(releaseDir)
 	if err != nil {
 		return err
 	}
+	if integrity.Dynamic {
+		hash, size, hashErr := hashFile(filepath.Join(releaseDir, releaseRoutesFilename))
+		if hashErr != nil {
+			return fmt.Errorf("%w: routes declaration is missing", ErrIntegrity)
+		}
+		if hash != integrity.RoutesHash || size != integrity.RoutesSize {
+			return fmt.Errorf("%w: routes declaration does not match the integrity manifest", ErrIntegrity)
+		}
+	} else if len(routes) > 0 {
+		return fmt.Errorf("%w: a static release carries a routes declaration", ErrIntegrity)
+	}
 	if len(routes) > 0 {
-		dynamic = true
 		if !json.Valid(routes) {
 			// A declaration we cannot parse would silently change the home-page
 			// rule and drop the dynamic pages: treat it as corruption (F5).
@@ -483,8 +515,15 @@ func (s *Service) verifyRelease(dep model.Deployment) error {
 	if err := bundle.VerifyDynamicRelease(publicDir, index, routesRoot); err != nil {
 		return err
 	}
-	if dynamic {
-		recorded, err := readTemplateIndex(releaseDir)
+	if integrity.TemplateCount > 0 {
+		indexHash, _, hashErr := hashFile(filepath.Join(releaseDir, templateIndexFilename))
+		if hashErr != nil {
+			return fmt.Errorf("%w: template index is missing", ErrIntegrity)
+		}
+		if indexHash != integrity.TemplatesHash {
+			return fmt.Errorf("%w: template index does not match the integrity manifest", ErrIntegrity)
+		}
+		recorded, err := readTemplateIndex(releaseDir, integrity.TemplateCount)
 		if err != nil {
 			return err
 		}
@@ -524,6 +563,66 @@ func readReleaseRoutesFile(releaseDir string) ([]byte, error) {
 
 // templateIndexFilename records the sha256 of every materialized template.
 const templateIndexFilename = "templates.json"
+
+// integrityManifestFilename records the private, non-public part of a release:
+// the routes declaration and the template index. It is the authority for what a
+// dynamic release must contain, so a missing routes.json cannot be mistaken for
+// a static release and a missing index cannot skip verification (F5/R5).
+const integrityManifestFilename = "integrity.json"
+
+// releaseIntegrity is the recorded integrity manifest of one release.
+type releaseIntegrity struct {
+	Version int `json:"version"`
+	// Dynamic reports whether the release declared dynamic routes.
+	Dynamic bool `json:"dynamic"`
+	// RoutesHash is the sha256 of routes.json, empty for a static release.
+	RoutesHash string `json:"routes_sha256,omitempty"`
+	// RoutesSize is the recorded size of routes.json.
+	RoutesSize int64 `json:"routes_size,omitempty"`
+	// TemplatesHash is the sha256 of templates.json, empty when the release
+	// carries no templates.
+	TemplatesHash string `json:"templates_sha256,omitempty"`
+	// TemplateCount is the number of templates the release must contain.
+	TemplateCount int `json:"template_count,omitempty"`
+}
+
+// writeIntegrityManifest records the integrity manifest and returns its hash.
+func writeIntegrityManifest(releaseDir string, integrity releaseIntegrity) (string, error) {
+	integrity.Version = 1
+	payload, err := json.Marshal(integrity)
+	if err != nil {
+		return "", fmt.Errorf("deploy: encode integrity manifest: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(releaseDir, integrityManifestFilename), payload, 0o640); err != nil {
+		return "", fmt.Errorf("deploy: write integrity manifest: %w", err)
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// readIntegrityManifest loads the recorded integrity manifest. A release
+// without one is not a release this build produced.
+func readIntegrityManifest(releaseDir string) (releaseIntegrity, error) {
+	payload, err := os.ReadFile(filepath.Join(releaseDir, integrityManifestFilename))
+	if err != nil {
+		return releaseIntegrity{}, fmt.Errorf("%w: integrity manifest is missing", ErrIntegrity)
+	}
+	var integrity releaseIntegrity
+	if err := json.Unmarshal(payload, &integrity); err != nil || integrity.Version != 1 {
+		return releaseIntegrity{}, fmt.Errorf("%w: integrity manifest is malformed", ErrIntegrity)
+	}
+	return integrity, nil
+}
+
+// hashFile returns the sha256 and size of a release file.
+func hashFile(path string) (string, int64, error) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return "", 0, err
+	}
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:]), int64(len(body)), nil
+}
 
 // templateHashes computes the sha256 of every template file under templatesDir,
 // keyed by its canonical path relative to templates/ (pages/*.html,
@@ -571,15 +670,16 @@ func writeTemplateIndex(releaseDir string, hashes map[string]string) error {
 	return os.WriteFile(filepath.Join(releaseDir, templateIndexFilename), body, 0o640)
 }
 
-// readTemplateIndex loads the recorded template hashes. A missing file means
-// the release carries no templates.
-func readTemplateIndex(releaseDir string) (map[string]string, error) {
+// readTemplateIndex loads the recorded template hashes. A missing file with a
+// non-empty manifest count is an integrity failure: the index is part of the
+// release, not optional.
+func readTemplateIndex(releaseDir string, expectedCount int) (map[string]string, error) {
 	body, err := os.ReadFile(filepath.Join(releaseDir, templateIndexFilename))
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) && expectedCount == 0 {
 			return map[string]string{}, nil
 		}
-		return nil, fmt.Errorf("%w: template index is unreadable", ErrIntegrity)
+		return nil, fmt.Errorf("%w: template index is missing", ErrIntegrity)
 	}
 	var doc struct {
 		Templates map[string]string `json:"templates"`
@@ -588,7 +688,10 @@ func readTemplateIndex(releaseDir string) (map[string]string, error) {
 		return nil, fmt.Errorf("%w: template index is malformed", ErrIntegrity)
 	}
 	if doc.Templates == nil {
-		return map[string]string{}, nil
+		doc.Templates = map[string]string{}
+	}
+	if len(doc.Templates) != expectedCount {
+		return nil, fmt.Errorf("%w: template index does not match the integrity manifest", ErrIntegrity)
 	}
 	return doc.Templates, nil
 }
@@ -683,4 +786,11 @@ const PreviewPathPrefix = "/_platform/preview/"
 func (s *Service) releaseRoutes(dep model.Deployment) ([]byte, error) {
 	releaseDir := filepath.Join(s.siteDir(dep.SiteID), "deployments", dep.ID)
 	return readReleaseRoutes(releaseDir)
+}
+
+// sha256OfChecksum combines the file index checksum with the integrity manifest
+// hash, so the deployment's FilesChecksum covers both.
+func sha256OfChecksum(fileIndexHash, integrityHash string) string {
+	sum := sha256.Sum256([]byte(fileIndexHash + ":" + integrityHash))
+	return hex.EncodeToString(sum[:])
 }

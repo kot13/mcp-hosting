@@ -68,7 +68,7 @@ func TestTemplatesAreCoveredByTheReleaseIntegrityRecord(t *testing.T) {
 	if err := writeTemplateIndex(dir, hashes); err != nil {
 		t.Fatal(err)
 	}
-	recorded, err := readTemplateIndex(dir)
+	recorded, err := readTemplateIndex(dir, 1)
 	if err != nil {
 		t.Fatalf("readTemplateIndex: %v", err)
 	}
@@ -89,5 +89,38 @@ func TestTemplatesAreCoveredByTheReleaseIntegrityRecord(t *testing.T) {
 	}
 	if err := verifyTemplateIndex(templatesDir, recorded); err == nil {
 		t.Fatal("missing template passed verification")
+	}
+}
+
+// Review R5: the integrity manifest is the authority for the private part of a
+// release, so a missing routes.json cannot be read as "static release" and a
+// missing template index cannot skip verification.
+func TestReleaseIntegrityRequiresRecordedPrivateFiles(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := writeIntegrityManifest(dir, releaseIntegrity{Dynamic: true, RoutesHash: "abc", RoutesSize: 3}); err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := readIntegrityManifest(dir)
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	if !recorded.Dynamic || recorded.RoutesHash != "abc" {
+		t.Fatalf("manifest = %+v", recorded)
+	}
+	// A dynamic release must not be served without its route declaration: the
+	// manifest says it exists, and readReleaseRoutes reports the absent file.
+	if routes, err := readReleaseRoutes(dir); err != nil || routes != nil {
+		t.Fatalf("readReleaseRoutes = %q, %v", routes, err)
+	}
+	// A template index is required when the manifest records templates.
+	if _, err := readTemplateIndex(dir, 2); err == nil {
+		t.Fatal("a missing template index must be an integrity error")
+	}
+	if _, err := readTemplateIndex(dir, 0); err != nil {
+		t.Fatalf("no templates: %v", err)
+	}
+	// A release with no manifest at all is not one this build produced.
+	if empty := t.TempDir(); func() bool { _, err := readIntegrityManifest(empty); return err == nil }() {
+		t.Fatal("a release without an integrity manifest must be rejected")
 	}
 }

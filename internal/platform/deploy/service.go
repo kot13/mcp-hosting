@@ -560,11 +560,40 @@ func (s *Service) Validate(ctx context.Context, actor security.Principal, siteID
 		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "original bundle could not be preserved", report, siteDir)
 		return ValidateResult{}, err
 	}
+	// Record what the private part of the release must contain and hash it, so
+	// verification never has to guess whether a missing file means "static"
+	// (review R5). The manifest hash joins the file index checksum below.
+	integrity := releaseIntegrity{Dynamic: len(plan.Routes) > 0}
+	if integrity.Dynamic {
+		hash, size, err := hashFile(filepath.Join(releaseDir, releaseRoutesFilename))
+		if err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "routes could not be hashed", report, siteDir)
+			return ValidateResult{}, err
+		}
+		integrity.RoutesHash, integrity.RoutesSize = hash, size
+	}
+	if len(plan.Templates) > 0 {
+		indexHash, _, err := hashFile(filepath.Join(releaseDir, templateIndexFilename))
+		if err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "template index could not be hashed", report, siteDir)
+			return ValidateResult{}, err
+		}
+		integrity.TemplatesHash = indexHash
+		integrity.TemplateCount = len(plan.Templates)
+	}
+	manifestHash, err := writeIntegrityManifest(releaseDir, integrity)
+	if err != nil {
+		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "integrity manifest could not be written", report, siteDir)
+		return ValidateResult{}, err
+	}
 	checksum, err := bundle.WriteFileIndex(releaseDir, index)
 	if err != nil {
 		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "release index could not be written", report, siteDir)
 		return ValidateResult{}, err
 	}
+	// Fold the integrity manifest into the recorded checksum so it is covered by
+	// the same value the deployment row keeps.
+	checksum = sha256OfChecksum(checksum, manifestHash)
 	if err := bundle.VerifyDynamicRelease(publicDir, index, report.RoutesRoot); err != nil {
 		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "integrity_failed", "release integrity check failed", report, siteDir)
 		return ValidateResult{}, err
