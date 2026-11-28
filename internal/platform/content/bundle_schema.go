@@ -137,6 +137,58 @@ func (s *Service) CompleteSchemaTransition(ctx context.Context, siteID, deployme
 	return nil
 }
 
+// AbandonOrphanJournals abandons the open journals of the given deployments.
+//
+// It is called for deployments that are terminal (failed) and therefore can
+// never complete their own journal: without this, the guard that keeps schema
+// changes out of an open transition would refuse every plan application for the
+// site forever.
+//
+// Records are never lost: abandon keeps the created tables and columns, so data
+// written through the transition survives; only its visibility reverts (A003-05).
+func (s *Service) AbandonOrphanJournals(ctx context.Context, siteID string, deploymentIDs []string) ([]string, error) {
+	handle, err := s.acquire(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := handle.DB.QueryContext(ctx, `SELECT DISTINCT release_id FROM _journal WHERE state = 'schema_applied'`)
+	if err != nil {
+		handle.Release()
+		return nil, fmt.Errorf("content: list schema journals: %w", err)
+	}
+	var releaseIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			handle.Release()
+			return nil, fmt.Errorf("content: scan schema journal: %w", err)
+		}
+		releaseIDs = append(releaseIDs, id)
+	}
+	_ = rows.Close()
+	handle.Release()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	wanted := make(map[string]struct{}, len(deploymentIDs))
+	for _, id := range deploymentIDs {
+		wanted[id] = struct{}{}
+	}
+	abandoned := make([]string, 0, len(releaseIDs))
+	for _, id := range releaseIDs {
+		if _, ok := wanted[id]; !ok {
+			continue
+		}
+		if err := s.AbandonSchemaTransition(ctx, siteID, id); err != nil {
+			return abandoned, err
+		}
+		abandoned = append(abandoned, id)
+	}
+	return abandoned, nil
+}
+
 // AbandonSchemaTransition restores the previous effective schema when a release
 // never became active. Created tables/columns stay (they are additive and
 // invisible to the public API), so the operation is safe to repeat.

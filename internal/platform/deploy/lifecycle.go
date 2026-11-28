@@ -97,6 +97,8 @@ func (s *Service) Recover(ctx context.Context) (RecoveryReport, error) {
 	}
 	// A crash between activating a deployment and completing its schema journal
 	// must not hide the new schema forever: heal the active release on startup.
+	// This runs BEFORE the sweep: a journal that recovery is about to complete is
+	// not debris, and abandoning it would undo a successful activation.
 	if s.integrator != nil {
 		for _, site := range sites {
 			if site.ActiveDeploymentID == "" {
@@ -108,6 +110,7 @@ func (s *Service) Recover(ctx context.Context) (RecoveryReport, error) {
 			}
 		}
 	}
+	s.SweepOrphanJournals(ctx, sites)
 	for _, site := range sites {
 		// A validated (ready) deployment carries no schema journal: validation is
 		// plan-only and publish applies the migration atomically. Abandon any
@@ -159,6 +162,44 @@ func (s *Service) Recover(ctx context.Context) (RecoveryReport, error) {
 
 // Cleanup removes expired/failed/superseded releases beyond retention and grace,
 // never touching the active or previous release (FR-028, A002-07).
+// SweepOrphanJournals abandons journals whose deployment is no longer live.
+// Such a journal can never be completed, yet it keeps guarding every schema
+// change: a publish that failed after opening one would block schema/apply until
+// someone removed it by hand. It runs at startup and during cleanup, and it
+// deliberately ignores the deployment's state — "failed" is the case that
+// matters (review P1).
+func (s *Service) SweepOrphanJournals(ctx context.Context, sites []model.Site) {
+	if s.integrator == nil {
+		return
+	}
+	for _, site := range sites {
+		// A FAILED deployment can never complete its journal — recovery skips it
+		// precisely because it is terminal — yet the journal keeps guarding every
+		// schema change. That is the case this sweep exists for.
+		//
+		// Nothing else is swept. A journal whose deployment is still recoverable
+		// belongs to recovery, and a journal with no deployment row is not proof
+		// of a failed publish: abandoning it would discard an interrupted
+		// transition that A003-05 requires to be preserved.
+		failed := make([]string, 0, 4)
+		if deployments, listErr := s.store.ListDeployments(ctx, site.ID, 200); listErr == nil {
+			for _, candidate := range deployments {
+				if candidate.State == model.DeploymentStateFailed {
+					failed = append(failed, candidate.ID)
+				}
+			}
+		}
+		abandoned, err := s.integrator.AbandonOrphanJournals(ctx, site.ID, failed)
+		if err != nil {
+			s.logger.Warn("schema_journal_sweep_failed", "site_id", site.ID, "error", err.Error())
+			continue
+		}
+		for _, id := range abandoned {
+			s.logger.Warn("schema_journal_abandoned", "site_id", site.ID, "deployment_id", id)
+		}
+	}
+}
+
 func (s *Service) Cleanup(ctx context.Context) (CleanupReport, error) {
 	var report CleanupReport
 	s.opMu.Lock()
@@ -170,8 +211,7 @@ func (s *Service) Cleanup(ctx context.Context) (CleanupReport, error) {
 	if err != nil {
 		return report, err
 	}
-	// A crash between activating a deployment and completing its schema journal
-	// must not hide the new schema forever: heal the active release on startup.
+	s.SweepOrphanJournals(ctx, sites)
 	if s.integrator != nil {
 		for _, site := range sites {
 			if site.ActiveDeploymentID == "" {
@@ -183,6 +223,7 @@ func (s *Service) Cleanup(ctx context.Context) (CleanupReport, error) {
 			}
 		}
 	}
+	s.SweepOrphanJournals(ctx, sites)
 	for _, site := range sites {
 		deployments, err := s.store.ListDeployments(ctx, site.ID, 200)
 		if err != nil {

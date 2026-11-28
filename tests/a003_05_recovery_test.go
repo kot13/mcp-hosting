@@ -540,3 +540,90 @@ func liveSchemaHasField(t *testing.T, h *harness, siteID, collection, field stri
 	}
 	return false
 }
+
+// Review P1: an ACL confirmed while a publish's journal is open must be valid
+// against the schema that survives abandonment. Validation looked only at the
+// temporary schema, so a predicate on a field introduced by that publish was
+// accepted; the abort then removed the field and kept the predicate, leaving
+// the collection answering 404 for good.
+func TestA003_05_AccessCannotReferenceAnAbortedPublishField(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	const slug = "acl-abort"
+	siteID := h.newSite(admin, "ACL Abort", slug)
+	h.applySchema(admin, siteID, collectionSchema(""))
+	if response := h.upsert(admin, siteID, "products", []map[string]any{
+		product("Visible", "visible", true),
+	}); response.Status != http.StatusOK {
+		t.Fatalf("seed: %s", response)
+	}
+
+	// The publish in flight adds `featured` to products and is never activated.
+	desired := liveSchemaWithField(t, h, siteID, "products", "featured",
+		map[string]any{"type": "boolean", "default": false})
+	if err := h.app.Content.ApplyBundleSchema(context.Background(), siteID, "dep_aborted", []byte(desired)); err != nil {
+		t.Fatalf("open journal: %v", err)
+	}
+
+	// The operator restricts public reads to a predicate on that field.
+	restricted := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/collections/products/access",
+		map[string]any{"confirm": true, "public_read": map[string]any{
+			"fields": []string{"title", "slug"}, "where": map[string]any{"featured": true},
+		}}, withToken(admin))
+	if restricted.Status == http.StatusOK {
+		t.Fatalf("an access policy on a pending-publish field was accepted: %s", restricted)
+	}
+
+	// The publish is abandoned; the collection must still be readable.
+	if err := h.app.Content.AbandonSchemaTransition(context.Background(), siteID, "dep_aborted"); err != nil {
+		t.Fatalf("abandon: %v", err)
+	}
+	if status := h.publicGet(slug, "/_api/v1/collections/products").Status; status == http.StatusNotFound {
+		t.Fatal("the public collection answers 404 after the abort")
+	}
+}
+
+// Review P1: a journal left open by a FAILED deployment must not block schema
+// changes forever. Recovery skips failed deployments, so nothing completed it.
+func TestA003_05_OrphanJournalIsSweptOnStartup(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Orphan Journal", "orphan-journal")
+	h.applySchema(admin, siteID, collectionSchema(""))
+
+	// A publish opened its journal and then failed: the deployment is terminal.
+	if err := h.app.Content.ApplyBundleSchema(context.Background(), siteID, "dep_orphan",
+		[]byte(collectionSchema(`,
+			{"name":"reviews","fields":{"rating":{"type":"integer","required":true}},"access":{}}`))); err != nil {
+		t.Fatalf("open journal: %v", err)
+	}
+	if _, err := h.cfgStore().ExecContext(context.Background(),
+		`INSERT INTO deployments (id, site_id, state, requested_size_bytes, requested_sha256,
+		    uploaded_size_bytes, uploaded_sha256, upload_max_bytes, bundle_path, created_at, updated_at,
+		    manifest_name, last_step, error_code)
+		 VALUES ('dep_orphan', ?, 'failed', 10, 'x', 10, 'x', 1048576, '', '2026-11-25T00:00:00.000Z',
+		    '2026-11-25T00:00:00.000Z', 'manifest.json', 'failed', 'interrupted')`, siteID); err != nil {
+		t.Fatal(err)
+	}
+
+	// A restart sweeps it, and schema changes work again.
+	h.restart()
+	var planned struct {
+		PlanID       string `json:"plan_id"`
+		BaseRevision int    `json:"base_revision"`
+	}
+	planning := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/schema/plan",
+		map[string]any{"schema": json.RawMessage(liveSchemaWithField(t, h, siteID, "products", "subtitle",
+			map[string]any{"type": "string", "max_length": 120}))}, withToken(admin))
+	if planning.Status != http.StatusOK {
+		t.Fatalf("plan: %s", planning)
+	}
+	planning.decode(t, &planned)
+	if applied := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/schema/apply",
+		map[string]any{"plan_id": planned.PlanID, "expected_revision": planned.BaseRevision}, withToken(admin)); applied.Status != http.StatusOK {
+		t.Fatalf("schema change still blocked after recovery swept the failed deployment's journal: %s", applied)
+	}
+}

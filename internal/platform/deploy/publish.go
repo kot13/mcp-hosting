@@ -136,7 +136,7 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 		previous, err := s.integrator.ApplyBundleForms(ctx, siteID, dep.ID, desiredForms)
 		if err != nil {
 			if len(desiredSchema) > 0 {
-				_ = s.integrator.AbandonSchemaTransition(ctx, siteID, dep.ID)
+				s.abandonSchemaTransition(siteID, dep.ID)
 			}
 			_ = s.store.MarkFailed(ctx, dep.ID, model.DeploymentStateReady, "forms_conflict",
 				"bundle forms declaration is invalid for the effective schema", "", s.now().UTC())
@@ -148,7 +148,7 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 	event := s.deploymentEvent(actor, dep, audit.ActionDeploymentPublish, model.AuditResultSuccess, requestID)
 	if err := s.store.ActivateDeployment(ctx, siteID, dep.ID, expectedActive, "", event, s.now().UTC()); err != nil {
 		if s.integrator != nil {
-			_ = s.integrator.AbandonSchemaTransition(ctx, siteID, dep.ID)
+			s.abandonSchemaTransition(siteID, dep.ID)
 			if formsApplied {
 				_ = s.integrator.RestoreForms(ctx, siteID, "", previousForms)
 			}
@@ -884,4 +884,26 @@ func (s *Service) ForgetCachedReleasesForTest() {
 	s.releasesMu.Lock()
 	defer s.releasesMu.Unlock()
 	s.releases = make(map[string]*Release)
+}
+
+// schemaCleanupTimeout bounds journal cleanup. Cleanup runs on a context of its
+// own: it must finish when the publish fails, and the request context is often
+// already cancelled at that point. A journal left open blocks every schema
+// change on the site until recovery (review P1).
+const schemaCleanupTimeout = 30 * time.Second
+
+// abandonSchemaTransition rolls back a publish's schema journal with a bounded
+// context that does not inherit the request's cancellation.
+func (s *Service) abandonSchemaTransition(siteID, deploymentID string) {
+	if s.integrator == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), schemaCleanupTimeout)
+	defer cancel()
+	if err := s.integrator.AbandonSchemaTransition(ctx, siteID, deploymentID); err != nil {
+		// Recovery picks the journal up on the next start; log it so the cause
+		// is visible before then.
+		s.logger.Error("schema_transition_abandon_failed", "site_id", siteID,
+			"deployment_id", deploymentID, "error", err.Error())
+	}
 }

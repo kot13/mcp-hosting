@@ -147,8 +147,10 @@ func toAPIError(err error, requestID string) apiError {
 		base.Details = map[string]any{"reason": "schema_transition_open"}
 		base.Retryable = true
 	case errors.Is(err, content.ErrStaleRevision):
+		// Covers both a moved revision and a policy that no longer fits the
+		// schema; either way the change must be planned again.
 		base.Code = "stale_schema_revision"
-		base.Message = "the schema revision changed; re-plan the change"
+		base.Message = "the schema changed; plan the change again"
 		base.Retryable = true
 	case errors.Is(err, content.ErrPlanInvalid):
 		base.Code = "plan_invalid"

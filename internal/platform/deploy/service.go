@@ -121,6 +121,9 @@ type SchemaIntegrator interface {
 	ApplyBundleSchema(ctx context.Context, siteID, deploymentID string, desired []byte) error
 	CompleteSchemaTransition(ctx context.Context, siteID, deploymentID string) error
 	AbandonSchemaTransition(ctx context.Context, siteID, deploymentID string) error
+	// AbandonOrphanJournals abandons the open journals of terminal deployments,
+	// so a failed publish cannot block schema changes forever.
+	AbandonOrphanJournals(ctx context.Context, siteID string, deploymentIDs []string) ([]string, error)
 }
 
 // DynamicChecker re-validates the declarative dynamic routes of a release

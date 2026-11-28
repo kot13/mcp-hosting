@@ -213,6 +213,12 @@ func mapError(err error) *APIError {
 		return e
 	case errors.Is(err, content.ErrAccessChange):
 		return newAPIError(http.StatusUnprocessableEntity, CodeAccessChange, "public access must be changed explicitly")
+	case errors.Is(err, content.ErrStaleRevision):
+		// A plan or policy built against a schema that no longer applies.
+		e := newAPIError(http.StatusConflict, CodeInvalidState,
+			"the change was built against a schema that no longer applies; plan it again")
+		e.Details = map[string]any{"reason": "stale_revision"}
+		return e
 	case errors.Is(err, content.ErrSchemaTransitionOpen):
 		e := newAPIError(http.StatusConflict, CodeInvalidState,
 			"a release is applying a schema change; wait for it to finish or be abandoned")
