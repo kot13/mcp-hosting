@@ -104,16 +104,16 @@ const MaxBackendLimit = 100
 const MaxPageOffset = 10000
 
 // pageWithinWindow reports whether page can be requested: its offset must stay
-// inside MaxPageOffset. The check is done before any multiplication so it can
-// never overflow.
-func pageWithinWindow(page, pageSize int64) bool {
+// inside the offset window. The check is done before any multiplication so it
+// can never overflow.
+func pageWithinWindow(page, pageSize, maxOffset int64) bool {
 	if page < 1 {
 		return false
 	}
 	if pageSize <= 0 {
 		return true
 	}
-	return page-1 <= MaxPageOffset/pageSize
+	return page-1 <= maxOffset/pageSize
 }
 
 // ErrSitemapLimitExceeded signals the sitemap enumeration reached its bounded
@@ -267,14 +267,26 @@ type Evaluator struct {
 	backend ReadBackend
 	// maxRows bounds the total materialized rows across all queries of a page.
 	maxRows int
+	// maxOffset is the operator's public offset window. Navigation must use it,
+	// not the built-in default, or "Next" can point past what the backend
+	// accepts when DATA_MAX_OFFSET is configured lower (review P2).
+	maxOffset int64
 }
 
-// New creates an evaluator.
+// New creates an evaluator with the default offset window.
 func New(backend ReadBackend, maxRows int) *Evaluator {
+	return NewWithLimits(backend, maxRows, MaxPageOffset)
+}
+
+// NewWithLimits creates an evaluator with the operator's effective limits.
+func NewWithLimits(backend ReadBackend, maxRows int, maxOffset int64) *Evaluator {
 	if maxRows <= 0 {
 		maxRows = 500
 	}
-	return &Evaluator{backend: backend, maxRows: maxRows}
+	if maxOffset <= 0 {
+		maxOffset = MaxPageOffset
+	}
+	return &Evaluator{backend: backend, maxRows: maxRows, maxOffset: maxOffset}
 }
 
 // siteContextKey builds the reserved .site map.
@@ -475,11 +487,11 @@ func (e *Evaluator) resolveMany(ctx context.Context, sc SiteContext, route *rout
 	// Reject a page whose offset leaves the supported window before computing
 	// it, so the multiplication cannot overflow and the client gets a 400
 	// instead of a storage error (F12).
-	if !pageWithinWindow(page, int64(pageSize)) {
+	if !pageWithinWindow(page, int64(pageSize), e.maxOffset) {
 		return nil, ErrBadRequest
 	}
 	offset := (page - 1) * int64(pageSize)
-	if offset < 0 || offset > MaxPageOffset {
+	if offset < 0 || offset > e.maxOffset {
 		return nil, ErrBadRequest
 	}
 
@@ -512,7 +524,7 @@ func (e *Evaluator) resolveMany(ctx context.Context, sc SiteContext, route *rout
 	}
 	// Never advertise a next page the request could not ask for: page+1 must
 	// stay inside the offset window, otherwise the "Next" link leads to a 400.
-	if hasNext && !pageWithinWindow(page+1, int64(pageSize)) {
+	if hasNext && !pageWithinWindow(page+1, int64(pageSize), e.maxOffset) {
 		hasNext = false
 	}
 	if page > 1 && len(items) == 0 {

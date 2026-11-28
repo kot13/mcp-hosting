@@ -202,7 +202,7 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 	// All page queries run inside this closure, and the session is released the
 	// moment the data is read: the renderer and the response never hold a
 	// connection or keep the read transaction open.
-	evaluator := resolver.New(backend, limits.MaxRows)
+	evaluator := resolver.NewWithLimits(backend, limits.MaxRows, int64(s.deps.Config.DataMaxOffset))
 	result, err := func() (resolver.Result, error) {
 		return evaluator.Eval(ctx, siteCtx, &cr.Route)
 	}()

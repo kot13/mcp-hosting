@@ -656,3 +656,37 @@ func TestLastPageInWindowDoesNotOfferNext(t *testing.T) {
 		t.Fatalf("page beyond window err = %v, want ErrBadRequest", err)
 	}
 }
+
+// Review P2: navigation must use the operator's offset window, not the built-in
+// constant. With a lower configured limit, "Next" on the last usable page must
+// not be offered, and the page beyond it must be a 400.
+func TestNavigationHonoursConfiguredOffsetWindow(t *testing.T) {
+	const maxOffset = 200
+	pageSize := int64(100)
+	// Enough records that every page inside the window carries data.
+	var records []map[string]any
+	for i := 0; i < int(maxOffset+pageSize)+1; i++ {
+		records = append(records, map[string]any{"id": "p", "title": "t"})
+	}
+	backend := &mockBackend{collections: map[string][]map[string]any{"products": records}}
+	e := NewWithLimits(backend, 500, maxOffset)
+	route := &routes.Route{Name: "catalog", Path: "/catalog/", Template: "pages/c.html",
+		Queries: map[string]routes.Query{
+			"products": {Collection: "products", Mode: "many", Fields: []string{"id"},
+				Pagination: &routes.Pagination{Type: "page", PageSize: int(pageSize), Parameter: "page"}},
+		}}
+	last := maxOffset/pageSize + 1
+	sc := SiteContext{SiteID: "s", QueryParams: map[string]QueryValue{"page": {Present: true, Value: last}}}
+	result, err := e.Eval(context.Background(), sc, route)
+	if err != nil {
+		t.Fatalf("Eval: %v", err)
+	}
+	pagination := result.Data["products"].(map[string]any)["pagination"].(map[string]any)
+	if pagination["has_next"] != false {
+		t.Fatalf("next offered beyond the configured window: %+v", pagination)
+	}
+	sc.QueryParams["page"] = QueryValue{Present: true, Value: last + 1}
+	if _, err := e.Eval(context.Background(), sc, route); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("page beyond the configured window: %v, want ErrBadRequest", err)
+	}
+}

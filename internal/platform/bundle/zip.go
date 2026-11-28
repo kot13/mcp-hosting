@@ -624,7 +624,7 @@ func verifyRouteEntryPoints(registry *render.Registry, doc routes.Doc, addError 
 		seen[rt.Template] = struct{}{}
 		// Render through the release registry, so the page sees exactly the
 		// partials it will see when served.
-		if err := registry.VerifyPage(rt.Template); err != nil {
+		if err := registry.VerifyPage(rt.Template, verificationHelpers(doc)); err != nil {
 			addError("invalid_template", "backend/routes.json",
 				fmt.Sprintf("route %q template %q cannot be rendered: %v", rt.Name, rt.Template, err))
 		}
@@ -967,5 +967,16 @@ func declarationPath(file, key string) string {
 		return key
 	default:
 		return file + ":" + key
+	}
+}
+
+// verificationHelpers builds the request helpers a route's page may call while
+// an entry point is verified: the release's own routes (for url) and an empty
+// media allowlist. No request, no site data, no secrets.
+func verificationHelpers(doc routes.Doc) *render.HelperContext {
+	return &render.HelperContext{
+		RouteName:   "",
+		Routes:      doc.Routes,
+		PublicMedia: map[string]struct{}{},
 	}
 }

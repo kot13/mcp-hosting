@@ -10,12 +10,14 @@ import (
 	"os"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"mcp-hosting/internal/platform/app"
+	"mcp-hosting/internal/platform/capabilities"
 	"mcp-hosting/internal/platform/content"
 )
 
@@ -28,6 +30,9 @@ import (
 //	LOAD_DYN_PRODUCTS=10000 LOAD_DYN_CATEGORIES=100 LOAD_DYN_CONCURRENCY=16 \
 //	LOAD_DYN_SECONDS=10 go test -tags load ./tests -run TestLoadDynamicPages -v
 func TestLoadDynamicPages(t *testing.T) {
+	// Dynamic pages are held by default; the load scenario opts in explicitly,
+	// like the functional dynamic tests (review P2).
+	enableDynamicPages(t)
 	products := envInt("LOAD_DYN_PRODUCTS", 10000)
 	categories := envInt("LOAD_DYN_CATEGORIES", 100)
 	concurrency := envInt("LOAD_DYN_CONCURRENCY", 16)
@@ -45,12 +50,13 @@ func TestLoadDynamicPages(t *testing.T) {
 	seedStart := time.Now()
 	for _, siteID := range []string{tenantA, tenantB, attacker} {
 		depID := h.prepareAndUpload(admin, siteID, dynamicLoadBundle(t))
-		if resp := h.validateDeployment(admin, siteID, depID); resp.Status != http.StatusOK {
-			t.Fatalf("validate: %s\nlogs:\n%s", resp, h.logBuf.String())
+		validated := h.validateDeployment(admin, siteID, depID)
+		if validated.Status != http.StatusOK || !strings.Contains(string(validated.Body), `"valid":true`) {
+			t.Fatalf("validate: %s\nlogs:\n%s", validated, h.logBuf.String())
 		}
 
 		if resp := h.publishDeployment(admin, siteID, depID, ""); resp.Status != http.StatusOK {
-			t.Fatalf("publish: %s", resp)
+			t.Fatalf("publish: %s (dynamic available: %v)", resp, capabilities.DynamicPagesAvailable())
 		}
 	}
 	seed := time.Since(seedStart)

@@ -913,7 +913,7 @@ func defaultFunc(fallback, v any) any {
 // context per executed entry point). Partials resolve exactly as they will at
 // serving time, because this is the same registry. The empty context means only
 // {missingkey=default} semantics apply: no site data is involved.
-func (r *Registry) VerifyPage(pageName string) error {
+func (r *Registry) VerifyPage(pageName string, helpers *HelperContext) error {
 	if _, ok := r.pages[pageName]; !ok {
 		return fmt.Errorf("render: unknown page %q", pageName)
 	}
@@ -921,12 +921,48 @@ func (r *Registry) VerifyPage(pageName string) error {
 	if err != nil {
 		return fmt.Errorf("render: clone: %w", err)
 	}
+	// Install working request helpers before execution. The registry's
+	// placeholders fail closed ("requires request context"), so rendering with
+	// them would reject perfectly valid pages that call url/mediaURL/pageURL
+	// (review P2).
+	if helpers != nil {
+		clone = clone.Funcs(template.FuncMap(helpers.FuncMap()))
+	}
 	var buf bytes.Buffer
 	w := &boundedWriter{w: &buf, remaining: MaxHTMLBytes}
-	if err := clone.ExecuteTemplate(w, pageName, map[string]any{}); err != nil {
-		return fmt.Errorf("render: entry point %q: %w", pageName, err)
+	if err := clone.ExecuteTemplate(w, pageName, verificationData()); err != nil {
+		// A page is verified for its shape, not for its data. Helpers and field
+		// lookups legitimately fail on the empty synthetic context (money on a
+		// nil price, a missing route parameter), so only failures that are not
+		// about data are page defects.
+		if !isDataDependentError(err) {
+			return fmt.Errorf("render: entry point %q: %w", pageName, err)
+		}
 	}
 	return nil
+}
+
+// verificationData is the bounded synthetic presentation context used to verify
+// an entry point: the reserved keys a template may rely on, with empty values.
+func verificationData() map[string]any {
+	return map[string]any{
+		"site":  map[string]any{"title": "", "language": "en", "base_url": ""},
+		"page":  map[string]any{"route_name": "", "canonical_url": "", "path": "/", "preview": false},
+		"route": map[string]any{},
+		"query": map[string]any{},
+	}
+}
+
+// isDataDependentError reports whether an execution error comes from the empty
+// synthetic context rather than from the template structure.
+func isDataDependentError(err error) bool {
+	msg := err.Error()
+	for _, marker := range []string{"error calling", "requires request context", "nil pointer", "invalid memory address"} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // Execute renders a page to a bounded buffer using the base (request-neutral)
