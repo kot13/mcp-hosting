@@ -150,7 +150,7 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 		if s.integrator != nil {
 			s.abandonSchemaTransition(siteID, dep.ID)
 			if formsApplied {
-				_ = s.integrator.RestoreForms(ctx, siteID, "", previousForms)
+				s.restoreForms(siteID, previousForms)
 			}
 		}
 		return model.Deployment{}, model.Site{}, s.mapStoreError(err)
@@ -274,9 +274,11 @@ func (s *Service) Rollback(ctx context.Context, actor security.Principal, siteID
 	if err := s.store.ActivateDeployment(ctx, siteID, dep.ID, expectedActive, current, event, s.now().UTC()); err != nil {
 		return model.Deployment{}, model.Site{}, s.mapStoreError(err)
 	}
-	// A release without a forms declaration removes public form endpoints.
+	// A release without a forms declaration removes public form endpoints. This
+	// is part of the rollback's effect on a live site, so it must not be lost when
+	// the request is cancelled after the switch.
 	if s.integrator != nil && len(rollbackForms) == 0 {
-		_ = s.integrator.RestoreForms(ctx, siteID, "", nil)
+		s.restoreForms(siteID, nil)
 	}
 	if s.cfg.SEO != nil {
 		if release, releaseErr := s.releaseFor(dep); releaseErr == nil {
@@ -905,5 +907,20 @@ func (s *Service) abandonSchemaTransition(siteID, deploymentID string) {
 		// is visible before then.
 		s.logger.Error("schema_transition_abandon_failed", "site_id", siteID,
 			"deployment_id", deploymentID, "error", err.Error())
+	}
+}
+
+// restoreForms compensates a forms declaration applied by a publish that never
+// activated, on a bounded context of its own.
+//
+// The request context is usually cancelled exactly when compensation is needed,
+// and forms are stored before activation: leaving them behind would publish form
+// definitions belonging to a release that does not exist (review P1). Named in
+// the log so a failed compensation is visible instead of silent.
+func (s *Service) restoreForms(siteID string, previous []byte) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), schemaCleanupTimeout)
+	defer cancel()
+	if err := s.integrator.RestoreForms(ctx, siteID, "", previous); err != nil {
+		s.logger.Error("forms_restore_failed", "site_id", siteID, "error", err.Error())
 	}
 }

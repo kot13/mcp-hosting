@@ -49,6 +49,15 @@ func (s *Service) ApplyBundleSchema(ctx context.Context, siteID, deploymentID st
 	if err != nil {
 		return err
 	}
+	// One transition per site. A second one would rest its base schema on a
+	// migration that is not finished yet, and aborting the first would then
+	// restore a schema that predates both — erasing changes of a release
+	// activated in between (review P1).
+	if _, pending, err := sitedb.PendingJournal(ctx, handle.DB); err != nil {
+		return err
+	} else if pending {
+		return fmt.Errorf("%w: another release is still applying its schema", ErrSchemaTransitionOpen)
+	}
 	diff := schemacontract.DiffSchemas(current.Schema, desired)
 	if len(diff.AccessChanges) > 0 {
 		return fmt.Errorf("%w: %s", ErrAccessChange, describeAccess(diff))

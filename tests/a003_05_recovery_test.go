@@ -686,3 +686,27 @@ func TestA003_05_SweepFindsJournalOutsideDeploymentWindow(t *testing.T) {
 		t.Fatalf("schema change blocked by a journal outside the deployment window: %s", applied)
 	}
 }
+
+// Review P1: only one schema transition may be open per site. ApplyBundleSchema
+// accepted a second one on top of an unfinished first, and a later abort of the
+// FIRST transition restored its base schema — wiping the changes of a release
+// that had already been activated in between.
+func TestA003_05_SecondTransitionIsRefusedWhileOneIsOpen(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "One Transition", "one-transition")
+	h.applySchema(admin, siteID, collectionSchema(""))
+
+	// First publish opens its journal.
+	first := liveSchemaWithField(t, h, siteID, "products", "featured",
+		map[string]any{"type": "boolean", "default": false})
+	if err := h.app.Content.ApplyBundleSchema(context.Background(), siteID, "dep_first", []byte(first)); err != nil {
+		t.Fatalf("first transition: %v", err)
+	}
+	// A second publish must not stack another migration on top of it.
+	second := liveSchemaWithField(t, h, siteID, "products", "weight",
+		map[string]any{"type": "integer", "min": 0})
+	if err := h.app.Content.ApplyBundleSchema(context.Background(), siteID, "dep_second", []byte(second)); err == nil {
+		t.Fatal("a second schema transition was accepted while the first is open")
+	}
+}
