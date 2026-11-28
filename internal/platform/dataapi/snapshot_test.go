@@ -180,3 +180,79 @@ func schemaRevision3() *schemacontract.Schema {
 		}},
 	}}}
 }
+
+// Review R2 (snapshot lifecycle): a closed session must return its database
+// lease, so the manager can evict the site database. A session that kept the
+// reference pinned the database for the lifetime of the process, and the open
+// transaction kept a connection busy for the whole render.
+func TestSnapshotReleasesItsDatabaseLease(t *testing.T) {
+	ctx := context.Background()
+	manager, err := sitedb.NewManager(sitedb.Options{DataDir: t.TempDir(), MaxOpen: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = manager.Close() }()
+	const site = "site_lease"
+	handle, err := manager.Acquire(ctx, site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applySchema(ctx, handle.DB, schemaRevision3()); err != nil {
+		t.Fatal(err)
+	}
+	handle.Release()
+
+	svc, err := New(Config{Manager: manager})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := svc.OpenSnapshot(ctx, site)
+	if err != nil {
+		t.Fatalf("OpenSnapshot: %v", err)
+	}
+	if err := snapshot.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	// Closing twice is safe and still releases nothing extra.
+	if err := snapshot.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+
+	// With the lease returned, the manager can close the site database.
+	if !manager.EvictIdleForTest(site) {
+		t.Fatal("the site database could not be evicted after the session closed: lease still held")
+	}
+}
+
+// A session that is never closed must still block eviction (the counter is the
+// thing being tested, not a timing effect).
+func TestOpenSnapshotHoldsALeaseUntilClosed(t *testing.T) {
+	ctx := context.Background()
+	manager, err := sitedb.NewManager(sitedb.Options{DataDir: t.TempDir(), MaxOpen: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = manager.Close() }()
+	const site = "site_lease_open"
+	handle, err := manager.Acquire(ctx, site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applySchema(ctx, handle.DB, schemaRevision3()); err != nil {
+		t.Fatal(err)
+	}
+	handle.Release()
+
+	svc, _ := New(Config{Manager: manager})
+	snapshot, err := svc.OpenSnapshot(ctx, site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manager.EvictIdleForTest(site) {
+		t.Fatal("an open session must keep its lease")
+	}
+	_ = snapshot.Close()
+	if !manager.EvictIdleForTest(site) {
+		t.Fatal("eviction must work once the session is closed")
+	}
+}

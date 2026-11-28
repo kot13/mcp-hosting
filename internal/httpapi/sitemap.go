@@ -65,7 +65,6 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
 		return true
 	}
-	defer closeBackend()
 	evaluator := resolver.New(backend, limits.SitemapMaxURLs)
 
 	// One budget for the whole document (FR-277): every route, and the static
@@ -102,6 +101,9 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 		dynamicURLs = append(dynamicURLs, result.URLs...)
 	}
 
+	// Enumeration is complete: release the read session before building XML, so
+	// no connection is held while the document is assembled and written.
+	closeBackend()
 	// Static pages and literal routes are part of the same document: dropping
 	// them would replace a complete sitemap with a partial one (FR-276). They
 	// are charged against the same budget before the document is built.

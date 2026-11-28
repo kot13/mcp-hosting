@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -174,10 +175,21 @@ func TestDynamicRouteRejectsUnsupportedMethod(t *testing.T) {
 	if missing.Status != http.StatusNotFound {
 		t.Fatalf("POST /nowhere/ = %d, want 404", missing.Status)
 	}
-	// Static files keep their existing behavior for other methods.
-	static := setup.h.publicGet(setup.slug, "/about/")
-	if static.Status != http.StatusOK {
+	// Static pages keep their pre-existing contract: a read works, and the same
+	// URL read by another method is the 404 it always was, never a 200 with the
+	// file (review: my first version of this check used GET).
+	if static := setup.h.publicGet(setup.slug, "/about/"); static.Status != http.StatusOK {
 		t.Fatalf("GET /about/ = %d", static.Status)
+	}
+	// The client must not follow redirects: a 301 to the directory form would be
+	// followed with GET and hide the status the server actually sent.
+	// "/" is a dynamic route in this bundle, so it correctly answers 405 above;
+	// the static URLs must keep their 404.
+	for _, path := range []string{"/about/", "/about", "/404.html"} {
+		response := setup.h.sendNoRedirect(http.MethodPost, setup.slug+".localhost", path)
+		if response.Status != http.StatusNotFound {
+			t.Fatalf("POST %s = %d, want the static 404", path, response.Status)
+		}
 	}
 }
 
@@ -239,5 +251,39 @@ func TestDynamicManyQueryProjectsDeclaredFields(t *testing.T) {
 	// The declared fields are present.
 	if !strings.Contains(body, `data-slug="bike"`) {
 		t.Fatalf("declared projection is missing:\n%s", body)
+	}
+}
+
+// Review R5 (spec 010 P2): the static canonical redirect must stay inside the
+// signed preview prefix. Serving a preview and being redirected to the
+// published release defeats the point of the preview.
+func TestPreviewCanonicalRedirectKeepsPrefix(t *testing.T) {
+	setup := setupDynamicSite(t, false)
+	depID := setup.h.prepareAndUpload(setup.admin, setup.siteID, dynamicHelperBundle(t, false))
+	if validated := setup.h.validateDeployment(setup.admin, setup.siteID, depID); validated.Status != http.StatusOK {
+		t.Fatalf("validate preview deployment: %s", validated)
+	}
+	issued := setup.h.request(http.MethodGet, managementHost,
+		"/management/v1/sites/"+setup.siteID+"/deployments/"+depID+"/preview", nil, withToken(setup.admin))
+	if issued.Status != http.StatusOK {
+		t.Fatalf("issue preview: %s", issued)
+	}
+	var link previewEnvelope
+	issued.decode(t, &link)
+	parsed, err := url.Parse(link.PreviewURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := strings.TrimSuffix(parsed.Path, "/")
+
+	// /about resolves the clean URL directory through a 301.
+	response := setup.h.sendNoRedirectWithHeaders(http.MethodGet, setup.slug+".localhost",
+		prefix+"/about", nil)
+	if response.Status != http.StatusMovedPermanently {
+		t.Fatalf("preview /about = %d, want 301", response.Status)
+	}
+	location := response.Header.Get("Location")
+	if !strings.HasPrefix(location, prefix+"/") {
+		t.Fatalf("preview redirect escaped the prefix: %q (prefix %q)", location, prefix)
 	}
 }

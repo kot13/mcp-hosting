@@ -111,7 +111,11 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 	// Canonicalize the explicit index.html URL to its directory form so a site
 	// never exposes the same page under both /index.html and /.
 	if rel == "index.html" {
-		target := "/"
+		if !readMethod {
+			s.serveNotFound(w, r, release, preview)
+			return
+		}
+		target := previewPrefix(preview, r) + "/"
 		if r.URL.RawQuery != "" {
 			target += "?" + r.URL.RawQuery
 		}
@@ -149,10 +153,23 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 	if release.Manifest.CleanURLsEnabled() {
 		if _, exists := release.Index[rel+"/index.html"]; exists {
 			if trailing {
-				s.serveReleaseFile(w, r, release, rel+"/index.html", http.StatusOK, preview)
+				if readMethod {
+					s.serveReleaseFile(w, r, release, rel+"/index.html", http.StatusOK, preview)
+					return
+				}
+				s.serveNotFound(w, r, release, preview)
 				return
 			}
-			target := cleaned + "/"
+			if !readMethod {
+				// Static pages have no method semantics: a non-read method on a
+				// static clean URL is the same 404 it always was (review: the
+				// earlier guard missed this branch).
+				s.serveNotFound(w, r, release, preview)
+				return
+			}
+			// The canonical redirect must stay inside the signed preview prefix,
+			// otherwise preview navigation jumps to the published release.
+			target := previewPrefix(preview, r) + cleaned + "/"
 			if r.URL.RawQuery != "" {
 				target += "?" + r.URL.RawQuery
 			}

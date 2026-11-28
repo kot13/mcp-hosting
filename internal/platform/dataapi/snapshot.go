@@ -18,11 +18,16 @@ import (
 // could still be returned. A Snapshot pins one transaction, so the whole page
 // sees one snapshot of the database.
 type Snapshot struct {
-	svc      *Service
-	siteID   string
-	tx       *sql.Tx
-	ctx      context.Context
+	svc    *Service
+	siteID string
+	tx     *sql.Tx
+	ctx    context.Context
+	// handle is the site database lease. The session owns it so Close returns
+	// the reference and the manager can evict an idle site database; a session
+	// that did not release it pinned the database for the process lifetime.
+	handle   *sitedb.Handle
 	cancel   context.CancelFunc
+	closer   chan struct{}
 	released bool
 	revision int
 }
@@ -42,7 +47,7 @@ func (s *Service) OpenSnapshot(ctx context.Context, siteID string) (*Snapshot, e
 		cancel()
 		return nil, mapError(err)
 	}
-	snapshot := &Snapshot{svc: s, siteID: siteID, tx: tx, ctx: bounded, cancel: cancel}
+	snapshot := &Snapshot{svc: s, siteID: siteID, tx: tx, ctx: bounded, handle: handle, cancel: cancel, closer: make(chan struct{})}
 	revision, err := sitedb.LoadRevision(bounded, tx)
 	if err != nil {
 		_ = snapshot.Close()
@@ -52,7 +57,32 @@ func (s *Service) OpenSnapshot(ctx context.Context, siteID string) (*Snapshot, e
 	return snapshot, nil
 }
 
-// Close ends the session. It is safe to call more than once.
+// Close ends the session: it aborts the transaction and returns the database
+// lease, in that order, exactly once.
+//
+// Callers release the session as soon as the data is read, before rendering or
+// building a response document, so a long render never holds a connection and
+// never delays WAL checkpointing.
+func (sn *Snapshot) Close() error {
+	if sn == nil || sn.released {
+		return nil
+	}
+	if sn.handle == nil {
+		return fmt.Errorf("dataapi: snapshot has no database lease")
+	}
+	sn.released = true
+	err := sn.tx.Rollback() // read-only: rollback is the commit
+	sn.handle.Release()
+	if sn.cancel != nil {
+		sn.cancel()
+	}
+	close(sn.closer)
+	return err
+}
+
+// Done reports when the session has been closed.
+func (sn *Snapshot) Done() <-chan struct{} { return sn.closer }
+
 // BeginTx is never used on a session; it exists so a Snapshot satisfies reader
 // for the shared read implementation, where the transaction is already open.
 func (sn *Snapshot) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
@@ -72,18 +102,6 @@ func (sn *Snapshot) QueryContext(ctx context.Context, query string, args ...any)
 		return nil, ErrNoSnapshot
 	}
 	return sn.tx.QueryContext(ctx, query, args...)
-}
-
-func (sn *Snapshot) Close() error {
-	if sn == nil || sn.released {
-		return nil
-	}
-	sn.released = true
-	err := sn.tx.Rollback() // read-only: rollback is the commit
-	if sn.cancel != nil {
-		sn.cancel()
-	}
-	return err
 }
 
 // List returns a public page of records inside the session's snapshot.

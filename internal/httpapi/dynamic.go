@@ -188,9 +188,14 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
 		return
 	}
-	defer closeBackend()
+	// All page queries run inside this closure, and the session is released the
+	// moment the data is read: the renderer and the response never hold a
+	// connection or keep the read transaction open.
 	evaluator := resolver.New(backend, limits.MaxRows)
-	result, err := evaluator.Eval(ctx, siteCtx, &cr.Route)
+	result, err := func() (resolver.Result, error) {
+		defer closeBackend()
+		return evaluator.Eval(ctx, siteCtx, &cr.Route)
+	}()
 	if err != nil {
 		if errors.Is(err, resolver.ErrBadRequest) {
 			s.writeDynamicError(w, r, http.StatusBadRequest, preview)

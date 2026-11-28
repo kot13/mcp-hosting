@@ -238,6 +238,19 @@ func (h *Handle) Release() {
 	}
 }
 
+// EvictIdleForTest exposes eviction to tests that assert leases are returned.
+// It evicts only an unreferenced database, so it cannot disturb a live handle.
+func (m *Manager) EvictIdleForTest(siteID string) bool {
+	m.mu.Lock()
+	entry, ok := m.entries[siteID]
+	referenced := ok && entry.refs > 0
+	m.mu.Unlock()
+	if !ok || referenced {
+		return false
+	}
+	return m.evictIdle()
+}
+
 // evictIdle closes the least recently used unreferenced database.
 func (m *Manager) evictIdle() bool {
 	m.mu.Lock()
