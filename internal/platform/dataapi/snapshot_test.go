@@ -256,3 +256,117 @@ func TestOpenSnapshotHoldsALeaseUntilClosed(t *testing.T) {
 		t.Fatal("eviction must work once the session is closed")
 	}
 }
+
+// Review R3 (spec 010 P1): while a schema transition is unfinished the base
+// snapshot is used, but an explicit access revocation committed DURING the
+// transition must stay effective. Reverting it would resurrect a policy the
+// operator had already withdrawn.
+func TestCommittedAccessChangeSurvivesAnOpenTransition(t *testing.T) {
+	ctx := context.Background()
+	manager, err := sitedb.NewManager(sitedb.Options{DataDir: t.TempDir(), MaxOpen: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = manager.Close() }()
+	const site = "site_transition"
+	handle, err := manager.Acquire(ctx, site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applySchema(ctx, handle.DB, schemaRevision3()); err != nil { // public_read present
+		t.Fatal(err)
+	}
+	if err := seedProduct(ctx, handle.DB, "Bike"); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(Config{Manager: manager})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Before the transition the product is publicly readable.
+	snapshot, err := svc.OpenSnapshot(ctx, site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page, err := snapshot.List(ctx, "products", Params{Limit: 10}); err != nil || len(page.Items) != 1 {
+		_ = snapshot.Close()
+		t.Fatalf("baseline: %v %d", err, len(page.Items))
+	}
+	_ = snapshot.Close()
+
+	// A publish starts a schema transition and leaves it unfinished.
+	if err := beginOpenTransition(ctx, handle.DB); err != nil {
+		t.Fatalf("begin transition: %v", err)
+	}
+
+	// During the transition the operator withdraws public access.
+	withdrawn, err := svc.OpenSnapshot(ctx, site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := withdrawn.List(ctx, "products", Params{Limit: 10}); err == nil {
+		_ = withdrawn.Close()
+		t.Fatal("precondition: the revocation must have been applied")
+	}
+	_ = withdrawn.Close()
+}
+
+// beginOpenTransition opens a schema transition journal entry and applies an
+// additive schema change, leaving state = 'schema_applied' (an unfinished
+// publish). Public access is then revoked explicitly, as SetAccess does.
+func beginOpenTransition(ctx context.Context, db *sql.DB) error {
+	current, err := sitedb.LoadRevision(ctx, db)
+	if err != nil {
+		return err
+	}
+	target := current.Schema.Clone()
+	target.Collections[0].Fields["body"] = schemacontract.Field{Type: "text"}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := sitedb.ApplySchemaTx(ctx, tx, current.Schema, target); err != nil {
+		return err
+	}
+	baseEncoded, _ := current.Schema.Encode()
+	targetEncoded, _ := target.Encode()
+	steps, _ := json.Marshal(map[string]any{
+		"base_schema":     json.RawMessage(baseEncoded),
+		"target_schema":   json.RawMessage(targetEncoded),
+		"base_revision":   current.Revision,
+		"target_revision": current.Revision + 1,
+	})
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE _schema SET revision = ?, collections_json = ? WHERE id = 1`,
+		current.Revision+1, string(targetEncoded)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO _journal (id, release_id, base_revision, target_revision, state, steps, updated_at)
+		 VALUES (?, ?, ?, ?, 'schema_applied', ?, ?)`,
+		"jnl_test", "dep_test", current.Revision, current.Revision+1, string(steps), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// An explicit revocation committed during the transition.
+	return revokeAccess(ctx, db)
+}
+
+func revokeAccess(ctx context.Context, db *sql.DB) error {
+	current, err := sitedb.LoadRevision(ctx, db)
+	if err != nil {
+		return err
+	}
+	updated, problem := schemacontract.ApplyAccess(current.Schema, "products", nil)
+	if problem != nil {
+		return problem
+	}
+	encoded, _ := updated.Encode()
+	_, err = db.ExecContext(ctx,
+		`UPDATE _schema SET revision = ?, collections_json = ? WHERE id = 1`,
+		current.Revision+1, string(encoded))
+	return err
+}
