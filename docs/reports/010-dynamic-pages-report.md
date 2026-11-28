@@ -2,6 +2,13 @@
 
 **Дата:** 2026-11-27 · **Статус:** реализовано; часть release-гейтов не закрыта (см. §6).
 
+> ⛔ **Заблокировано ревью (2026-11-28).** Ревью ветки против `main` дало 15
+> замечаний (9 P1, 6 P2); все воспроизведены на объединённом дереве.
+> Слияние в `main` заблокировано, capability `core.dynamic_pages` понижена до
+> `planned`, агенты получают `capability_unavailable` на bundle с
+> `backend.routes`. Статус «реализовано» ниже описывает объём работ этапа, а не
+> готовность к выпуску. Перечень и трекинг — в описании PR ветки.
+
 Спецификация: [specs/010-dynamic-pages/spec.md](../../specs/010-dynamic-pages/spec.md) · Решение: [ADR-0033](../adr/0033-dynamic-pages-declarative-ssr.md) · План: [010-dynamic-pages-technical-plan.md](../plans/010-dynamic-pages-technical-plan.md) · Задачи: [010-dynamic-pages-tasks.md](../plans/010-dynamic-pages-tasks.md).
 
 ## 1. Что реализовано
