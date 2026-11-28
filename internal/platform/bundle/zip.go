@@ -111,6 +111,25 @@ type Plan struct {
 
 // ValidateArchive inspects a ZIP without writing anything. It enforces path,
 // type, quota and manifest rules and returns a plan for Extract on success.
+// archiveTotals tracks the size budgets of one archive. Every entry that ends
+// up in the release (public files and templates) is added exactly once, so the
+// extracted-size and compression-ratio limits see the whole archive rather than
+// only its public/ part (FR-247, FR-266).
+type archiveTotals struct {
+	uncompressed int64
+	compressed   int64
+}
+
+func (t *archiveTotals) add(entry *zip.File) {
+	t.uncompressed += int64(entry.UncompressedSize64)
+	t.compressed += int64(entry.CompressedSize64)
+}
+
+func (t *archiveTotals) remove(entry *zip.File) {
+	t.uncompressed -= int64(entry.UncompressedSize64)
+	t.compressed -= int64(entry.CompressedSize64)
+}
+
 func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) {
 	report := &Report{Errors: []model.ValidationIssue{}, Warnings: []model.ValidationIssue{}}
 	addError := func(code, p, message string) {
@@ -149,8 +168,8 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	var manifestFound bool
 	var indexFound bool
 	var notFoundPath string
-	var totalUncompressed, totalCompressed int64
 	var planned []PlannedFile
+	plannedIndex := make(map[string]int)
 	backendSeen := false
 	var backendBody []byte
 	formsSeen := false
@@ -160,6 +179,7 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	var templates []TemplateFile
 	var templateBytes int64
 	templateSeen := make(map[string]string)
+	var totals archiveTotals
 
 	for _, entry := range reader.File {
 		canonical, code := NormalizeEntryPath(entry.Name)
@@ -232,17 +252,24 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 			}
 			if previous, dup := seen[strings.ToLower(rel)]; dup {
 				addError("duplicate_path", canonical, "duplicate of "+previous)
+				// Keep the archive totals equal to what will actually be
+				// extracted: a dropped duplicate does not consume the quota.
+				totals.remove(entry)
+				if index, ok := plannedIndex[strings.ToLower(rel)]; ok {
+					planned[index].Size = -1 // voided below
+				}
 				continue
 			}
 			seen[strings.ToLower(rel)] = canonical
 			if entry.UncompressedSize64 > uint64(limits.MaxFileBytes) {
 				addError("quota_exceeded", canonical, fmt.Sprintf("file exceeds %d bytes", limits.MaxFileBytes))
+				totals.remove(entry)
 				continue
 			}
 			mediaType, _ := MIMEType(rel)
+			plannedIndex[strings.ToLower(rel)] = len(planned)
 			planned = append(planned, PlannedFile{Name: entry.Name, Path: rel, MIME: mediaType, Size: int64(entry.UncompressedSize64)})
-			totalUncompressed += int64(entry.UncompressedSize64)
-			totalCompressed += int64(entry.CompressedSize64)
+			totals.add(entry)
 			if entry.CompressedSize64 > 1024 && entry.UncompressedSize64 > entry.CompressedSize64*uint64(limits.MaxCompressionRatio)*10 {
 				addError("compression_ratio", canonical, "per-file compression ratio is suspicious")
 			}
@@ -271,6 +298,24 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 				addError("quota_exceeded", canonical, fmt.Sprintf("template exceeds %d bytes", MaxTemplateBytes))
 				continue
 			}
+			// Account the declared size against every archive budget before the
+			// body is read. Reading first and checking afterwards would let an
+			// archive with thousands of templates allocate the whole 4 MiB
+			// budget (and any declared-but-not-yet-extracted size past the
+			// extracted quota) before failing, and would leave templates out of
+			// the compression-ratio and extracted-size accounting entirely.
+			templateBytes += int64(entry.UncompressedSize64)
+			totals.add(entry)
+			if templateBytes > MaxTemplateTotalBytes {
+				addError("template_limit_exceeded", canonical,
+					fmt.Sprintf("total template bytes exceed %d", MaxTemplateTotalBytes))
+				continue
+			}
+			if len(templates) >= MaxTemplatesPerRelease {
+				addError("template_limit_exceeded", canonical,
+					fmt.Sprintf("at most %d templates per release", MaxTemplatesPerRelease))
+				continue
+			}
 			body, err := readEntry(entry, MaxTemplateBytes)
 			if err != nil {
 				addError("archive_unreadable", canonical, "template could not be read")
@@ -280,7 +325,6 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 				addError("invalid_template", canonical, "template is not valid UTF-8")
 				continue
 			}
-			templateBytes += int64(len(body))
 			templates = append(templates, TemplateFile{Path: rel, Body: body})
 			continue
 		case strings.HasPrefix(canonical, "backend/"):
@@ -393,12 +437,8 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	} else if len(templates) > 0 {
 		addError("routes_missing", "backend/routes.json", "templates/ is present but backend.routes is not declared")
 	}
-	if len(templates) > MaxTemplatesPerRelease {
-		addError("template_limit_exceeded", "templates/", fmt.Sprintf("at most %d templates per release", MaxTemplatesPerRelease))
-	}
-	if templateBytes > MaxTemplateTotalBytes {
-		addError("template_limit_exceeded", "templates/", fmt.Sprintf("total template bytes exceed %d", MaxTemplateTotalBytes))
-	}
+	// Both template limits are enforced per entry, before a body is read, so
+	// nothing is left to check once the archive has been walked.
 	// Compile and AST-validate the whole template registry at deploy time so
 	// unsafe constructs are rejected before activation, never at the first
 	// request (FR-260, FR-270).
@@ -439,10 +479,10 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 		addError("missing_index", "public/index.html", "public/index.html is required")
 	}
 
-	if totalCompressed > 0 && totalUncompressed > totalCompressed*int64(limits.MaxCompressionRatio) {
+	if totals.compressed > 0 && totals.uncompressed > totals.compressed*int64(limits.MaxCompressionRatio) {
 		addError("compression_ratio", "", "archive compression ratio is suspicious")
 	}
-	if totalUncompressed > limits.MaxExtractedBytes {
+	if totals.uncompressed > limits.MaxExtractedBytes {
 		addError("quota_exceeded", "", fmt.Sprintf("extracted size exceeds %d bytes", limits.MaxExtractedBytes))
 	}
 	if len(planned) > limits.MaxFiles {
@@ -462,8 +502,15 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 		}
 	}
 
+	kept := planned[:0]
+	for _, file := range planned {
+		if file.Size >= 0 {
+			kept = append(kept, file)
+		}
+	}
+	planned = kept
 	report.FileCount = len(planned)
-	report.TotalBytes = totalUncompressed
+	report.TotalBytes = totals.uncompressed
 	report.Templates = templates
 	report.Valid = len(report.Errors) == 0
 	if !report.Valid {
