@@ -31,7 +31,7 @@ scripts/ci.sh
 | A005-06 | `TestA005_06_ValidationAndRollback` — неизвестный action, непокрытый required, rollback сохраняет заявки | PASS |
 | A005-07 | `TestA005_07_DevelopmentContract` — tools и capability честно отражают формы | PASS |
 
-Полный прогон: **186 test-функций, 310 PASS, 0 FAIL**; `go test -race ./...` — чисто; `govulncheck` — No vulnerabilities; Compose smoke — PASS.
+Полный прогон: **186 test-функций, 310 PASS, 0 FAIL**; `go test -race ./...` — чисто; `govulncheck` — No vulnerabilities; Сквозной smoke — PASS.
 
 ## Ограничения
 

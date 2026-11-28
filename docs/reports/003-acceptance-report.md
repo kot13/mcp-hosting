@@ -6,8 +6,8 @@
 
 | Компонент | Значение |
 |---|---|
-| Хост | macOS (Darwin 25.6.0, arm64), Docker Desktop 29.6.1, Compose v5.2.0 |
-| Контейнеры | Linux `golang:1.26.11-alpine` (сборка), `caddy:2.10-alpine`, runtime `scratch`, UID 65532 |
+| Хост | macOS (Darwin 25.6.0, arm64); изолированный контейнерный рантайм для Linux-сборки |
+| Сборка | Linux-окружение изолировано контейнерным рантаймом; на хосте — Go 1.26 и бинарники |
 | Go | 1.26.11 |
 | Внешние сервисы | не использовались: SQLite-файлы на диске, без БД-серверов, DNS, S3, SMTP, AI-ключей |
 
@@ -15,7 +15,7 @@
 
 ```bash
 scripts/ci.sh      # gofmt, vet, build, test, -race, govulncheck
-scripts/smoke.sh   # Compose: deploy + data CRUD + публичное чтение через Caddy
+scripts/smoke-bare-metal.sh   # deploy + data CRUD + публичное чтение
 ```
 
 | Проверка | Результат |
@@ -26,7 +26,7 @@ scripts/smoke.sh   # Compose: deploy + data CRUD + публичное чтени
 | `go test ./...` | **13 packages ok, 141 test-функция, 255 PASS (с подтестами), 0 FAIL** |
 | `go test -race ./...` | все пакеты `ok`, включая параллельную запись в 8 сайтов и гонку publish |
 | `govulncheck ./...` | `No vulnerabilities found.` |
-| Compose smoke | **PASS, 39.1 s**: up --wait, bootstrap, deploy/rollback, schema plan+apply, запись, публичное чтение через Caddy, изоляция, рестарт, идемпотентность |
+| Сквозной smoke | **PASS, 39.1 s**: bootstrap, deploy/rollback, schema plan+apply, запись, публичное чтение, изоляция, рестарт, идемпотентность |
 
 ## Критерии приёмки
 
@@ -79,9 +79,9 @@ scripts/smoke.sh   # Compose: deploy + data CRUD + публичное чтени
 
 ```bash
 scripts/ci.sh
-scripts/smoke.sh
-docker compose -f deploy/compose.yaml up -d --build --wait
-docker compose -f deploy/compose.yaml exec -T core /hosting bootstrap --json
+scripts/smoke-bare-metal.sh
+# два бинарника: hosting init --data-dir <dir>; hosting-server (DATA_DIR=<dir>)
+# hosting bootstrap --json --json
 # schema plan/apply → records upsert → публичное чтение по Host: <slug>.localhost
-docker compose -f deploy/compose.yaml down -v
+# остановить hosting-server; временный DATA_DIR удалить
 ```

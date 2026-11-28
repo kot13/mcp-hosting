@@ -55,7 +55,7 @@
 
 | ID | Задача | Результат / FR | Зависит от |
 |---|---|---|---|
-| T-023 | Dockerfile (`scratch`, UID 65532), `deploy/compose.yaml` (Core + Caddy, non-root, no-new-privileges, read_only, loopback-порт), Caddyfile (`admin off`), healthchecks; `docker compose up -d --wait` | FR-011; A001-01 | T-019, T-020 |
+| T-023 | Изолированный запуск Core и healthchecks: не-root процесс, read-only рабочий каталог, loopback-only публикация, санитизированный smoke-сценарий *(исторический контейнерный профиль заменён запуском двух бинарников; см. ADR-0030)* | FR-011; A001-01 | T-019, T-020 |
 | T-024 | Тесты приёмки A001-01…07 (unit/integration/security/smoke), CI workflow (gofmt, vet, test, race, vulncheck), README с командами запуска, отчёт о прогоне | FR-012; A001-01…07; DoD | T-019…T-023 |
 
 ## Матрица трассировки требований
@@ -72,7 +72,7 @@
 | FR-008 ошибки/OpenAPI | T-003, T-021 | `internal/httpapi/errors_test.go`, `tests/contract_test.go` |
 | FR-009 конфиг/health/аудит/лимиты | T-002, T-017, T-020 | `internal/platform/config/config_test.go`, `tests/a001_07_no_leak_test.go` |
 | FR-010 jobs | T-010, T-016 | `tests/a001_06_migrations_jobs_test.go` |
-| FR-011 Compose | T-023 | `tests/smoke/compose_test.go` (A001-01) |
+| FR-011 Запуск (A001-01) | T-023, T-108 | `tests/a001_02_bootstrap_test.go`, `scripts/smoke-bare-metal.sh` |
 | FR-012 capabilities/CI | T-015, T-024 | `tests/contract_test.go`, CI |
 
 ## Отчёт о выполнении

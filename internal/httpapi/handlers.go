@@ -45,18 +45,14 @@ type sitesEnvelope struct {
 }
 
 func (s *Server) toSiteDTO(site model.Site) siteDTO {
-	status := site.Status
-	if site.ActiveDeploymentID != "" {
-		status = "published"
-	}
 	return siteDTO{
 		ID:                 site.ID,
 		Slug:               site.Slug,
 		Name:               site.Name,
 		OwnerAccountID:     site.AccountID,
-		Status:             status,
+		Status:             site.PublicationStatus(),
 		ActiveDeploymentID: site.ActiveDeploymentID,
-		PotentialURL:       s.deps.Config.SiteURL(site.Slug),
+		PotentialURL:       s.potentialURL(site),
 		CreatedAt:          site.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:          site.UpdatedAt.UTC().Format(time.RFC3339),
 	}
@@ -220,4 +216,15 @@ func requestHash(r *http.Request, body []byte) string {
 	payload := r.Method + "\n" + r.URL.EscapedPath() + "\n"
 	sum := sha256.Sum256(append([]byte(payload), body...))
 	return hex.EncodeToString(sum[:])
+}
+
+// potentialURL returns the single public URL of a site: its active custom
+// domain when one is active, otherwise its slug host.
+func (s *Server) potentialURL(site model.Site) string {
+	if s.deps.Domains != nil {
+		if host := s.deps.Domains.CanonicalHost(context.Background(), site); host != "" {
+			return s.deps.Config.HostURL(host)
+		}
+	}
+	return s.deps.Config.SiteURL(site.Slug)
 }

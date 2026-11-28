@@ -1,6 +1,6 @@
 // Package render compiles the declarative go-html-v1 templates of a release
 // into an immutable registry and renders them with bounded execution
-// (FR-259..FR-268, ADR-0032). The registry is built once per release and never
+// (FR-259..FR-268, ADR-0033). The registry is built once per release and never
 // mutated after activation; request-specific helpers are installed only on a
 // cloned execution instance, never on a cached prototype. Templates are data
 // projections, not code: the AST allowlist below is the authoritative boundary.

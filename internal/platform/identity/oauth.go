@@ -394,20 +394,11 @@ func (o *OAuth) consume(ctx context.Context, signature, kind string) (bool, erro
 // currentRole reads the live membership role. OAuth grants never outlive a
 // membership change or removal.
 func (o *OAuth) currentRole(ctx context.Context, userID, accountID string) (security.Role, error) {
-	var role string
-	err := o.db.QueryRowContext(ctx,
-		`SELECT role FROM memberships WHERE user_id = ? AND account_id = ?`, userID, accountID).Scan(&role)
-	if errors.Is(err, sql.ErrNoRows) {
+	role, err := activeAccountRole(ctx, o.db, userID, accountID)
+	if errors.Is(err, ErrNotFound) {
 		return security.RoleNone, oauthError(OAuthInvalidGrant, "membership is no longer active")
 	}
-	if err != nil {
-		return security.RoleNone, err
-	}
-	parsed, ok := security.ParseRole(role)
-	if !ok {
-		return security.RoleNone, oauthError(OAuthInvalidGrant, "membership role is invalid")
-	}
-	return parsed, nil
+	return role, err
 }
 
 func roleAllowsScopes(role security.Role, scopes []string) bool {
@@ -516,6 +507,12 @@ func (o *OAuth) Refresh(ctx context.Context, clientID, refreshToken string) (Tok
 	}
 	var data map[string]string
 	_ = json.Unmarshal([]byte(payload), &data)
+	// Check access before consuming the refresh token so a temporary account
+	// block does not prevent the same grant from refreshing after unblocking.
+	role, err := o.currentRole(ctx, userID, accountID)
+	if err != nil {
+		return TokenResponse{}, err
+	}
 	// Rotation is atomic: only one request may consume the token.
 	consumed, err := o.consume(ctx, string(hash), "refresh_token")
 	if err != nil {
@@ -523,12 +520,6 @@ func (o *OAuth) Refresh(ctx context.Context, clientID, refreshToken string) (Tok
 	}
 	if !consumed {
 		return TokenResponse{}, oauthError(OAuthInvalidGrant, "refresh token is expired, revoked or already used")
-	}
-	// The role is re-read from the live membership, so a demoted or removed user
-	// cannot keep writing or extend the grant forever.
-	role, err := o.currentRole(ctx, userID, accountID)
-	if err != nil {
-		return TokenResponse{}, err
 	}
 	grantedScopes := narrowScopes(role, decodeScopes(scopesJSON))
 	return o.issueTokens(ctx, grantID, clientID, userID, accountID, string(role), grantedScopes, audience, true)
@@ -732,7 +723,7 @@ func (o *OAuth) Grants(ctx context.Context, userID string) ([]Grant, error) {
 }
 
 // RevokeGrant revokes a grant and all tokens issued under it.
-func (o *OAuth) RevokeGrant(ctx context.Context, userID, grantID string) error {
+func (o *OAuth) RevokeGrant(ctx context.Context, userID, accountID, grantID string) error {
 	now := formatTime(o.cfg.Now().UTC())
 	tx, err := o.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -740,7 +731,8 @@ func (o *OAuth) RevokeGrant(ctx context.Context, userID, grantID string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	result, err := tx.ExecContext(ctx,
-		`UPDATE oauth_grants SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL`, now, grantID, userID)
+		`UPDATE oauth_grants SET revoked_at = ? WHERE id = ? AND user_id = ? AND account_id = ? AND revoked_at IS NULL`,
+		now, grantID, userID, accountID)
 	if err != nil {
 		return err
 	}

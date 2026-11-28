@@ -36,7 +36,7 @@ go test ./... && go test -race ./...
 | Последний owner не удаляется/не понижается, дубликат membership отклоняется | PASS |
 | OAuth: discovery → DCR → login → consent → code+PKCE → MCP-вызов → refresh-ротация → отзыв | PASS |
 | OAuth-негативы: redirect URI, plain PKCE, неверный verifier, CSRF, audience, повтор кода, access-as-refresh, management/`mcp` audience confusion | PASS |
-| Полный прогон | 179 test-функций, 304 PASS, 0 FAIL; все пакеты `ok`, включая `-race`; `govulncheck` — No vulnerabilities; Compose smoke PASS |
+| Полный прогон | 179 test-функций, 304 PASS, 0 FAIL; все пакеты `ok`, включая `-race`; `govulncheck` — No vulnerabilities; Сквозной smoke PASS |
 
 ## Исправления по кодревью (P1)
 

@@ -45,7 +45,7 @@
 | T-090 | Тесты A004-01…A004-07 через реальный SDK-клиент (initialize, list, call, негативы) | A004 | T-077…T-088 |
 | T-091 | E2E fixture workflow: contract → site → ZIP → prepare/upload/validate/publish → GET URL → upsert → public API | A004-02/03 | T-090 |
 | T-092 | Contract-тест: tools/scopes/annotations соответствуют реестру и capabilities; planned не заявлены | A004-07 | T-090 |
-| T-093 | Отчёт приёмки 004, README, Compose smoke (JSON-RPC через Caddy), финальный CI | DoD | T-091/T-092 |
+| T-093 | Отчёт приёмки 004, README, сквозной smoke (JSON-RPC), финальный CI | DoD | T-091/T-092 |
 
 ## Матрица трассировки
 
@@ -63,7 +63,7 @@
 
 ## Отчёт о выполнении
 
-Все задачи T-074…T-093 выполнены; A004-01…A004-07 покрыты автотестами через реальный Go SDK-клиент, Compose smoke проверяет MCP через Caddy.
+Все задачи T-074…T-093 выполнены; A004-01…A004-07 покрыты автотестами через реальный Go SDK-клиент, Сквозной smoke проверяет MCP-эндпоинт напрямую.
 
 Уточнения по ходу реализации:
 

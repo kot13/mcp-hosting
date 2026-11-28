@@ -97,6 +97,8 @@ func (s *Server) formsSubmissionHandler() http.Handler {
 				s.writeError(w, r, errValidation("form", strings.TrimPrefix(err.Error(), formsapi.ErrValidation.Error()+": ")))
 			case errors.Is(err, formsapi.ErrIdempotency):
 				s.writeError(w, r, newAPIError(http.StatusConflict, CodeConflict, "idempotency key was already used with a different payload"))
+			case errors.Is(err, formsapi.ErrQuotaExceeded):
+				s.writeError(w, r, errUnavailable("site_storage_quota_exceeded"))
 			case errors.Is(err, formsapi.ErrHoneypot):
 				// Honeypot hits look successful but write nothing.
 				s.writeJSON(w, r, http.StatusCreated, map[string]any{"submission_id": "sub_ignored"})

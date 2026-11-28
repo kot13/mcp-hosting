@@ -1,6 +1,6 @@
 # 010 — Dynamic Websites: технический план реализации
 
-**Статус:** предлагается · **Дата:** 2026-11-27 · **Документы:** [CONSTITUTION.md](../../CONSTITUTION.md), [SPECIFICATION.md](../../SPECIFICATION.md), [spec.md](../../specs/010-dynamic-pages/spec.md), [ADR-0032](../adr/0032-dynamic-pages-declarative-ssr.md), [ADR-0010](../adr/0010-releases-and-atomic-publish.md), [ADR-0019](../adr/0019-public-data-access.md), [ADR-0021](../adr/0021-bundle-versus-effective-schema.md), [ADR-0028](../adr/0028-seo-processing.md)
+**Статус:** предлагается · **Дата:** 2026-11-27 · **Документы:** [CONSTITUTION.md](../../CONSTITUTION.md), [SPECIFICATION.md](../../SPECIFICATION.md), [spec.md](../../specs/010-dynamic-pages/spec.md), [ADR-0033](../adr/0033-dynamic-pages-declarative-ssr.md), [ADR-0010](../adr/0010-releases-and-atomic-publish.md), [ADR-0019](../adr/0019-public-data-access.md), [ADR-0021](../adr/0021-bundle-versus-effective-schema.md), [ADR-0028](../adr/0028-seo-processing.md)
 
 Этап добавляет collection-driven декларативный SSR: динамические маршруты (URL + запросы к коллекциям + `html/template`), общий Public Query Resolver поверх существующего Data Engine, динамический sitemap и capability `dynamic_pages`. Задачи — [010-dynamic-pages-tasks.md](./010-dynamic-pages-tasks.md).
 
@@ -77,7 +77,7 @@ internal/platform/dynamic/
 
 ### 4.2. AST allowlist и call graph
 
-Позитивный allowlist по AST (не denylist строк), как в ADR-0032 §3: literals/actions/pipelines/dot/variables, `if/else`, `with/else`, `range/else` только по `.alias.items`, `:=`, `define`, literal `template`. Запрет `call`, dynamic invocation, `=`, произвольных range-generator, integer range, рекурсии/циклов, `block`, dynamic names, `break/continue`, вложенных range (в т.ч. транзитивно через partial). Ограничения pipeline length/AST size/depth/invocation graph; unknown AST-узлы после обновления Go — reject.
+Позитивный allowlist по AST (не denylist строк), как в ADR-0033 §3: literals/actions/pipelines/dot/variables, `if/else`, `with/else`, `range/else` только по `.alias.items`, `:=`, `define`, literal `template`. Запрет `call`, dynamic invocation, `=`, произвольных range-generator, integer range, рекурсии/циклов, `block`, dynamic names, `break/continue`, вложенных range (в т.ч. транзитивно через partial). Ограничения pipeline length/AST size/depth/invocation graph; unknown AST-узлы после обновления Go — reject.
 
 Bounded execution: acyclic call graph + консервативный upper bound; bounded output writer с проверкой deadline; стоимость функций до allocation.
 
@@ -125,7 +125,7 @@ Per-request helpers — через clone прототипа до первого 
 
 ## 9. Порядок работ (эпики соответствуют tasks)
 
-1. **A. Контракт/ADR** — ADR-0032, carriage return normative docs (SPECIFICATION §6/12, compatibility), идентификаторы FR/ADR сверены.
+1. **A. Контракт/ADR** — ADR-0033, carriage return normative docs (SPECIFICATION §6/12, compatibility), идентификаторы FR/ADR сверены.
 2. **B. Bundle/validation** — `manifest-v1.schema.json` + `schemas/routes/v1.schema.json`, DTO, safe materialization `templates/`, route planner, overlap/paths/versions.
 3. **C. Data** — общий resolver (section 3), существующие тесты зелёные.
 4. **D. Renderer** — registry/allowlist/escaping/helpers/bounded/cache/admission; isolation доказана до capability.

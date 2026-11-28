@@ -13,7 +13,6 @@
 | Analytics report | `v1` | поля аддитивны; методика документирована |
 | Export/snapshot format | `1` | обратная совместимость чтения в пределах major |
 | Go | 1.26.x | сборка из исходников; CGO не требуется |
-| Docker | Engine 24+, Compose v2 | образы linux/amd64, linux/arm64 |
 
 Backward compatibility: данные и bundle, созданные в 1.x, читаются в 1.y (y≥x).
 Downgrade после несовместимых миграций запрещён; откат — restore snapshot.

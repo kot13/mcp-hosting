@@ -17,7 +17,7 @@
 
 | Компонент | Пути | Лицензия (SPDX) |
 |---|---|---|
-| Ядро: runtime, management API, CLI, storage, миграции, jobs, deploy- и CI-инструменты, тесты, Dockerfile | `cmd/`, `internal/`, `migrations/`, `deploy/`, `tests/`, `scripts/`, `.github/`, `Dockerfile`, `go.mod`, `go.sum` | `AGPL-3.0-only` (root `LICENSE`) |
+| Ядро: runtime, management API, CLI, storage, миграции, jobs, deploy- и CI-инструменты, тесты | `cmd/`, `internal/`, `migrations/`, `tests/`, `scripts/`, `.github/`, `go.mod`, `go.sum` | `AGPL-3.0-only` (root `LICENSE`) |
 | Открытые спецификации | `SPECIFICATION.md`, `specs/` | `Apache-2.0` (`LICENSE-APACHE-2.0`, `specs/LICENSE`) |
 | Публичные контракты | `schemas/` (OpenAPI 3.1, JSON Schema) | `Apache-2.0` (`LICENSE-APACHE-2.0`, `schemas/LICENSE`) |
 | Самостоятельные клиентские SDK и примеры (когда появятся, например `sdk/`, `examples/`) | будущие каталоги | `Apache-2.0` |
@@ -53,5 +53,5 @@
 
 ## Проверка
 
-- `tests/delivery_test.go` проверяет наличие и содержание `LICENSE`, `LICENSE-APACHE-2.0`, `specs/LICENSE`, `schemas/LICENSE`, `NOTICE`, упоминание обеих лицензий в README и OCI-label в Dockerfile.
+- `tests/delivery_test.go` проверяет наличие и содержание `LICENSE`, `LICENSE-APACHE-2.0`, `specs/LICENSE`, `schemas/LICENSE`, `NOTICE`, упоминание обеих лицензий в README, NOTICE и файлах лицензий в release bundle.
 - Контрольные суммы канонических текстов: AGPL-3.0 `0d96a4ff…`, Apache-2.0 `cfc7749b…` (GNU/Apache official texts).

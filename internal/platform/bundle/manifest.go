@@ -5,14 +5,11 @@
 package bundle
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"unicode/utf8"
 
+	"mcp-hosting/internal/platform/jsonpath"
 	"mcp-hosting/internal/platform/model"
 )
 
@@ -36,7 +33,7 @@ type Manifest struct {
 
 // Backend references backend configuration. Stage 003 supports collections;
 // forms are reserved for stage 005 (FR-021, FR-046) and routes for stage 010
-// (declarative SSR, ADR-0032). Routes are rejected with capability_unavailable
+// (declarative SSR, ADR-0033). Routes are rejected with capability_unavailable
 // until the dynamic_pages capability is available.
 type Backend struct {
 	Collections string `json:"collections,omitempty"`
@@ -103,13 +100,11 @@ func ParseManifest(body []byte, maxBytes int64) (Manifest, []model.ValidationIss
 	}
 
 	var manifest Manifest
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&manifest); err != nil {
-		return fail("unsupported_field", "manifest.json is invalid or contains unsupported fields: "+safeJSONError(err))
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return fail("manifest_invalid", "manifest.json must contain exactly one JSON object")
+	if problem := jsonpath.Decode(body, "manifest.json", DecodeProblemCode, &manifest); problem.Code != "" {
+		if problem.Code == jsonpath.CodeTrailingContent {
+			return fail("manifest_invalid", "manifest.json must contain exactly one JSON object")
+		}
+		return fail(problem.Code, problemMessage(problem))
 	}
 
 	if manifest.SchemaVersion != ManifestSchemaVersion {
@@ -168,25 +163,19 @@ func ParseManifest(body []byte, maxBytes int64) (Manifest, []model.ValidationIss
 	return manifest, issues
 }
 
-// safeJSONError strips decoder output to a stable, non-echoing message. Field
-// names are useful for agents; values and HTML are not echoed.
-func safeJSONError(err error) string {
-	message := err.Error()
-	switch {
-	case strings.Contains(message, "unknown field"):
-		quoted := ""
-		if parts := strings.Split(message, "\""); len(parts) >= 2 {
-			quoted = parts[1]
-		}
-		if quoted != "" {
-			return "unknown field " + quoted
-		}
-		return "unknown field"
-	case strings.Contains(message, "unexpected end"):
-		return "unexpected end of JSON"
-	case strings.Contains(message, "cannot unmarshal"):
-		return "field has the wrong type"
-	default:
-		return "invalid JSON"
+// DecodeProblemCode is the stable validation code for a manifest that is not a
+// decodable declaration (unknown field, wrong value type, malformed JSON).
+const DecodeProblemCode = "unsupported_field"
+
+// decodeMessage is the decode problem dialect: the exact key path is appended
+// so an unknown field is never reported without its location. Values are never
+// echoed (the archive is untrusted).
+const decodeMessage = "manifest.json is invalid or contains unsupported fields"
+
+// problemMessage renders a decode problem for the report.
+func problemMessage(problem jsonpath.JSONProblem) string {
+	if problem.Path == "" {
+		return decodeMessage + ": " + problem.Message
 	}
+	return decodeMessage + " at " + problem.Path + ": " + problem.Message
 }

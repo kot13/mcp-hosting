@@ -75,7 +75,7 @@ jobs:
           done
           # License + runbooks so the downloaded bundle is self-describing.
           cp LICENSE LICENSE-APACHE-2.0 NOTICE "$BUNDLE/"
-          cp docs/runbooks/bare-metal.md docs/runbooks/upgrade.md docs/runbooks/restore.md "$BUNDLE/docs/runbooks/" 2>/dev/null || true
+          cp docs/runbooks/*.md "$BUNDLE/docs/runbooks/"
 
       - name: Archive and checksum
         env:
@@ -111,7 +111,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build full bundle (compose + install + SBOM + checksums)
+      - name: Build full bundle (binaries, runbooks, SBOM and checksums)
         env:
           GIT_COMMIT: ${{ github.sha }}
         run: |

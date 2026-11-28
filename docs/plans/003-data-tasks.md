@@ -62,7 +62,7 @@
 | T-070 | OpenAPI 3.1 + JSON Schema (collections, records, media, public API), контрактные тесты | FR-048/049 | T-060/T-062/T-066 |
 | T-071 | Тесты A003-01…A003-07 (изоляция, динамика, валидация, миграции, crash, media, LRU) | A003 | T-049…T-070 |
 | T-072 | E2E fixture каталога: bundle+`backend.collections` → CRUD → публичное чтение → обновление без деплоя | DoD | T-071 |
-| T-073 | Отчёт приёмки 003, README, Compose smoke, финальный CI | DoD | T-072 |
+| T-073 | Отчёт приёмки 003, README, сквозной smoke, финальный CI | DoD | T-072 |
 
 ## Матрица трассировки
 

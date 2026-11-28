@@ -64,14 +64,18 @@ type Submission struct {
 // InsertSubmission writes the record, the idempotency row and the outbox event
 // in one transaction (FR-085, FR-088). It returns the existing submission when
 // the same key and payload hash were already stored.
-func InsertSubmission(ctx context.Context, db *sql.DB, collection *schemacontract.Collection,
+func (h *Handle) InsertSubmission(ctx context.Context, collection *schemacontract.Collection,
 	fields map[string]json.RawMessage, scope, key, requestHash, formName string, notify bool, now time.Time) (Submission, bool, error) {
-	tx, err := db.BeginTx(ctx, nil)
+	h.WriteMu.Lock()
+	defer h.WriteMu.Unlock()
+
+	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return Submission{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var idempotencyBytes int64
 	if key != "" {
 		var submissionID, createdAt string
 		err := tx.QueryRowContext(ctx,
@@ -92,6 +96,16 @@ func InsertSubmission(ctx context.Context, db *sql.DB, collection *schemacontrac
 		if existing > 0 {
 			return Submission{}, false, ErrDuplicate
 		}
+		idempotencyBytes = int64(len(scope) + len(key) + len(requestHash))
+	}
+
+	var pageSize int64
+	if err := tx.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil {
+		return Submission{}, false, err
+	}
+	reserve := submissionWriteReserve(collection, fields, pageSize, idempotencyBytes, notify)
+	if err := h.manager.CheckQuota(h.SiteID, reserve); err != nil {
+		return Submission{}, false, err
 	}
 
 	record, err := Upsert(ctx, tx, collection, UpsertInput{Fields: fields, CreateOnly: true}, now)
@@ -125,10 +139,52 @@ func InsertSubmission(ctx context.Context, db *sql.DB, collection *schemacontrac
 			return Submission{}, false, err
 		}
 	}
+	var pages int64
+	if err := tx.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages); err != nil {
+		return Submission{}, false, err
+	}
+	if pages*pageSize > h.manager.QuotaBytes() {
+		return Submission{}, false, ErrQuotaExceeded
+	}
+	if err := h.manager.CheckQuota(h.SiteID, 0); err != nil {
+		return Submission{}, false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return Submission{}, false, err
 	}
 	return submission, false, nil
+}
+
+func submissionWriteReserve(collection *schemacontract.Collection, fields map[string]json.RawMessage, pageSize, idempotencyBytes int64, notify bool) int64 {
+	// Reserve space for the row and its primary-key index, optional secondary
+	// indexes, and the service tables and indexes written by the transaction.
+	trees := int64(2)
+	payload := int64(256)
+	for name, field := range collection.Fields {
+		value, supplied := fields[name]
+		if !supplied {
+			value = field.Default
+		}
+		fieldBytes := int64(len(value) + 16)
+		payload += fieldBytes
+		if field.Index || field.Unique {
+			trees++
+			payload += fieldBytes + 64
+		}
+	}
+	if idempotencyBytes > 0 {
+		trees += 2
+		payload += 2*idempotencyBytes + 256
+	}
+	if notify {
+		trees += 2
+		payload += 1024
+	}
+	// Budget pages for B-tree changes, overflow and WAL frames. WAL pages
+	// can coexist with their copies in the main file during a checkpoint.
+	const walFrameHeader = 24
+	pages := 3*trees + (payload+pageSize-1)/pageSize
+	return pages*(2*pageSize+walFrameHeader) + 32 // WAL file header
 }
 
 // OutboxEvent is one pending notification.

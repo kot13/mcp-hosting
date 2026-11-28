@@ -50,9 +50,9 @@
 
 | ID | Задача | Результат / FR | Зависит от |
 |---|---|---|---|
-| T-108 | `scripts/smoke-bare-metal.sh`: два бинарника, `DATA_DIR`, bootstrap, deploy ZIP, публичное чтение, restart — без Docker | FR-209 | T-106 |
-| T-109 | `docs/runbooks/bare-metal.md`: setcap/systemd socket-activation, env, миграция с Compose, deprecated-политика | FR-209 | T-108 |
-| T-110 | Пометить deprecated `deploy/compose*.yaml`, `deploy/Caddyfile*`, `install.sh`; обновить ADR-0026 ссылкой на ADR-0030; CHANGELOG | FR-210 | T-109 |
+| T-108 | `scripts/smoke-bare-metal.sh`: два бинарника, `DATA_DIR`, bootstrap, deploy ZIP, публичное чтение, restart | FR-209 | T-106 |
+| T-109 | `docs/runbooks/bare-metal.md`: setcap/systemd socket-activation, env, `docs/runbooks/publication.md`, очистка удалённого контейнерного профиля | FR-209 | T-108 |
+| T-110 | Удалить контейнерный профиль и скрипты установки одной командой; обновить ADR-0026 ссылкой на ADR-0030; CHANGELOG | FR-210 | T-109 |
 | T-111 | Отчёт приёмки 008, README, финальный `scripts/ci.sh` + SBOM/scan | DoD | T-110 |
 
 ## Матрица трассировки

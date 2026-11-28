@@ -346,6 +346,9 @@ func (s *Service) ResolvePreview(ctx context.Context, token, slug string) (*Rele
 	if err != nil || site.Slug != slug {
 		return nil, ErrPreviewInvalid
 	}
+	if active, err := s.store.SiteAccountActive(ctx, verified.SiteID); err != nil || !active {
+		return nil, ErrPreviewInvalid
+	}
 	dep, err := s.store.GetDeployment(ctx, verified.SiteID, verified.DeploymentID)
 	if err != nil {
 		return nil, ErrPreviewInvalid

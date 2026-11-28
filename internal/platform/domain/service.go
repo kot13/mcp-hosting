@@ -13,7 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,9 +42,16 @@ var (
 	ErrTooMany         = errors.New("domain: too many domains for the site")
 	ErrVerification    = errors.New("domain: DNS verification failed")
 	ErrTLS             = errors.New("domain: TLS is not ready")
+	// ErrInvalidTransition means the domain row changed between read and write.
+	ErrInvalidTransition = errors.New("domain: status changed concurrently")
+	// ErrDomainInUse means the site already serves another custom domain.
+	ErrDomainInUse = errors.New("domain: site already has an active custom domain")
 )
 
-// MaxDomainsPerSite bounds custom domains per site.
+// MaxDomainsPerSite bounds the custom domains *attached* to a site. A site has
+// exactly one public domain: its slug host <slug>.<base> or one custom domain.
+// Extra attachments exist only to migrate: they stay verified/provisioning_tls
+// and never serve, while the active one is removed they take over on verify.
 const MaxDomainsPerSite = 20
 
 // Store is the persistence port.
@@ -57,6 +64,19 @@ type Store interface {
 	SetPrimaryDomain(ctx context.Context, siteID, domainID string, now time.Time) error
 	CountDomainsBySite(ctx context.Context, siteID string) (int, error)
 	GetSite(ctx context.Context, id string) (model.Site, error)
+}
+
+// The optional Store capabilities below keep the domain service decoupled from
+// deployment storage.
+
+// siteLookup resolves a slug to its site for canonical URL decisions.
+type siteLookup interface {
+	SiteBySlug(ctx context.Context, slug string) (model.Site, error)
+}
+
+// servingIndex maintains per-site routing keys of the domains that serve.
+type servingIndex interface {
+	SetDomainServing(ctx context.Context, siteID, hostname string, serving bool, now time.Time) error
 }
 
 // DomainRecord mirrors the storage row.
@@ -81,8 +101,11 @@ type Resolver interface {
 	LookupTXT(ctx context.Context, name string) ([]string, error)
 }
 
-// TLSProbe verifies that the hostname serves a valid certificate for itself and
-// that the site answers through this installation; tests inject a fake.
+// TLSProbe verifies TLS readiness of a custom hostname: a handshake with SNI =
+// hostname that presents a valid, trusted certificate for that hostname. It
+// deliberately says nothing about the site being servable — routing a custom
+// host is enabled by activation itself, so requiring HTTP 200 here would make
+// activation depend on its own precondition (FR-103, ADR-0026).
 type TLSProbe interface {
 	Probe(ctx context.Context, hostname string) error
 }
@@ -260,23 +283,90 @@ func (s *Service) checkTarget(ctx context.Context, host string) error {
 }
 
 // promote probes TLS and moves the domain to active or provisioning_tls.
+//
+// The probe verdict is written under a compare-and-swap from the current
+// status; the status the update was written to is the one returned. A refused
+// transition is an error rather than a silent no-op, so a domain can never be
+// reported as active while the stored row still says otherwise.
 func (s *Service) promote(ctx context.Context, record DomainRecord) (DomainRecord, error) {
+	now := s.cfg.Now().UTC()
 	if s.cfg.TLS != nil {
 		if err := s.cfg.TLS.Probe(ctx, record.Hostname); err != nil {
-			_, _ = s.cfg.Store.UpdateDomainStatus(ctx, record.ID, record.Status, StatusProvisioningTLS,
-				"certificate is not ready yet", true, s.cfg.Now().UTC())
+			reason := tlsReason(err)
+			if _, err := s.cfg.Store.UpdateDomainStatus(ctx, record.ID, record.Status,
+				StatusProvisioningTLS, reason, true, now); err != nil {
+				return DomainRecord{}, err
+			}
 			record.Status = StatusProvisioningTLS
-			record.LastError = "certificate is not ready yet"
+			record.LastError = reason
 			return record, nil
 		}
 	}
-	now := s.cfg.Now().UTC()
-	if _, err := s.cfg.Store.UpdateDomainStatus(ctx, record.ID, record.Status, StatusActive, "", true, now); err != nil {
+	// One public domain per site: the slug host and a custom domain must never
+	// serve the same site at the same time.
+	if other, err := s.activeOther(ctx, record); err != nil {
 		return DomainRecord{}, err
+	} else if other != "" {
+		reason := "another custom domain is already active for this site: " + other
+		if moved, err := s.cfg.Store.UpdateDomainStatus(ctx, record.ID, record.Status,
+			StatusProvisioningTLS, reason, true, now); err != nil {
+			return DomainRecord{}, err
+		} else if !moved {
+			return DomainRecord{}, fmt.Errorf("%w: status changed concurrently while checking %s",
+				ErrInvalidTransition, record.Hostname)
+		}
+		record.Status = StatusProvisioningTLS
+		record.LastError = reason
+		return record, nil
+	}
+	moved, err := s.cfg.Store.UpdateDomainStatus(ctx, record.ID, record.Status, StatusActive, "", true, now)
+	if err != nil {
+		return DomainRecord{}, err
+	}
+	if !moved {
+		return DomainRecord{}, fmt.Errorf("%w: status changed concurrently while promoting %s",
+			ErrInvalidTransition, record.Hostname)
+	}
+	if index, ok := s.cfg.Store.(servingIndex); ok {
+		if err := index.SetDomainServing(ctx, record.SiteID, record.Hostname, true, now); err != nil {
+			return DomainRecord{}, err
+		}
 	}
 	record.Status = StatusActive
 	record.LastError = ""
 	return record, nil
+}
+
+// activeOther returns the hostname of another custom domain of the same site
+// that already serves it, or "" when this domain may become the one.
+func (s *Service) activeOther(ctx context.Context, record DomainRecord) (string, error) {
+	records, err := s.cfg.Store.ListDomainsBySite(ctx, record.SiteID)
+	if err != nil {
+		return "", err
+	}
+	for _, candidate := range records {
+		if candidate.ID == record.ID {
+			continue
+		}
+		if candidate.Status == StatusActive {
+			return candidate.Hostname, nil
+		}
+	}
+	return "", nil
+}
+
+// tlsReason turns a probe failure into the operator-facing last_error. The
+// probe already names what failed (handshake, name, trust chain, expiry); only
+// an unclassified failure keeps the generic wording.
+func tlsReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	reason := strings.TrimSpace(strings.TrimPrefix(err.Error(), ErrTLS.Error()+": "))
+	if reason == "" || reason == ErrTLS.Error() {
+		return "certificate is not ready yet"
+	}
+	return "certificate is not ready: " + reason
 }
 
 // List returns the domains of a site.
@@ -299,6 +389,14 @@ func (s *Service) Remove(ctx context.Context, actor security.Principal, siteID, 
 	record, err := s.cfg.Store.DomainByHostname(ctx, host)
 	if err != nil || record.SiteID != siteID {
 		return ErrNotFound
+	}
+	if record.Status == StatusActive {
+		if index, ok := s.cfg.Store.(servingIndex); ok {
+			// Fail closed: the slug host must never take over silently.
+			if err := index.SetDomainServing(ctx, record.SiteID, record.Hostname, false, s.cfg.Now().UTC()); err != nil {
+				return err
+			}
+		}
 	}
 	return s.cfg.Store.DeleteDomain(ctx, record.ID)
 }
@@ -396,12 +494,20 @@ func (SystemResolver) LookupTXT(ctx context.Context, name string) ([]string, err
 	return net.DefaultResolver.LookupTXT(ctx, name)
 }
 
-// HTTPSTLSProbe verifies the certificate chain/hostname, the HTTPS response and
-// the platform instance header. A bare TCP listener on :443 is not enough.
+// HTTPSTLSProbe verifies TLS readiness of a custom hostname from the network
+// position of this installation: a TCP+TLS handshake to :443 with SNI set to
+// the hostname, the presented certificate validated against the trust store and
+// against the hostname itself, and no expired certificate. Nothing about the
+// HTTP response is inspected — the route to the site does not exist until the
+// domain is active, so a 404 during provisioning is expected, not a failure.
 type HTTPSTLSProbe struct {
 	Timeout time.Duration
-	// RequireHeader must be present with a non-empty value (default X-MCP-Hosting).
-	RequireHeader string
+	// ServerName overrides the SNI/hostname checked in the certificate; tests
+	// use it together with DialAddress to reach a local listener.
+	ServerName string
+	// DialAddress overrides the TCP target (host:port); empty means the
+	// hostname itself on Port.
+	DialAddress string
 	// Port defaults to 443; tests may point at a local TLS server.
 	Port int
 	// RootCAs overrides the trust store in tests.
@@ -414,39 +520,121 @@ func (p HTTPSTLSProbe) Probe(ctx context.Context, hostname string) error {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	header := p.RequireHeader
-	if header == "" {
-		header = "X-MCP-Hosting"
-	}
 	port := p.Port
 	if port == 0 {
 		port = 443
 	}
-	client := &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{ServerName: hostname, MinVersion: tls.VersionTLS12, RootCAs: p.RootCAs},
-			DialContext:     (&net.Dialer{Timeout: timeout}).DialContext,
-		},
+	serverName := p.ServerName
+	if serverName == "" {
+		serverName = hostname
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		fmt.Sprintf("https://%s/", net.JoinHostPort(hostname, fmt.Sprintf("%d", port))), nil)
+	address := p.DialAddress
+	if address == "" {
+		address = net.JoinHostPort(hostname, strconv.Itoa(port))
+	}
+
+	dialer := &net.Dialer{Timeout: timeout}
+	rawConn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrTLS, err)
+		return fmt.Errorf("%w: cannot reach %s: %v", ErrTLS, address, err)
 	}
-	request.Host = hostname
-	response, err := client.Do(request)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrTLS, err)
+	// The handshake owns the connection from here on.
+	conn := tls.Client(rawConn, &tls.Config{
+		ServerName:         serverName,
+		MinVersion:         tls.VersionTLS12,
+		RootCAs:            p.RootCAs,
+		ClientSessionCache: nil,
+	})
+	handshakeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := conn.HandshakeContext(handshakeCtx); err != nil {
+		_ = rawConn.Close()
+		return fmt.Errorf("%w: TLS handshake for %s failed: %v", ErrTLS, serverName, err)
 	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w: site returned HTTP %d", ErrTLS, response.StatusCode)
+	defer func() { _ = conn.Close() }()
+
+	state := conn.ConnectionState()
+	if len(state.PeerCertificates) == 0 {
+		return fmt.Errorf("%w: %s presented no certificate", ErrTLS, serverName)
 	}
-	if response.Header.Get(header) == "" {
-		return fmt.Errorf("%w: response did not come from this installation", ErrTLS)
+	leaf := state.PeerCertificates[0]
+	now := time.Now()
+	if now.After(leaf.NotAfter) {
+		return fmt.Errorf("%w: certificate for %s expired on %s", ErrTLS, serverName,
+			leaf.NotAfter.UTC().Format(time.RFC3339))
+	}
+	if now.Before(leaf.NotBefore) {
+		return fmt.Errorf("%w: certificate for %s is not valid before %s", ErrTLS, serverName,
+			leaf.NotBefore.UTC().Format(time.RFC3339))
+	}
+	// crypto/tls already checks these for a client handshake; re-checking keeps
+	// the reason explicit in last_error instead of a generic Handshake failure.
+	if err := leaf.VerifyHostname(serverName); err != nil {
+		return fmt.Errorf("%w: certificate is not valid for %s: %v", ErrTLS, serverName, err)
+	}
+	intermediates := x509.NewCertPool()
+	for _, cert := range state.PeerCertificates[1:] {
+		intermediates.AddCert(cert)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		DNSName:       serverName,
+		Intermediates: intermediates,
+		Roots:         p.RootCAs,
+		CurrentTime:   now,
+	}); err != nil {
+		return fmt.Errorf("%w: certificate chain for %s is not trusted: %v", ErrTLS, serverName, err)
 	}
 	return nil
+}
+
+// CanonicalHost returns the single public hostname a site is served under: its
+// active custom domain when one exists, otherwise <slug>.<base>. A site never
+// answers on the slug host while a custom domain serves it.
+func (s *Service) CanonicalHost(ctx context.Context, site model.Site) string {
+	if host := s.ActiveHost(ctx, site.ID); host != "" {
+		return host
+	}
+	base := strings.ToLower(strings.TrimSpace(s.cfg.BaseDomain))
+	if base == "" {
+		return ""
+	}
+	return site.Slug + "." + base
+}
+
+// ActiveHost returns the custom domain that currently serves the site, if any.
+func (s *Service) ActiveHost(ctx context.Context, siteID string) string {
+	records, err := s.cfg.Store.ListDomainsBySite(ctx, siteID)
+	if err != nil {
+		return ""
+	}
+	for _, record := range records {
+		if record.Status == StatusActive {
+			return record.Hostname
+		}
+	}
+	return ""
+}
+
+// ShadowedHost returns the custom domain that has replaced <slug>.<base>, or ""
+// while the site is still served under its slug host. A retired slug host never
+// serves the site: requests to it are redirected to the single public domain, so
+// one site is never reachable — or indexed — under two addresses.
+func (s *Service) ShadowedHost(ctx context.Context, slug string) string {
+	lookup, ok := s.cfg.Store.(siteLookup)
+	if !ok || s.cfg.BaseDomain == "" {
+		return ""
+	}
+	site, err := lookup.SiteBySlug(ctx, strings.ToLower(slug))
+	if err != nil {
+		return ""
+	}
+	return s.ActiveHost(ctx, site.ID)
+}
+
+// SlugShadowed reports whether <slug>.<base> has been retired in favour of a
+// custom domain.
+func (s *Service) SlugShadowed(ctx context.Context, slug string) bool {
+	return s.ShadowedHost(ctx, slug) != ""
 }
 
 // PrimaryHost returns the active primary hostname of a site, if any.

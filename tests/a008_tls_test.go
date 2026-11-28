@@ -41,11 +41,13 @@ func TestA008_03_TLSEnabledBuildsInCoreIntegration(t *testing.T) {
 		t.Fatal("unknown domain must be denied by the in-core gate")
 	}
 
-	// A slug site becomes cert-eligible only once it has an active deployment.
+	// Any existing site is cert-eligible: its host always has something to serve
+	// over TLS (the release, or the 404 page of an unpublished site). Without the
+	// certificate the handshake would fail and the host would answer nothing.
 	admin := h.bootstrapAdmin()
 	siteID := h.newSite(admin, "Cert Slug", "cert-slug")
-	if h.app.TLS.Allowed(ctx, "cert-slug.localhost") {
-		t.Fatal("slug site without a deployment must not be cert-eligible")
+	if !h.app.TLS.Allowed(ctx, "cert-slug.localhost") {
+		t.Fatal("slug site must be cert-eligible to serve its 404 page before publishing")
 	}
 	depID := h.prepareAndUpload(admin, siteID, makeZip(t, []zipEntry{
 		{Name: "manifest.json", Body: []byte(`{"schema_version":1,"name":"Cert Slug","public_dir":"public"}`)},

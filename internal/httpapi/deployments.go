@@ -323,12 +323,13 @@ func (s *Server) handleIssuePreview(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, err)
 		return
 	}
-	site, err := s.deps.Sites.Get(r.Context(), principal, dep.SiteID, requestIDFrom(r.Context()))
+	previewSite, err := s.deps.Sites.Get(r.Context(), principal, dep.SiteID, requestIDFrom(r.Context()))
 	if err != nil {
 		s.writeError(w, r, err)
 		return
 	}
-	previewURL := s.deps.Config.SiteURL(strings.TrimSpace(site.Slug)) + deploy.PreviewPathPrefix + link.Token + "/"
+	// Preview links follow the public domain of the site like every other URL.
+	previewURL := s.potentialURL(previewSite) + deploy.PreviewPathPrefix + link.Token + "/"
 	s.writeJSON(w, r, http.StatusOK, previewResponse{
 		PreviewURL:   previewURL,
 		DeploymentID: dep.ID,

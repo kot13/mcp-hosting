@@ -134,6 +134,6 @@ Unit: manifest/schema drift, path normalization, MIME policy, ratio, cache heade
 
 1. A002-01…A002-07 покрыты автотестами; `go test ./...`, `-race`, `gofmt`, `vet`, `govulncheck` зелёные.
 2. OpenAPI/JSON Schema соответствуют маршрутам и Go-структурам (контрактные тесты), три фикстуры в репозитории.
-3. Работает `docker compose` сценарий: создать сайт → `hosting deploy` → открыть URL → rollback.
+3. Работает сквозной сценарий: создать сайт → `hosting deploy` → открыть URL → rollback.
 4. Не реализована функциональность 003+; backend-ссылки отклоняются `capability_unavailable`; сервер не исполняет код из архива.
 5. README/ADR/отчёт обновлены; лимиты и предупреждения (`features`, soft 404) документированы.

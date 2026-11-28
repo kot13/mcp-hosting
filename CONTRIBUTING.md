@@ -20,7 +20,8 @@ scripts/ci.sh
 ```
 
 Requirements: Go 1.26+, no CGO. Integration tests use `httptest` and temp
-directories; Docker is needed only for `scripts/smoke.sh`.
+directories; `scripts/smoke-bare-metal.sh` exercises the two binaries end to end
+on a host without extra runtimes.
 
 ## Rules
 

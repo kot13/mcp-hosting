@@ -39,6 +39,12 @@ func (s *Server) handleSiteRequest(w http.ResponseWriter, r *http.Request) {
 	release, err := s.deps.Deployments.ResolveActive(r.Context(), info.Slug)
 	if err != nil {
 		if errors.Is(err, deploy.ErrNotPublished) || errors.Is(err, deploy.ErrNotFound) {
+			if wantsHTML(r) {
+				// A custom host with no site behind it is a missing site, not an
+				// API error: a visitor must see a page, not a JSON envelope.
+				s.serveDefaultNotFound(w, r, false)
+				return
+			}
 			s.writeError(w, r, errNotFound("site is not published"))
 			return
 		}

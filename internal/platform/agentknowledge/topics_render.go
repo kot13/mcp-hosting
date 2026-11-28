@@ -138,3 +138,21 @@ func (p *Package) renderExamples() string {
 	}
 	return b.String()
 }
+
+// renderDataAndForms renders the data-and-forms topic from its canonical body
+// plus the working example. The example is appended after the closing prose so
+// the topic and platform://examples/forms cannot drift.
+func (p *Package) renderDataAndForms() string {
+	body, err := contentFS.ReadFile("content/data-and-forms.md")
+	if err != nil {
+		panic("agentknowledge: read data-and-forms body: " + err.Error())
+	}
+	example, err := p.Example("forms")
+	if err != nil {
+		panic("agentknowledge: render data-and-forms example: " + err.Error())
+	}
+	return strings.Replace(string(body), FormExamplePlaceholder, example, 1)
+}
+
+// FormExamplePlaceholder marks where the working form example is inlined.
+const FormExamplePlaceholder = "{{forms_example}}"

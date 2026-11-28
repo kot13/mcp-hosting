@@ -1,5 +1,5 @@
 // Package routes implements the declarative dynamic-routes contract of stage
-// 010 (ADR-0032): a strict DTO for backend/routes.json plus semantic
+// 010 (ADR-0033): a strict DTO for backend/routes.json plus semantic
 // validation. It has no HTTP, database or template dependencies and never
 // executes anything from a bundle. The Go structs mirror
 // schemas/routes/v1.schema.json; a drift test keeps them in sync.
@@ -21,7 +21,7 @@ import (
 // SchemaVersion is the only accepted routes schema version in stage 010.
 const SchemaVersion = 1
 
-// TemplateEngine is the single public template profile (FR-244, ADR-0032).
+// TemplateEngine is the single public template profile (FR-244, ADR-0033).
 const TemplateEngine = "go-html-v1"
 
 // Hard limits mirrored from the contract (FR-249, FR-250, FR-266). Existing

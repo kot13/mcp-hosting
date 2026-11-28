@@ -31,6 +31,7 @@ Commands:
   init                     Create the data directory and print next steps.
   bootstrap                Create the first installation admin and its token.
   account create           Create an owner account.
+  invite create            Issue a one-time Account Portal registration link.
   bundle validate          Validate a Website Bundle locally (zip or directory).
   deploy                   Upload, validate and publish a bundle (management API).
   deployments list         Show deployment history of a site.
@@ -102,6 +103,12 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer, gete
 		return e.cmdBootstrap(rest)
 	case "account":
 		return e.cmdAccount(rest)
+	case "invite":
+		if len(rest) == 0 || rest[0] != "create" {
+			fmt.Fprintln(e.stderr, "usage: hosting invite create --email <email>")
+			return 2
+		}
+		return e.cmdInviteCreate(rest[1:])
 	case "bundle":
 		return e.cmdBundle(rest)
 	case "deploy":

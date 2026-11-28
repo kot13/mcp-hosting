@@ -121,6 +121,18 @@ type App struct {
 	logger *slog.Logger
 	now    func() time.Time
 	closed bool
+	// certGate is the composed in-core TLS decision (nil without TLSEnable),
+	// kept so tests assert eligibility exactly as production decides it.
+	certGate func(ctx context.Context, hostname string) bool
+}
+
+// CertAllowed reports whether a certificate may be issued for hostname: the same
+// composed decision wired into certmagic (ADR-0030).
+func (a *App) CertAllowed(ctx context.Context, hostname string) bool {
+	if a.certGate == nil {
+		return false
+	}
+	return a.certGate(ctx, hostname)
 }
 
 // Open opens storage, applies migrations and wires all services. A migration
@@ -185,17 +197,19 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		return nil, fmt.Errorf("app: preview signer: %w", err)
 	}
 	var domainService *domain.Service
-	seoPublicURL := func(siteID, slug string) string {
+	// Canonical URLs (sitemap, robots, <link rel=canonical>) name the single
+	// public domain of the site, never a secondary one.
+	seoPublicURL := func(site model.Site) string {
+		host := ""
 		if domainService != nil {
-			if host, hostErr := domainService.PrimaryHost(ctx, siteID); hostErr == nil && host != "" {
-				return "https://" + host
-			}
+			host = domainService.CanonicalHost(ctx, site)
+		} else if cfg.SiteBaseDomain != "" {
+			host = site.Slug + "." + cfg.SiteBaseDomain
 		}
-		scheme := cfg.PublicScheme
-		if scheme == "" {
-			scheme = "http"
+		if host == "" {
+			return ""
 		}
-		return scheme + "://" + slug + "." + cfg.SiteBaseDomain
+		return cfg.HostURL(host)
 	}
 	deployments, err := deploy.New(store, signer, deploy.Config{
 		DataDir: cfg.DataDir,
@@ -222,7 +236,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 			if siteErr != nil {
 				return siteErr
 			}
-			_, seoErr := seo.Process(release.PublicDir, release.OverlayDir, release.Manifest, seoPublicURL(siteID, site.Slug))
+			_, seoErr := seo.Process(release.PublicDir, release.OverlayDir, release.Manifest, seoPublicURL(site))
 			return seoErr
 		},
 	})
@@ -291,13 +305,14 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		}
 	}
 	mediaService, err := media.New(media.Config{
-		Manager:    siteDatabases,
-		SigningKey: mediaKey,
-		MaxBytes:   cfg.MediaMaxBytes,
-		QuotaBytes: cfg.MediaQuotaBytes,
-		UploadTTL:  cfg.MediaUploadTTL,
-		Logger:     logger,
-		Now:        now,
+		Manager:       siteDatabases,
+		SigningKey:    mediaKey,
+		MaxBytes:      cfg.MediaMaxBytes,
+		QuotaBytes:    cfg.MediaQuotaBytes,
+		UploadTTL:     cfg.MediaUploadTTL,
+		Logger:        logger,
+		Now:           now,
+		UploadAllowed: store.SiteAccountActive,
 	})
 	if err != nil {
 		_ = siteDatabases.Close()
@@ -339,7 +354,16 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 			return nil, fmt.Errorf("app: ensure mcp confirmation key: %w", err)
 		}
 	}
-	identityService := identity.New(store.DB(), now)
+	var inviteKey []byte
+	if migrationErr == nil {
+		inviteKey, err = invitationSigningKey(cfg.DataDir)
+		if err != nil {
+			_ = siteDatabases.Close()
+			_ = store.Close()
+			return nil, fmt.Errorf("app: open invitation signing key: %w", err)
+		}
+	}
+	identityService := identity.New(store.DB(), now, inviteKey)
 	oauthService, err := identity.NewOAuth(store.DB(), identity.OAuthConfig{
 		Issuer:    cfg.OAuthIssuer,
 		Resource:  cfg.OAuthResource,
@@ -359,7 +383,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 	}
 	tlsProbe := opts.DomainTLS
 	if tlsProbe == nil {
-		tlsProbe = domain.HTTPSTLSProbe{Timeout: 5 * time.Second, RequireHeader: "X-MCP-Hosting"}
+		tlsProbe = domain.HTTPSTLSProbe{Timeout: 5 * time.Second}
 	}
 	domainService = domain.New(domain.Config{
 		Store:           store,
@@ -375,14 +399,17 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 	// the public listeners; the local profile keeps certmagic uninitialized so no
 	// CA is ever contacted and nothing tries to bind 80/443.
 	var tlsMagic *tlsmagic.Magic
+	// certGate is the single in-core TLS decision; exposed for tests via
+	// App.CertAllowed so eligibility is asserted, not re-derived.
+	certGate := func(ctx context.Context, hostname string) bool {
+		return certAllowed(ctx, hostname, cfg, domainService, deployments)
+	}
 	if cfg.TLSEnable {
 		tlsMagic, err = tlsmagic.New(tlsmagic.Config{
 			StorageDir: cfg.ACMEStoragePath(),
 			Email:      cfg.ACMEEmail,
 			CA:         cfg.ACMECA,
-			Allowed: func(ctx context.Context, hostname string) bool {
-				return certAllowed(ctx, hostname, cfg, domainService, deployments)
-			},
+			Allowed:    certGate,
 		})
 		if err != nil {
 			_ = siteDatabases.Close()
@@ -547,6 +574,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		TLS:          tlsMagic,
 		Readiness:    readiness,
 		MigrationErr: migrationErr,
+		certGate:     certGate,
 		logger:       logger,
 		now:          now,
 	}
@@ -666,7 +694,13 @@ func certAllowed(ctx context.Context, raw string, cfg config.Config, domains *do
 	suffix := "." + base
 	if base != "" && strings.HasSuffix(host, suffix) {
 		slug := strings.TrimSuffix(host, suffix)
-		if _, err := deployments.ResolveActive(ctx, slug); err == nil {
+		// Any existing site is cert-eligible, published or not. The host always
+		// has something to serve over TLS: the release, a 301 to the site's own
+		// domain for a retired slug host, or the 404 page of an unpublished
+		// site. Without the certificate the handshake fails before any of that,
+		// so <slug>.<base> answered nothing at all. Eligibility is bounded by
+		// the registry (an unknown slug is refused, so no ACME for random names).
+		if _, err := deployments.SiteIDBySlug(ctx, slug); err == nil {
 			return true
 		}
 	}

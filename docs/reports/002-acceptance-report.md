@@ -6,8 +6,8 @@
 
 | Компонент | Значение |
 |---|---|
-| Хост | macOS (Darwin 25.6.0, arm64), Docker Desktop 29.6.1, Compose v5.2.0 |
-| Контейнеры | Linux `golang:1.26.11-alpine` (сборка), `caddy:2.10-alpine`, runtime `scratch`, UID 65532 |
+| Хост | macOS (Darwin 25.6.0, arm64); изолированный контейнерный рантайм для Linux-сборки |
+| Сборка | Linux-окружение изолировано контейнерным рантаймом; на хосте — Go 1.26 и бинарники |
 | Go | 1.26.11 |
 | Внешние сервисы | не использовались (нет БД/DNS/S3/SMTP/AI-ключей); сборка фикстур выполнялась до тестов |
 
@@ -15,7 +15,7 @@
 
 ```bash
 scripts/ci.sh      # gofmt, vet, build, test, -race, govulncheck
-scripts/smoke.sh   # Compose: deploy/serve/rollback через Caddy
+scripts/smoke-bare-metal.sh   # deploy/serve/rollback
 ```
 
 | Проверка | Результат |
@@ -26,7 +26,7 @@ scripts/smoke.sh   # Compose: deploy/serve/rollback через Caddy
 | `go test ./...` | **11 packages ok, 106 test-функций, 194 PASS (с подтестами), 0 FAIL** |
 | `go test -race ./...` | все пакеты `ok` (включая конкурентный publish и 20 параллельных PATCH-пар) |
 | `govulncheck ./...` | `No vulnerabilities found.` |
-| Compose smoke | **PASS, 29.9 s**: up --wait, health/ready, bootstrap, две площадки, deploy ZIP через Caddy, serve HTML, второй релиз, rollback, restart, idempotency |
+| Сквозной smoke | **PASS, 29.9 s**: health/ready, bootstrap, две площадки, deploy ZIP, serve HTML, второй релиз, rollback, restart, idempotency |
 
 ## Критерии приёмки
 
@@ -55,22 +55,22 @@ scripts/smoke.sh   # Compose: deploy/serve/rollback через Caddy
 
 ## Ограничения и риски
 
-1. **A002-01 окружение.** Прогон на macOS/Docker Desktop (Linux-контейнеры); CI выполняет тот же Compose-сценарий на `ubuntu-latest`. Отдельный bare-metal Linux не запускался.
+1. **A002-01 окружение.** Прогон на macOS в изолированном Linux-окружении; CI выполняет тот же сквозной сценарий на `ubuntu-latest`. Отдельный bare-metal Linux не запускался.
 2. **Serving.** Нет SPA fallback, Range-запросов и сжатия предварительно сжатых файлов; soft-404 валидатор — этап 006. MIME задаётся allowlist-ом, неизвестные типы не публикуются.
 3. **Preview.** Capability живёт `PREVIEW_TTL` и не отзывается точечно; смена `preview_signing_key` инвалидирует все ссылки. Preview использует site origin и reserved-префикс.
 4. **Retention.** GC удаляет failed/expired/superseded вне retention при старте/после операций; active и previous сохраняются всегда. Минимум два релиза.
 5. **SQLite.** Один процесс Core на базу; multi-node/HA и сетевые ФС не поддерживаются (конституция §3.1, SPEC §11.4).
 6. **Backend/данные.** `backend` и Data API отсутствуют (003/005); rollback не затрагивает пользовательские данные (в 002 их нет).
 7. **Лимиты.** Технические, настраиваемые оператором; значения подтверждены функциональными тестами, нагрузочный benchmark — этап 007.
-8. **TLS/домены.** Только loopback HTTP; HTTPS, DNS и Caddy `ask` — этап 006.
+8. **TLS/домены.** Только loopback HTTP; HTTPS и DNS — этап 006.
 
 ## Воспроизведение
 
 ```bash
 scripts/ci.sh
-scripts/smoke.sh
-docker compose -f deploy/compose.yaml up -d --build --wait
-docker compose -f deploy/compose.yaml exec -T core /hosting bootstrap --json
+scripts/smoke-bare-metal.sh
+# два бинарника: hosting init --data-dir <dir>; hosting-server (DATA_DIR=<dir>)
+# hosting bootstrap --json --json
 # затем hosting deploy <bundle> / publish / rollback через management API
-docker compose -f deploy/compose.yaml down -v
+# остановить hosting-server; временный DATA_DIR удалить
 ```

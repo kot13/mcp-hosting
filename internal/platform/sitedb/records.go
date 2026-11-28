@@ -1,11 +1,13 @@
 package sitedb
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,18 +45,21 @@ type Filter struct {
 // ListQuery describes a record listing.
 type ListQuery struct {
 	Filters []Filter
-	Where   map[string]any
+	Where   map[string]json.RawMessage
 	Sort    string
 	Desc    bool
 	Limit   int
 	Offset  int
-	Fields  []string // projection; empty means all schema fields
+	Fields  []string // projection; nil means all schema fields
 	// AfterID enables stable keyset pagination: only rows with id greater than
 	// AfterID (in byte order) are returned, ordered by id ascending. It takes
 	// precedence over Sort/Desc/Offset so a sitemap iterator stays stable under
 	// concurrent writes (FR-258).
 	AfterID string
 }
+
+// ErrInvalidPredicate means the stored access policy cannot be enforced.
+var ErrInvalidPredicate = errors.New("sitedb: invalid access predicate")
 
 // ErrValidation marks a record-level validation problem.
 type ErrValidation struct {
@@ -343,7 +348,7 @@ func decodeStored(field schemacontract.Field, raw any) any {
 // List returns records matching the query with a stable order.
 func List(ctx context.Context, q queryer, collection *schemacontract.Collection, query ListQuery) ([]Record, error) {
 	fields := query.Fields
-	if len(fields) == 0 {
+	if fields == nil {
 		for name := range collection.Fields {
 			fields = append(fields, name)
 		}
@@ -364,19 +369,14 @@ func List(ctx context.Context, q queryer, collection *schemacontract.Collection,
 	var conditions []string
 	var args []any
 	for _, filter := range query.Filters {
-		field, ok := collection.Fields[filter.Field]
-		if !ok {
+		column := quoteIdent(ColumnName(filter.Field))
+		if filter.Field == "id" {
+			column = `"id"`
+		} else if _, ok := collection.Fields[filter.Field]; !ok {
 			continue
 		}
-		column := quoteIdent(ColumnName(filter.Field))
 		if filter.Value == nil {
 			conditions = append(conditions, column+" IS NULL")
-			continue
-		}
-		if field.Type == schemacontract.TypeDecimal {
-			// Compare the canonical string; equality is exact at the declared scale.
-			conditions = append(conditions, column+" = ?")
-			args = append(args, filter.Value)
 			continue
 		}
 		conditions = append(conditions, column+" = ?")
@@ -384,18 +384,22 @@ func List(ctx context.Context, q queryer, collection *schemacontract.Collection,
 	}
 	for name, value := range query.Where {
 		field, ok := collection.Fields[name]
-		if !ok {
-			continue
+		column := quoteIdent(ColumnName(name))
+		if name == "id" {
+			field = schemacontract.Field{Type: schemacontract.TypeString}
+			column = `"id"`
+		} else if !ok {
+			return nil, ErrInvalidPredicate
 		}
-		coerced, problem := coerceWhereValue(field, value)
-		if problem != nil {
-			return nil, problem
+		coerced, err := coerceWhereValue(field, value)
+		if err != nil {
+			return nil, err
 		}
 		if coerced == nil {
-			conditions = append(conditions, quoteIdent(ColumnName(name))+" IS NULL")
+			conditions = append(conditions, column+" IS NULL")
 			continue
 		}
-		conditions = append(conditions, quoteIdent(ColumnName(name))+" = ?")
+		conditions = append(conditions, column+" = ?")
 		args = append(args, coerced)
 	}
 
@@ -449,41 +453,60 @@ func List(ctx context.Context, q queryer, collection *schemacontract.Collection,
 	return records, nil
 }
 
-func coerceWhereValue(field schemacontract.Field, value any) (any, error) {
-	switch typed := value.(type) {
-	case nil:
+func coerceWhereValue(field schemacontract.Field, raw json.RawMessage) (any, error) {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil, nil
-	case string:
-		parsed, problem := schemacontract.ParseFilterValue(field, typed)
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		parsed, problem := schemacontract.ParseFilterValue(field, text)
 		if problem != nil {
-			return nil, validation(problem.Code, "", problem.Message)
+			return nil, ErrInvalidPredicate
 		}
 		return parsed, nil
-	case bool:
-		if field.Type != schemacontract.TypeBoolean {
-			return nil, validation("invalid_where", "", "where value type does not match the field")
-		}
-		if typed {
-			return int64(1), nil
-		}
-		return int64(0), nil
-	case float64:
-		if field.Type == schemacontract.TypeInteger {
-			return int64(typed), nil
-		}
+	}
+	switch field.Type {
+	case schemacontract.TypeInteger, schemacontract.TypeDecimal:
+		// Older policies may contain JSON numbers encoded in scientific notation.
+		// Normalize them exactly before applying the field's fixed-scale rules.
+		scale := 0
 		if field.Type == schemacontract.TypeDecimal {
-			coerced, problem := schemacontract.CoerceValue(field, json.RawMessage(strconv.FormatFloat(typed, 'f', -1, 64)))
-			if problem != nil {
-				return nil, validation(problem.Code, "", problem.Message)
-			}
+			scale = schemacontract.DecimalScale(field)
+		}
+		raw = normalizePredicateNumber(raw, scale)
+		fallthrough
+	case schemacontract.TypeBoolean:
+		coerced, problem := schemacontract.CoerceValue(field, raw)
+		if problem == nil {
 			return coerced.Store, nil
 		}
-		return nil, validation("invalid_where", "", "where value type does not match the field")
-	case json.Number:
-		return coerceWhereValue(field, typed.String())
-	default:
-		return nil, validation("invalid_where", "", "unsupported where value")
 	}
+	return nil, ErrInvalidPredicate
+}
+
+func normalizePredicateNumber(raw json.RawMessage, scale int) json.RawMessage {
+	var number json.Number
+	const maxDigits = 128 // Well above the size of a stored integer or fixed-scale decimal.
+	if len(raw) > maxDigits || json.Unmarshal(raw, &number) != nil {
+		return raw
+	}
+	input := number.String()
+	if index := strings.IndexAny(input, "eE"); index >= 0 {
+		exponent, err := strconv.Atoi(input[index+1:])
+		if err != nil || exponent < -maxDigits || exponent > maxDigits {
+			return raw
+		}
+	}
+	value, ok := new(big.Rat).SetString(input)
+	if !ok {
+		return raw
+	}
+	normalized := value.FloatString(scale)
+	roundTrip, _ := new(big.Rat).SetString(normalized)
+	if value.Cmp(roundTrip) != 0 {
+		return raw
+	}
+	return json.RawMessage(normalized)
 }
 
 // Count returns the number of records in a collection.

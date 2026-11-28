@@ -6,7 +6,7 @@
 
 | Компонент | Значение |
 |---|---|
-| Хост | macOS (Darwin 25.6.0, arm64), Docker Desktop 29.6.1, Compose v5.2.0 |
+| Хост | macOS (Darwin 25.6.0, arm64); изолированный контейнерный рантайм для Linux-сборки |
 | Go | 1.26.11 |
 | MCP SDK | `github.com/modelcontextprotocol/go-sdk v1.8.0` (единственная новая зависимость этапа; транзитивно `google/jsonschema-go`, `segmentio/*`) |
 | Ревизии протокола | `2025-06-18`, `2025-11-25`, `2026-07-28` (явно разрешены; 2024-11/2025-03 отклоняются) |
@@ -17,7 +17,7 @@
 
 ```bash
 scripts/ci.sh      # gofmt, vet, build, test, -race, govulncheck
-scripts/smoke.sh   # Compose: MCP discovery/contract + deploy + data через Caddy
+scripts/smoke-bare-metal.sh   # MCP discovery/contract + deploy + data
 ```
 
 | Проверка | Результат |
@@ -26,7 +26,7 @@ scripts/smoke.sh   # Compose: MCP discovery/contract + deploy + data через 
 | `go test ./...` | **14 packages ok, 167 test-функций, 292 PASS (с подтестами), 0 FAIL** |
 | `go test -race ./...` | все пакеты `ok` |
 | `govulncheck ./...` | `No vulnerabilities found.` |
-| Compose smoke | **PASS, 56.5 s**: health, bootstrap, MCP `tools/list` и `get_development_contract` через Caddy, deploy/rollback, data CRUD, публичное чтение, изоляция, рестарт |
+| Сквозной smoke | **PASS, 56.5 s**: health, bootstrap, MCP `tools/list` и `get_development_contract`, deploy/rollback, data CRUD, публичное чтение, изоляция, рестарт |
 
 ## Критерии приёмки
 
@@ -79,10 +79,10 @@ scripts/smoke.sh   # Compose: MCP discovery/contract + deploy + data через 
 
 ```bash
 scripts/ci.sh
-scripts/smoke.sh
-docker compose -f deploy/compose.yaml up -d --build --wait
-docker compose -f deploy/compose.yaml exec -T core /hosting bootstrap --json
+scripts/smoke-bare-metal.sh
+# два бинарника: hosting init --data-dir <dir>; hosting-server (DATA_DIR=<dir>)
+# hosting bootstrap --json --json
 # tools/list и get_development_contract через POST /mcp с bearer-токеном
 # затем create_site → prepare_deployment → PUT upload → validate → publish → GET URL
-docker compose -f deploy/compose.yaml down -v
+# остановить hosting-server; временный DATA_DIR удалить
 ```

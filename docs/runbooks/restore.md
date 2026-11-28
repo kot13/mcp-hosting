@@ -25,7 +25,7 @@
    ```
    `state=verified` обязателен; `failed`/`corrupt` — использовать предыдущий снимок.
 5. Запустить Core с `MCP_HOSTING_DATA_DIR=/srv/mcp-hosting-restored`, проверить `/readyz`, management API и публичный URL сайта.
-6. Домены: DNS уже указывает на новый сервер; Caddy выпускает сертификаты on-demand только для доменов в статусе verified/active. После смены IP выполнить `verify_domain` при необходимости.
+6. Домены: DNS уже указывает на новый сервер; `hosting-server` выпускает сертификаты on-demand (CertMagic, in-process) только для доменов в статусе verified/active. После смены IP выполнить `verify_domain` при необходимости.
 7. SMTP: старые события outbox не отправляются автоматически (disable при restore); новые заявки идут в обычном режиме. Проверить `SMTP_*`/`BACKUP_*`.
 8. Включить расписание бэкапов и убедиться, что первый новый снимок получил `external_state=verified`.
 

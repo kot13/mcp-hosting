@@ -6,7 +6,7 @@
 
 | ID | Задача | Результат / FR | Зависит от |
 |---|---|---|---|
-| T-133 | ADR-0032 в `docs/adr/`: go-html-v1, rendering-as-configuration trust model, bounded execution, canonical URL/sitemap, downgrade policy | Документация решения; FR-243/244/267/282 | — |
+| T-133 | ADR-0033 в `docs/adr/`: go-html-v1, rendering-as-configuration trust model, bounded execution, canonical URL/sitemap, downgrade policy | Документация решения; FR-243/244/267/282 | — |
 | T-134 | Обновить нормативные документы (SPECIFICATION §6/10/12, `docs/COMPATIBILITY.md`, reference) в части декларативного SSR; сверить фактические FR/ADR идентификаторы | FR-243…282; sync | T-133 |
 
 ## Эпик B. Bundle и validation

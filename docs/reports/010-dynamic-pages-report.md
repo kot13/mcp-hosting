@@ -2,7 +2,7 @@
 
 **Дата:** 2026-11-27 · **Статус:** реализовано; часть release-гейтов не закрыта (см. §6).
 
-Спецификация: [specs/010-dynamic-pages/spec.md](../../specs/010-dynamic-pages/spec.md) · Решение: [ADR-0032](../adr/0032-dynamic-pages-declarative-ssr.md) · План: [010-dynamic-pages-technical-plan.md](../plans/010-dynamic-pages-technical-plan.md) · Задачи: [010-dynamic-pages-tasks.md](../plans/010-dynamic-pages-tasks.md).
+Спецификация: [specs/010-dynamic-pages/spec.md](../../specs/010-dynamic-pages/spec.md) · Решение: [ADR-0033](../adr/0033-dynamic-pages-declarative-ssr.md) · План: [010-dynamic-pages-technical-plan.md](../plans/010-dynamic-pages-technical-plan.md) · Задачи: [010-dynamic-pages-tasks.md](../plans/010-dynamic-pages-tasks.md).
 
 ## 1. Что реализовано
 

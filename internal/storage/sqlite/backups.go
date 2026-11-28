@@ -28,13 +28,13 @@ func (s *Store) InsertBackup(ctx context.Context, record model.BackupRecord) err
 	return nil
 }
 
-// ListBackups returns recent snapshots.
+// ListBackups returns recent installation snapshots. Site exports have their own lifecycle.
 func (s *Store) ListBackups(ctx context.Context, limit int) ([]model.BackupRecord, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+backupColumns+` FROM backups ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit)
+		`SELECT `+backupColumns+` FROM backups WHERE kind = 'installation' ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

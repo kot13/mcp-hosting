@@ -1,14 +1,14 @@
 # 008 — Self-contained: технический план реализации
 
-**Статус:** предлагается · **Дата:** 2026-11-25 · **Документы:** [CONSTITUTION.md](../../CONSTITUTION.md), [SPECIFICATION.md](../../SPECIFICATION.md) §7–9, 12, [spec.md](../../specs/008-self-contained/spec.md), [ADR-0030](../adr/0030-certmagic-in-core-no-caddy.md)
+**Статус:** предлагается · **Дата:** 2026-11-25 · **Документы:** [CONSTITUTION.md](../../CONSTITUTION.md), [SPECIFICATION.md](../../SPECIFICATION.md) §7–9, 12, [spec.md](../../specs/008-self-contained/spec.md), [ADR-0030](../adr/0030-certmagic-in-core.md)
 
-Этап делает запуск платформы самодостаточным: CertMagic встроен в `hosting-server`, Caddy удалён из горячего пути, а bare-metal «2 бинарника» становится рекомендуемым способом установки. Задачи — [008-self-contained-tasks.md](./008-self-contained-tasks.md), решение — ADR-0030.
+Этап делает запуск платформы самодостаточным: CertMagic встроен в `hosting-server`, внешний TLS-прокси удалён из горячего пути, а запуск «2 бинарника» становится единственным способом установки. Задачи — [008-self-contained-tasks.md](./008-self-contained-tasks.md), решение — ADR-0030.
 
 ## 1. Границы
 
-**Входит:** `certmagic.TLS()` публичный листener `:443`, on-demand `DecisionFunc` → `domain.AskAllowed` in-process, порт `:80` (http-01 ACME + HTTP→HTTPS redirect), storage сертификатов в `DATA_DIR/certs`, конфиг `TLS_ENABLE`/`ACME_*`, удаление `/internal/tls/ask`, до трёх листenerов в `cmd/server`, runbook bare-metal, smoke без Docker, пометка Compose/Caddy deprecated.
+**Входит:** `certmagic.TLS()` публичный листener `:443`, on-demand `DecisionFunc` → `domain.AskAllowed` in-process, порт `:80` (http-01 ACME + HTTP→HTTPS redirect), storage сертификатов в `DATA_DIR/certs`, конфиг `TLS_ENABLE`/`ACME_*`, удаление `/internal/tls/ask`, до трёх листenerов в `cmd/server`, runbook bare-metal и publication, smoke двух бинарников, удаление контейнерного профиля из репозитория.
 
-**Не входит:** Docker-образ как равноправный путь (остаётся deprecated), wildcard-сертификаты/DNS-01 адаптер, автоматизация DNS, managed cloud, removal Capability Docker/Compose/`install.sh` в этом этапе, systemd unit как продукт (только документация).
+**Не входит:** контейнерный профиль как равноправный путь, wildcard-сертификаты/DNS-01 адаптер, автоматизация DNS, managed cloud, удаление контейнерного профиля и `install.sh` в этом этапе, systemd unit как продукт (только документация).
 
 ## 2. TLS-сервис (`internal/platform/tlsmagic`)
 
@@ -49,7 +49,7 @@
 - `TLS_ENABLE=false` (local-профиль): публичных листenerов нет, certmagic не инициализируется, поведение 001/002 побайтово как сегодня.
 - Отказ листenera — `listener_failed` → exit 1; graceful shutdown всех трёх.
 
-Origin-политика (ADR-0004) не меняется: Core по-прежнему классифицирует по `Host` в `withHost`, независимо от того, какой листener принял соединение. `TRUSTED_PROXY_CIDRS` остаются для прокси, стоящих перед Core, но для Caddy-пути больше не обязательны.
+Origin-политика (ADR-0004) не меняется: Core по-прежнему классифицирует по `Host` в `withHost`, независимо от того, какой листener принял соединение. `TRUSTED_PROXY_CIDRS` остаются для прокси, стоящих перед Core, но для встроенного TLS-пути больше не обязательны.
 
 ## 4. Удаление ask-интеграции
 
@@ -89,14 +89,14 @@ Unit: конфиг (`config`), tlsmagic DecisionFunc/storage/redirect, обёр�
 
 ## 7. Smoke и runbook
 
-- Новый `scripts/smoke-bare-metal.sh`: собирает `hosting-server`+`hosting` для linux, копирует в temp `DATA_DIR`, `TLS_ENABLE=false` local-профиль (или `TLS_ENABLE=true` + локальный CA для HTTPS-части), `hosting bootstrap`, deploy ZIP через CLI/API, `curl` сайта, restart, восстановление. Без Docker.
-- `docs/runbooks/bare-metal.md`: setcap `cap_net_bind_service=+ep` либо systemd socket-activation; env-пример; bootstrap; миграция с Compose/Caddy; deprecated-политика.
+- Новый `scripts/smoke-bare-metal.sh`: собирает `hosting-server`+`hosting` для linux, копирует в temp `DATA_DIR`, `TLS_ENABLE=false` local-профиль и `TLS_ENABLE=true` с локальным CA, `hosting bootstrap`, deploy ZIP через CLI/API, `curl` сайта, restart, восстановление.
+- `docs/runbooks/bare-metal.md`: setcap `cap_net_bind_service=+ep` либо systemd socket-activation; env-пример; bootstrap; `docs/runbooks/publication.md` для публичного домена.
 
 ## 8. DoD
 
 1. A008-01…A008-07 зелёные; `gofmt`, `vet`, `test`, `-race`, `govulncheck` зелёные; pre-existing A001–A006 не регрессируют.
-2. На чистой Ubuntu VM из двух бинарников: bootstrap → add/verify domain → HTTPS-сертификат → публичное чтение, без Docker/Compose/Caddy.
+2. На чистой Ubuntu VM из двух бинарников: bootstrap → add/verify domain → HTTPS-сертификат → публичное чтение.
 3. Fail-closed доказан тестом и логом `tls_decision_denied`; unknown SNI не инициирует ACME.
 4. `TLS_ENABLE=false` локально идентичен 001/002.
-5. `install.sh`/Compose/Caddy помечены deprecated, не сломаны; контейнерный smoke остаётся зелёным.
+5. Контейнерный профиль удалён из репозитория; сквозной smoke двух бинарников — зелёный.
 6. SBOM/scan отражают certmagic и транзитивные зависимости; README/ADR-0026/ADR-0030/CHANGELOG/runbook обновлены.

@@ -18,8 +18,8 @@
   медиа — декларативно, без серверного кода.
 - **Management as MCP**: 20+ tools + resources + development contract; OAuth 2.1
   (+ PKCE) обязателен для MCP.
-- **Self-contained TLS**: HTTPS через Let's Encrypt (certmagic) внутри Core,
-  без Caddy/certbot; либо за внешним reverse-proxy (nginx).
+- **Self-contained TLS**: HTTPS через Let's Encrypt (CertMagic) внутри Core —
+  сертификаты выпускаются самим сервисом, внешний TLS-терминатор не нужен.
 
 Нормативные документы: [CONSTITUTION.md](./CONSTITUTION.md),
 [SPECIFICATION.md](./SPECIFICATION.md), этапные спецификации в [specs/](./specs/).
@@ -59,13 +59,59 @@
 | 009 Agent knowledge | [specs/009-agent-knowledge](./specs/009-agent-knowledge/spec.md) | A009 |
 
 Локальная проверка перед PR — `go test ./...` (unit + интеграционные) и
-`scripts/ci.sh` (gofmt, vet, race, govulncheck, release gates, smoke).
+`scripts/ci.sh` (gofmt, vet, race, govulncheck, release gates).
 
-## Как быстро запустить
+## Локальный запуск (из исходников)
 
-### Bare-metal (рекомендуется)
+Нужен только Go 1.26+ (CGO не требуется); Node/npm и базы данных нет.
 
-Два бинарника без Docker/Compose/Caddy:
+```bash
+git clone <repo> && cd mcp-hosting
+go build -o bin/hosting-server ./cmd/server
+go build -o bin/hosting        ./cmd/cli
+
+export DATA_DIR="$PWD/data"                 # каталог данных (в .gitignore)
+./bin/hosting init                          # создаёт каталог данных
+./bin/hosting bootstrap --json              # один раз: миграции + admin-токен и пароль портала
+./bin/hosting-server &                      # HTTP 127.0.0.1:8080, метрики 127.0.0.1:9090
+./bin/hosting healthcheck                   # GET http://127.0.0.1:8080/readyz → ready
+```
+
+Дальше — публикация сайта и MCP:
+
+```bash
+export HOSTING_API_URL=http://127.0.0.1:8080 HOSTING_API_TOKEN="<admin-токен>"
+
+mkdir -p my-site/public
+printf '{"schema_version":1,"name":"Demo","public_dir":"public"}' > my-site/manifest.json
+echo '<!doctype html><html><head><title>demo</title></head><body><h1>demo works</h1></body></html>' \
+  > my-site/public/index.html
+
+./bin/hosting sites list --json             # пустой список
+curl -X POST -H "Host: localhost" -H "Authorization: Bearer $HOSTING_API_TOKEN" \
+  -H "Content-Type: application/json" -d '{"name":"Demo","slug":"demo"}' \
+  http://127.0.0.1:8080/management/v1/sites # → site_...
+
+./bin/hosting bundle validate my-site
+./bin/hosting deploy my-site --site site_...
+curl -H "Host: demo.localhost" http://127.0.0.1:8080/
+```
+
+- Local origins: management — `http://localhost:8080` (запросы требуют
+  `Host: localhost`/`127.0.0.1`), сайты — `http://<slug>.localhost:8080`,
+  Account Portal — `http://localhost:8080/portal`.
+- MCP: endpoint `http://localhost:8080/mcp` (OAuth обязателен), либо stdio-bridge
+  `./bin/hosting mcp serve --api http://127.0.0.1:8080` с `HOSTING_API_TOKEN`.
+- TLS в локальном профиле выключен (`TLS_ENABLE=0`, `PUBLIC_SCHEME=http`);
+  остальные переменные — [docs/reference.md](./docs/reference.md#конфигурация).
+- Сброс окружения: остановить сервер и удалить `data/`.
+- Сквозная проверка двух бинарников на чистом каталоге (build → bootstrap →
+  deploy → restart): `scripts/smoke-bare-metal.sh`; тесты — `go test ./...`.
+- Перед PR: `scripts/ci.sh` (gofmt, vet, race, govulncheck, release gates).
+
+### Bare-metal (рекомендуется для продакшена)
+
+Два бинарника и каталог данных:
 
 ```bash
 # скачать релиз linux/amd64+arm64 → распаковать → установить бинарники
@@ -87,24 +133,17 @@ PUBLIC_SCHEME=https PUBLIC_PORT=443 \
   hosting-server
 ```
 
-### Docker Compose (local, deprecated)
-
-```bash
-docker compose -f deploy/compose.yaml up -d --build --wait
-docker compose -f deploy/compose.yaml exec -T core /hosting bootstrap --json
-```
-
 ---
 
 Пошагово и подробнее: [docs/quickstart.md](./docs/quickstart.md),
 runbook `bare-metal` — [docs/runbooks/bare-metal.md](./docs/runbooks/bare-metal.md),
-Ubuntu 22.04 (self-contained TLS или nginx) — [docs/runbooks/ubuntu-22.04-nginx.md](./docs/runbooks/ubuntu-22.04-nginx.md).
+публикация на своём домене с HTTPS — [docs/runbooks/publication.md](./docs/runbooks/publication.md).
 
 ## Документация
 
 - Справка (API, Data, конфигурация, лимиты): [docs/reference.md](./docs/reference.md)
 - Быстрый старт: [docs/quickstart.md](./docs/quickstart.md)
-- Runbooks: [docs/runbooks/](./docs/runbooks/) (bare-metal, restore, upgrade, Ubuntu 22.04)
+- Runbooks: [docs/runbooks/](./docs/runbooks/) (bare-metal, publication, restore, upgrade)
 - Решения (ADR): [docs/adr/](./docs/adr/)
 - Совместимость: [docs/COMPATIBILITY.md](./docs/COMPATIBILITY.md)
 - Вклад: [CONTRIBUTING.md](./CONTRIBUTING.md)

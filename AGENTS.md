@@ -6,10 +6,11 @@
 - Все решения по архитектуре/безопасности — в `docs/adr/`; текущий этап — `specs/010-dynamic-pages/spec.md`.
 - Инварианты, которые нельзя ослаблять: tenant isolation (account ownership + роли + scopes), default deny, секреты только в хэшах/вне логов, bundle никогда не исполняется на сервере, OAuth для MCP обязателен.
 - Контракты: OpenAPI (`schemas/openapi`), JSON Schemas (`schemas/`), MCP-каталог (`internal/platform/capabilities`), Website Bundle v1 (`schemas/bundle-v1.json`).
-- Проверки перед PR: `scripts/ci.sh`; Docker-смоук: `scripts/smoke.sh`; bare-metal-смоук: `scripts/smoke-bare-metal.sh`; релизная сборка: `scripts/package-release.sh`.
+- Проверки перед PR: `scripts/ci.sh`; смоук двух бинарников: `scripts/smoke-bare-metal.sh`; релизная сборка: `scripts/package-release.sh`.
+- Развёртывание — только два бинарника (`hosting-server` + `hosting`) и каталог данных; контейнерных профилей и внешних TLS-терминаторов нет (ADR-0030).
 - Документация: `README.md` — только краткая суть (о чём, ценности, быстрый старт). Детальная справка (API, Data, конфигурация, ограничения) — `docs/reference.md`; пошаговые сценарии запуска — `docs/quickstart.md`; эксплуатация — `docs/runbooks/`. Не дублировать content из README в reference и наоборот; не живить расходящуюся архитектуру.
 
-<!-- mcp-hosting:begin knowledge=v1 digest=sha256:c950463683f4fc8c7e926fa61d2efedb97d6797603c9a897c0f71be9a187be2d -->
+<!-- mcp-hosting:begin knowledge=v1 digest=sha256:848ae710faf3d9b9cb7a86ad7a075d98850768b370ad47c8a7c1156480fb01e0 -->
 # MCP-native Hosting — development instructions (platform-managed)
 
 You publish static sites and manage their data through the tools of an MCP

@@ -7,11 +7,10 @@
 - Downgrade платформы после применённых несовместимых миграций запрещён.
 - Миграции БД применяются **автоматически** при старте `hosting-server`; отдельной команды миграции нет.
 
-## Обновление (bare-metal — рекомендуемый путь)
+## Обновление (два бинарника под systemd)
 
 Актуально для запуска двумя бинарниками (`hosting-server` + `hosting`) под
-systemd (ADR-0030). См. [bare-metal.md](bare-metal.md) и
-[ubuntu-22.04-nginx.md](ubuntu-22.04-nginx.md).
+systemd (ADR-0030). См. [bare-metal.md](bare-metal.md).
 
 1. Создать pre-upgrade snapshot и зафиксировать текущую версию:
 
@@ -23,7 +22,7 @@ systemd (ADR-0030). См. [bare-metal.md](bare-metal.md) и
 2. Скачать release bundle нужной версии и проверить контрольную сумму:
 
    ```bash
-   VERSION=0.1.1
+   VERSION=0.1.8
    ARCH=amd64   # или arm64
    cd /tmp
    curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
@@ -67,19 +66,25 @@ systemd (ADR-0030). См. [bare-metal.md](bare-metal.md) и
    `doctor` не должен показывать `migration_error`; `bootstrapped=true`. Проверить
    публичный сайт, форму и MCP `get_capabilities`.
 
-## Обновление (Compose/Caddy — deprecated)
+   Версия 0.1.8 добавляет миграции `0007` и `0008` для приглашений.
+   После обновления `doctor` должен показать `schema_version=8`.
+   При переносе каталога данных сохраните `account-invite.key`, чтобы
+   ранее выданные ссылки-приглашения продолжали действовать.
 
-Compose/Caddy-профиль больше не развивается (ADR-0030), но остаётся рабочим.
-Обновление прежним способом:
+   Обновление с 0.1.1 на 0.1.2 добавляет миграцию `0006`. Перед шагом 4
+   проверьте, что ни у одного сайта нет нескольких `active` доменов (ADR-0032):
 
-```bash
-./install.sh --upgrade
-# затем:
-docker compose --project-name mcp-hosting exec -T core /hosting doctor --json
-```
+   ```bash
+   sudo -u www-user sqlite3 /var/lib/mcp-hosting/platform.sqlite \
+     "SELECT site_id, COUNT(*) FROM domains WHERE status='active' GROUP BY site_id HAVING COUNT(*)>1;"
+   ```
 
-Рекомендуется мигрировать на bare-metal (см. секцию «Миграция» в
-[bare-metal.md](bare-metal.md)) вместо дальнейшей эксплуатации Compose.
+   Пустой результат — обновляться можно как обычно. Если строки есть, оставьте
+   по одному `active` домену на сайт до перезапуска: иначе миграция `0006`
+   завершится ошибкой `UNIQUE constraint failed: domains.site_id`, сервис не
+   поднимется (данные не изменятся), и придётся откатываться на прежние
+   бинарники. После обновления у каждого сайта один публичный адрес: активный
+   custom-домен **или** `<slug>.<site_base_domain>`, но не оба.
 
 ## Если обновление не стало ready
 
@@ -95,3 +100,6 @@ docker compose --project-name mcp-hosting exec -T core /hosting doctor --json
 - `doctor` сообщает `ready=true`, `schema_version` соответствует версии.
 - Сайты, записи, формы и медиа на месте.
 - OAuth-клиенты и токены продолжают работать; отозванные остаются отозванными.
+- `https://<management-host>` открывается, сертификат валиден; сайты
+  `https://<slug>.<site_base_domain>` отвечают, порты 80/443 слушает сам
+  `hosting-server` (`AmbientCapabilities=CAP_NET_BIND_SERVICE` в systemd unit).

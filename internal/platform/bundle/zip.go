@@ -47,7 +47,7 @@ type Report struct {
 	// DesiredForms is the raw forms declaration referenced by backend.forms.
 	DesiredForms []byte `json:"-"`
 	// DesiredRoutes is the raw routes declaration referenced by backend.routes,
-	// validated structurally during archive validation (stage 010, ADR-0032).
+	// validated structurally during archive validation (stage 010, ADR-0033).
 	DesiredRoutes []byte `json:"-"`
 	// Templates is the set of private template files (templates/pages and
 	// templates/partials) declared in the archive. They are part of the
@@ -352,7 +352,7 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	if backendSeen {
 		if schema, problems := schemacontract.Parse(backendBody); len(problems) > 0 {
 			for _, problem := range problems {
-				addError(problem.Code, "backend/collections.json", problem.Message)
+				addError(problem.Code, declarationPath("backend/collections.json", problem.Path), problem.Message)
 			}
 		} else {
 			report.DesiredSchema = backendBody
@@ -362,7 +362,7 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	if formsSeen {
 		if _, problems := forms.Parse(formsBody); len(problems) > 0 {
 			for _, problem := range problems {
-				addError(problem.Code, "backend/forms.json: "+problem.Path, problem.Message)
+				addError(problem.Code, declarationPath("backend/forms.json", problem.Path), problem.Message)
 			}
 		} else {
 			report.DesiredForms = formsBody
@@ -839,4 +839,20 @@ func fsyncDir(dir string) error {
 	}
 	defer func() { _ = handle.Close() }()
 	return handle.Sync()
+}
+
+// declarationPath joins a backend declaration file and a parser key path into
+// one report path: "backend/forms.json:forms[0].fields.name.type". Problems
+// reported without a key (a bare file name) keep the file path alone, so the
+// same file never appears twice.
+func declarationPath(file, key string) string {
+	key = strings.TrimSpace(key)
+	switch {
+	case key == "" || key == file:
+		return file
+	case strings.HasPrefix(key, file+":"):
+		return key
+	default:
+		return file + ":" + key
+	}
 }

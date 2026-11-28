@@ -1,6 +1,6 @@
 // Package resolver turns a compiled dynamic route plus typed path/query
 // parameters into a bounded presentation context for the template renderer
-// (FR-253..FR-257, ADR-0032). It performs all reads through an ACL-aware public
+// (FR-253..FR-257, ADR-0033). It performs all reads through an ACL-aware public
 // read backend so SSR, the public Data API and the dynamic sitemap share one
 // projection + predicate + media policy path. It never receives site IDs, SQL,
 // table names or rights from the URL or template; those come from a trusted

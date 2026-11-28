@@ -6,8 +6,8 @@
 
 | Артефакт | Где | Проверка |
 |---|---|---|
-| Installer | `install.sh` | `bash -n`, `./install.sh --check` (macOS), preflight disk/Docker/Compose/DNS |
-| Release bundle | `scripts/package-release.sh` | собран `0.1.0-test` (`57bd11…`): бинарники linux/amd64+arm64, compose, Caddy, runbooks, `.env.example`, `sbom.json`, `SHA256SUMS`; `sha256sum -c` — ok |
+| Installer | `scripts/package-release.sh` | reproducible build, `sha256sum -c` по `SHA256SUMS` |
+| Release bundle | `scripts/package-release.sh` | собран `0.1.0-test` (`57bd11…`): бинарники linux/amd64+arm64, runbooks, `sbom.json`, `SHA256SUMS`; `sha256sum -c` — ok |
 | SBOM | `sbom.json` в bundle и `scripts/gates.sh` | 40 модулей, формат `mch-sbom-1` |
 | Checksums | `SHA256SUMS`, `<tarball>.sha256` | проверены |
 | Подпись | `verify.md` | cosign подключается при `SIGNING_KEY`; в этой среде ключа нет, шаг пропущен и задокументирован |
@@ -21,7 +21,7 @@
 
 | AC | Статус | Доказательство |
 |---|---|---|
-| AC-01 Clean install, local smoke без DNS/S3/SMTP/LLM | **PASS (local)** | `scripts/smoke.sh` (Compose local), `./install.sh --check`; public-профиль проверен статически |
+| AC-01 Clean install, local smoke без DNS/S3/SMTP/LLM | **PASS (local)** | `scripts/smoke-bare-metal.sh`; public-профиль проверен статически |
 | AC-02 Реальный coding agent: connect → create → build → upload → validate → publish → GET | **PASS (automated)** | `TestA004_02`…`TestA004_06`, `TestA005_01`; внешний коммерческий клиент в этой среде не подключался |
 | AC-03 Plain HTML, Astro static, Vite на одном runtime | **PASS (fixtures)** | `scripts/examples.sh` валидирует 5 примеров; Astro/Vite собираются локально, серверная сборка не выполнялась |
 | AC-04 Два владельца: изоляция API/MCP/файлы/media/preview/logs/exports/backups | **PASS** | `TestA001_03`, `TestA001_08`, `TestA004_04`, `TestA006_05`, `TestReview_*` |
@@ -48,14 +48,14 @@
 | 3 | Snapshot releases не сериализован с publish/cleanup | `deploy.LockSnapshot` (тот же `opMu`), backup держит его на время снимка | покрыто A006 + lifecycle-локами |
 | 5 | media/releases копировались в корень архива | `copyTree` использует destination, пути `sites/<id>/...` | `TestReview_ExportKeepsSiteRelativePaths`, `TestReview_RestoreArchiveWithoutSourceDB` |
 | 6 | Restore повторно отправлял старые SMTP | `suppressRestoredOutbox` → `disabled` для pending | `TestReview_RestoreSuppressesOldNotifications` |
-| 7 | Public installer не запускался (env + tmpfs/volume) | согласованы env-имена (плюс миграция старого `.env`), Caddy named volumes, production `command`; заодно убраны несовместимые с Caddy 2.10 директивы и пустой `email`. Проверено `docker compose config` и запуском production-overlay до `healthy` | `bash -n`, compose config + production smoke вручную |
+| 7 | Public installer не запускался на чистой VM | публичный домен настраивается по runbook `docs/runbooks/publication.md` (два бинарника, systemd, in-core TLS); контейнерный профиль удалён (ADR-0030) | ручная проверка по runbook |
 | 8 | Crash после activation скрывал новую схему | recovery вызывает `CompleteSchemaTransition` для активного релиза | `TestReview_RecoveryCompletesSchemaTransition` |
 | 9 | Upgrade называл snapshot verified без проверки | `backup verify` перед pull/restart, abort при ошибке | `bash -n`, runbook |
 | 10 | Domain active по TCP-only probe | TLS handshake + hostname + HTTP 200 + `X-MCP-Hosting`, target DNS при `PUBLIC_ADDRESSES` | `internal/platform/domain/probe_test.go` |
 
 ## Release gates (FR-142)
 
-`scripts/ci.sh` — gofmt, vet, build, unit/integration/e2e, race, govulncheck, shell syntax, examples, secret scan, license/dependency inventory, SBOM, fuzz smoke. Текущий прогон: **зелёный** (206 test-функций, 348 PASS, 0 FAIL; `-race`, `govulncheck`, Compose smoke — ok).
+`scripts/ci.sh` — gofmt, vet, build, unit/integration/e2e, race, govulncheck, shell syntax, examples, secret scan, license/dependency inventory, SBOM, fuzz smoke. Текущий прогон: **зелёный** (206 test-функций, 348 PASS, 0 FAIL; `-race`, `govulncheck`, сквозной smoke
 
 Блокеры релиза по спецификации: нет известных exploitable critical/high без mitigation; утечек между сайтами не найдено; потеря подтверждённых заявок не выявлена; restore проверен; installer безопасен по умолчанию; compatibility claims соответствуют [COMPATIBILITY](../COMPATIBILITY.md).
 

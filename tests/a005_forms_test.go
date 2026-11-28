@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"mcp-hosting/internal/platform/config"
 	"mcp-hosting/internal/platform/notify"
 	"mcp-hosting/internal/platform/sitedb"
 )
@@ -111,6 +112,65 @@ func submissionTotal(t *testing.T, response apiResponse) int {
 		return envelope.Pagination.Total
 	}
 	return envelope.Pagination.Total
+}
+
+func TestPublicFormRespectsSiteDatabaseQuota(t *testing.T) {
+	const quota = 1 << 20
+	h := newHarness(t, func(cfg *config.Config) { cfg.SiteDBQuotaBytes = quota })
+	admin := h.bootstrapAdmin()
+	const slug = "quota-form"
+	siteID := h.publishFormsSite(admin, slug, leadsSchema, contactForms)
+	payload := map[string]any{"name": "Ada", "email": "ada@example.com", "message": "Hello"}
+	first := h.submitForm(slug, payload, withHeader("Idempotency-Key", "first"))
+	if first.Status != http.StatusCreated {
+		t.Fatalf("submission with available quota: %s", first)
+	}
+	var accepted struct {
+		ID string `json:"submission_id"`
+	}
+	first.decode(t, &accepted)
+
+	ctx := context.Background()
+	handle, err := h.app.SiteDB.Acquire(ctx, siteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Release()
+	// Model a pre-existing database that has grown beyond the current quota.
+	if _, err := handle.DB.ExecContext(ctx, `CREATE TABLE quota_fixture (padding BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handle.DB.ExecContext(ctx, `INSERT INTO quota_fixture VALUES (zeroblob(?))`, quota); err != nil {
+		t.Fatal(err)
+	}
+	if size := h.app.SiteDB.DataSize(siteID); size <= quota {
+		t.Fatalf("fixture database size = %d, want more than %d", size, quota)
+	}
+
+	blocked := h.submitForm(slug, payload, withHeader("Idempotency-Key", "second"))
+	if blocked.Status != http.StatusServiceUnavailable || !strings.Contains(string(blocked.Body), `"site_storage_quota_exceeded"`) {
+		t.Fatalf("submission at quota: %s", blocked)
+	}
+	replayed := h.submitForm(slug, payload, withHeader("Idempotency-Key", "first"))
+	if replayed.Status != http.StatusOK {
+		t.Fatalf("idempotent replay at quota: %s", replayed)
+	}
+	var result struct {
+		ID string `json:"submission_id"`
+	}
+	replayed.decode(t, &result)
+	if accepted.ID == "" || result.ID != accepted.ID {
+		t.Fatalf("replay returned %q, want %q", result.ID, accepted.ID)
+	}
+	for _, table := range []string{"c_leads", "_form_idempotency", "_outbox"} {
+		var rows int
+		if err := handle.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		if rows != 1 {
+			t.Fatalf("%s contains %d rows after rejected submission and replay, want 1", table, rows)
+		}
+	}
 }
 
 // TestA005_01_SubmissionAndVisibility covers the golden path: a browser form and

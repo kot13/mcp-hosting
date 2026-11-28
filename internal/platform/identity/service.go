@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -31,6 +32,8 @@ var (
 	ErrRegistrationClosed = errors.New("identity: registration is closed")
 	ErrRegistrationInvite = errors.New("identity: registration requires an invitation")
 	ErrInvalidRole        = errors.New("identity: invalid role")
+	errInvalidEmail       = errors.New("identity: email is invalid")
+	errAccountNameTaken   = errors.New("identity: account name is already used")
 )
 
 // User is a platform account owner.
@@ -74,16 +77,17 @@ type Session struct {
 
 // Service implements identity management.
 type Service struct {
-	db  *sql.DB
-	now func() time.Time
+	db        *sql.DB
+	now       func() time.Time
+	inviteKey []byte
 }
 
 // New creates the service.
-func New(db *sql.DB, now func() time.Time) *Service {
+func New(db *sql.DB, now func() time.Time, inviteKey []byte) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{db: db, now: now}
+	return &Service{db: db, now: now, inviteKey: inviteKey}
 }
 
 const timestampLayout = "2006-01-02T15:04:05.000Z"
@@ -158,20 +162,7 @@ func VerifyPassword(password, encoded string) bool {
 
 // CreateUser registers a user with a password identity.
 func (s *Service) CreateUser(ctx context.Context, email, displayName, password string) (User, error) {
-	email = strings.ToLower(strings.TrimSpace(email))
-	displayName = strings.TrimSpace(displayName)
-	if !strings.Contains(email, "@") || len(email) > 254 {
-		return User{}, errors.New("identity: email is invalid")
-	}
-	if displayName == "" || len(displayName) > 200 {
-		displayName = email
-	}
-	hash, err := HashPassword(password)
-	if err != nil {
-		return User{}, err
-	}
-	now := s.now().UTC()
-	userID, err := newID("usr_")
+	user, hash, err := s.newPasswordUser(email, displayName, password)
 	if err != nil {
 		return User{}, err
 	}
@@ -180,27 +171,63 @@ func (s *Service) CreateUser(ctx context.Context, email, displayName, password s
 		return User{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO users (id, email, display_name, status, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?)`,
-		userID, email, displayName, formatTime(now), formatTime(now)); err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			return User{}, ErrEmailTaken
-		}
-		return User{}, fmt.Errorf("identity: create user: %w", err)
-	}
-	identityID, err := newID("idn_")
-	if err != nil {
+	if err := insertPasswordUser(ctx, tx, user, hash); err != nil {
 		return User{}, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO identities (id, user_id, kind, secret_hash, created_at, updated_at) VALUES (?, ?, 'password', ?, ?, ?)`,
-		identityID, userID, []byte(hash), formatTime(now), formatTime(now)); err != nil {
-		return User{}, fmt.Errorf("identity: create identity: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return User{}, err
 	}
-	return User{ID: userID, Email: email, DisplayName: displayName, Status: "active", CreatedAt: now}, nil
+	return user, nil
+}
+
+func normalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+func validEmail(email string) bool {
+	return strings.Contains(email, "@") && len(email) <= 254
+}
+
+func (s *Service) newPasswordUser(email, displayName, password string) (User, string, error) {
+	email = normalizeEmail(email)
+	displayName = strings.TrimSpace(displayName)
+	if !validEmail(email) {
+		return User{}, "", errInvalidEmail
+	}
+	if displayName == "" || len(displayName) > 200 {
+		displayName = email
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return User{}, "", err
+	}
+	userID, err := newID("usr_")
+	if err != nil {
+		return User{}, "", err
+	}
+	return User{ID: userID, Email: email, DisplayName: displayName, Status: "active", CreatedAt: s.now().UTC()}, hash, nil
+}
+
+func insertPasswordUser(ctx context.Context, tx *sql.Tx, user User, hash string) error {
+	now := formatTime(user.CreatedAt)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO users (id, email, display_name, status, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?)`,
+		user.ID, user.Email, user.DisplayName, now, now); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return ErrEmailTaken
+		}
+		return fmt.Errorf("identity: create user: %w", err)
+	}
+	identityID, err := newID("idn_")
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO identities (id, user_id, kind, secret_hash, created_at, updated_at) VALUES (?, ?, 'password', ?, ?, ?)`,
+		identityID, user.ID, []byte(hash), now, now); err != nil {
+		return fmt.Errorf("identity: create identity: %w", err)
+	}
+	return nil
 }
 
 // AuthenticatePassword verifies credentials and returns the user.
@@ -251,38 +278,93 @@ func (s *Service) CreateAccount(ctx context.Context, userID, name string) (Accou
 	if name == "" || len(name) > 200 {
 		return Account{}, errors.New("identity: account name is invalid")
 	}
+	account, _, err := s.createAccount(ctx, userID, name, "", false)
+	return account, err
+}
+
+// CreateAccountForOwner names a new account after the requested owner email.
+// The creator retains ownership. The requested owner joins immediately when
+// registered or receives an owner invitation in the same transaction.
+func (s *Service) CreateAccountForOwner(ctx context.Context, creatorID, email string, allowInvite bool) (Account, AccountInvite, error) {
+	email = normalizeEmail(email)
+	address, err := mail.ParseAddress(email)
+	if !validEmail(email) || err != nil || address.Address != email {
+		return Account{}, AccountInvite{}, errInvalidEmail
+	}
+	return s.createAccount(ctx, creatorID, email, email, allowInvite)
+}
+
+func (s *Service) createAccount(ctx context.Context, creatorID, name, ownerEmail string, allowInvite bool) (Account, AccountInvite, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Account{}, AccountInvite{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var ownerID string
+	if ownerEmail != "" {
+		err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ?`, ownerEmail).Scan(&ownerID)
+		if errors.Is(err, sql.ErrNoRows) {
+			if !allowInvite {
+				return Account{}, AccountInvite{}, ErrRegistrationClosed
+			}
+		} else if err != nil {
+			return Account{}, AccountInvite{}, err
+		}
+	}
 	now := s.now().UTC()
+	account, err := insertOwnedAccount(ctx, tx, creatorID, name, now)
+	if err != nil {
+		return Account{}, AccountInvite{}, err
+	}
+	var invite AccountInvite
+	switch {
+	case ownerEmail != "" && ownerID == "":
+		invite, err = s.insertAccountInvite(ctx, tx, creatorID, account.ID, ownerEmail, security.RoleOwner, security.RoleOwner)
+		if err != nil {
+			return Account{}, AccountInvite{}, err
+		}
+	case ownerID != "" && ownerID != creatorID:
+		if err := insertAccountMembership(ctx, tx, ownerID, account.ID, security.RoleOwner, now); err != nil {
+			return Account{}, AccountInvite{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Account{}, AccountInvite{}, err
+	}
+	return account, invite, nil
+}
+
+func insertOwnedAccount(ctx context.Context, tx *sql.Tx, userID, name string, now time.Time) (Account, error) {
 	accountID, err := newID("acc_")
 	if err != nil {
 		return Account{}, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Account{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO accounts (id, name, kind, owner_user_id, status, created_at, updated_at)
 		 VALUES (?, ?, 'owner', ?, 'active', ?, ?)`,
 		accountID, name, userID, formatTime(now), formatTime(now)); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
-			return Account{}, fmt.Errorf("identity: account name is already used")
+			return Account{}, errAccountNameTaken
 		}
 		return Account{}, fmt.Errorf("identity: create account: %w", err)
 	}
-	membershipID, err := newID("mem_")
-	if err != nil {
-		return Account{}, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO memberships (id, user_id, account_id, role, created_at, updated_at) VALUES (?, ?, ?, 'owner', ?, ?)`,
-		membershipID, userID, accountID, formatTime(now), formatTime(now)); err != nil {
-		return Account{}, fmt.Errorf("identity: create membership: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
+	if err := insertAccountMembership(ctx, tx, userID, accountID, security.RoleOwner, now); err != nil {
 		return Account{}, err
 	}
 	return Account{ID: accountID, Name: name, Kind: "owner", Status: "active", Role: "owner", CreatedAt: now}, nil
+}
+
+func insertAccountMembership(ctx context.Context, tx *sql.Tx, userID, accountID string, role security.Role, now time.Time) error {
+	membershipID, err := newID("mem_")
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO memberships (id, user_id, account_id, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		membershipID, userID, accountID, role, formatTime(now), formatTime(now)); err != nil {
+		return fmt.Errorf("identity: create membership: %w", err)
+	}
+	return nil
 }
 
 // AccountsForUser lists accounts with the user's role.
@@ -310,9 +392,21 @@ func (s *Service) AccountsForUser(ctx context.Context, userID string) ([]Account
 
 // RoleIn returns the user's role in an account.
 func (s *Service) RoleIn(ctx context.Context, userID, accountID string) (security.Role, error) {
+	return activeAccountRole(ctx, s.db, userID, accountID)
+}
+
+type rowQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func activeAccountRole(ctx context.Context, db rowQueryer, userID, accountID string) (security.Role, error) {
 	var role string
-	err := s.db.QueryRowContext(ctx,
-		`SELECT role FROM memberships WHERE user_id = ? AND account_id = ?`, userID, accountID).Scan(&role)
+	err := db.QueryRowContext(ctx, `
+		SELECT m.role FROM memberships m
+		JOIN accounts a ON a.id = m.account_id
+		JOIN users u ON u.id = m.user_id
+		WHERE m.user_id = ? AND m.account_id = ? AND a.status = 'active' AND u.status = 'active'`,
+		userID, accountID).Scan(&role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return security.RoleNone, ErrNotFound
 	}
@@ -324,6 +418,32 @@ func (s *Service) RoleIn(ctx context.Context, userID, accountID string) (securit
 		return security.RoleNone, ErrNotFound
 	}
 	return parsed, nil
+}
+
+// SetAccountBlocked switches management access for an owner account. The
+// membership check deliberately includes blocked accounts so owners can undo it.
+func (s *Service) SetAccountBlocked(ctx context.Context, userID, accountID string, blocked bool) error {
+	status := "active"
+	if blocked {
+		status = "blocked"
+	}
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE accounts SET status = ?, updated_at = ?
+		WHERE id = ? AND kind = 'owner' AND EXISTS (
+			SELECT 1 FROM memberships m JOIN users u ON m.user_id = u.id
+			WHERE m.account_id = accounts.id AND m.user_id = ? AND m.role = 'owner' AND u.status = 'active'
+		)`, status, formatTime(s.now()), accountID, userID)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrForbidden
+	}
+	return nil
 }
 
 // Member is a membership view.
@@ -665,11 +785,11 @@ func (s *Service) Tokens(ctx context.Context, userID string) ([]Token, error) {
 	return out, rows.Err()
 }
 
-// RevokeToken revokes a credential owned by the user.
-func (s *Service) RevokeToken(ctx context.Context, userID, tokenID string) error {
+// RevokeToken revokes a credential owned by the user in the account.
+func (s *Service) RevokeToken(ctx context.Context, userID, accountID, tokenID string) error {
 	result, err := s.db.ExecContext(ctx,
-		`UPDATE tokens SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
-		formatTime(s.now().UTC()), tokenID, userID)
+		`UPDATE tokens SET revoked_at = ? WHERE id = ? AND user_id = ? AND account_id = ? AND revoked_at IS NULL`,
+		formatTime(s.now().UTC()), tokenID, userID, accountID)
 	if err != nil {
 		return err
 	}
@@ -736,7 +856,6 @@ func (s *Service) DeleteSession(ctx context.Context, plaintext string) error {
 }
 
 var _ = model.KindOwner
-var _ = ErrRegistrationClosed
 
 // UserByEmail looks up a user by e-mail.
 func (s *Service) UserByEmail(ctx context.Context, email string) (User, error) {

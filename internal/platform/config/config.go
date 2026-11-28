@@ -97,14 +97,9 @@ type Config struct {
 	SMTPPassword        string
 	SMTPInsecure        bool
 	TLSAskToken         string
-	// TLSAskHosts lists internal service hostnames (bare, port-insensitive) that
-	// may reach the on-demand TLS ask endpoint. Caddy's go-sdk ask client sends
-	// Host "<service>:8080" (e.g. "core:8080"), which is neither a management nor
-	// a site origin; these hosts are classified as the internal origin instead.
-	//
-	// Deprecated (ADR-0030): the ask endpoint is gone; TLS is terminated in-core
-	// by certmagic. The fields are retained only so existing .env files keep
-	// loading; they are ignored at runtime.
+	// Deprecated (ADR-0030): the old on-demand TLS ask endpoint is gone; TLS is
+	// terminated in-core by certmagic. These fields are retained only so existing
+	// environment files keep loading; they are ignored at runtime.
 	TLSAskHosts        []string
 	TLSAskRequireProxy bool
 	// TLSEnable turns on the self-contained public 80/443 listeners driven by
@@ -112,9 +107,9 @@ type Config struct {
 	// ACME/CA contact is attempted.
 	TLSEnable bool
 	// AllowExternalProxy opts into terminating TLS at an external reverse proxy
-	// (e.g. nginx/haproxy/CDN) instead of in-core. It is the only supported way to
-	// keep public_scheme=https with tls_enable=false; X-Forwarded-* is then only
-	// honored from trusted_proxy_cidrs.
+	// (operator's own TLS terminator) instead of in-core. It is the only
+	// supported way to keep public_scheme=https with tls_enable=false;
+	// X-Forwarded-* is then only honored from trusted_proxy_cidrs.
 	AllowExternalProxy bool
 	// TLSListenAddr binds the public HTTPS listener (certmagic TLS).
 	TLSListenAddr string
@@ -1036,14 +1031,25 @@ func (c Config) ACMEStoragePath() string {
 	return filepath.Join(c.DataDir, "certs")
 }
 
-// SiteURL builds the potential URL of a site for the management API. Stage 002
-// will serve it; stage 001 only reports it.
+// SiteURL builds the slug-host URL of a site. It is the address a site uses
+// until it is served under its own domain; once a custom domain is active the
+// public URL is computed from that domain (domain.Service.CanonicalHost).
 func (c Config) SiteURL(slug string) string {
+	return c.HostURL(slug + "." + c.SiteBaseDomain)
+}
+
+// HostURL builds the public URL of an absolute hostname, omitting the port only
+// for the default 80/443 of the configured scheme.
+func (c Config) HostURL(host string) string {
+	scheme := c.PublicScheme
+	if scheme == "" {
+		scheme = "http"
+	}
 	port := ""
-	if !(c.PublicScheme == "http" && c.PublicPort == 80) && !(c.PublicScheme == "https" && c.PublicPort == 443) {
+	if !(scheme == "http" && c.PublicPort == 80) && !(scheme == "https" && c.PublicPort == 443) {
 		port = ":" + strconv.Itoa(c.PublicPort)
 	}
-	return c.PublicScheme + "://" + slug + "." + c.SiteBaseDomain + port
+	return scheme + "://" + host + port
 }
 
 var secretKeyPattern = regexp.MustCompile(`(?i)(token|secret|password|passwd|private[_-]?key|credential)`)

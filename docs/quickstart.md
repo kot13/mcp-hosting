@@ -3,22 +3,20 @@
 Подробные сценарии запуска. Краткая версия — в [README](../README.md);
 runbooks по эксплуатации — в [runbooks/](runbooks/).
 
-- [Bare-metal (два бинарника, без Docker)](#bare-metal-два-бинарника-без-docker)
-- [Ubuntu 22.04 + self-contained TLS / nginx](#ubuntu-2204--self-contained-tls--nginx)
-- [Docker Compose (deprecated)](#docker-compose-deprecated)
+- [Bare-metal (два бинарника)](#bare-metal-два-бинарника)
+- [Публикация на своём домене с HTTPS](#публикация-на-своём-домене-с-https)
 - [Локальная разработка (из исходников)](#локальная-разработка)
-- [Установка одной командой (007)](#установка-одной-командой-007)
 
 ---
 
-## Bare-metal (два бинарника, без Docker)
+## Bare-metal (два бинарника)
 
-Рекомендуемый способ запуска (ADR-0030). Два бинарника `hosting-server` и `hosting`
-плюс каталог данных, без Docker/Compose/Caddy.
+Единственный поддерживаемый способ запуска (ADR-0030): два бинарника
+`hosting-server` и `hosting` плюс каталог данных.
 
 ```bash
-# Скачать релиз (пример v0.1.1, amd64)
-VERSION=0.1.1; ARCH=amd64
+# Скачать релиз (пример v0.1.7, amd64)
+VERSION=0.1.7; ARCH=amd64
 curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
   "https://github.com/<owner>/<repo>/releases/download/v${VERSION}/mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz"
 sha256sum -c "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz.sha256"
@@ -34,77 +32,72 @@ hosting bootstrap --json          # печатает admin-токен один �
 
 Полный путь (systemd, каталоги, права) — [runbook bare-metal](runbooks/bare-metal.md).
 Публичный HTTPS добавляется флагами `TLS_ENABLE=1`, `ACME_EMAIL`, `ACME_CA` и
-портами 80/443. Smokes без Docker: `scripts/smoke-bare-metal.sh`.
+портами 80/443. Сквозная проверка двух бинарников — `scripts/smoke-bare-metal.sh`.
 
 ---
 
-## Ubuntu 22.04 + self-contained TLS / nginx
+## Публикация на своём домене с HTTPS
 
-Готовые пошаговые инструкции для конкретной машины на домене `demostage.ru`:
-
-- **Self-contained TLS** (nginx отключён, без certbot): см.
-  [runbooks/ubuntu-22.04-nginx.md](runbooks/ubuntu-22.04-nginx.md), основной вариант.
-- **Через nginx** (внешний reverse-proxy): там же, раздел «Альтернатива».
-
----
-
-## Docker Compose (deprecated)
-
-> Compose/Caddy-профиль сохранён рабочим, но больше не развивается и будет удалён
-> в следующем major; рекомендуемый путь — bare-metal выше.
-
-Нужны Docker Engine и Compose v2 (local-профиль, loopback-HTTP через Caddy). Для
-публичного HTTPS используйте bare-metal.
-
-```bash
-docker compose -f deploy/compose.yaml up -d --build --wait
-curl -fsS -H 'Host: localhost' http://localhost:8080/healthz
-curl -fsS -H 'Host: localhost' http://localhost:8080/readyz
-
-# Один раз: installation admin и его токен (сохраните токен)
-docker compose -f deploy/compose.yaml exec -T core /hosting bootstrap --json
-```
-
-Остановка: `docker compose -f deploy/compose.yaml down` (данные в volume
-`platform_data`; `-v` удаляет их).
+Пошаговый runbook для конкретной машины на домене `demostage.ru`:
+[runbooks/publication.md](runbooks/publication.md) — `config.json`, systemd unit
+с `CAP_NET_BIND_SERVICE`, bootstrap, диагностика. TLS терминирует сам
+`hosting-server` (CertMagic, Let's Encrypt on-demand).
 
 ---
 
 ## Локальная разработка
 
+Требуется только Go 1.26+ (CGO не нужен). Краткая версия — в
+[README](../README.md#локальный-запуск-из-исходников).
+
+### Сборка и первый запуск
+
 ```bash
 go build -o bin/hosting-server ./cmd/server
 go build -o bin/hosting ./cmd/cli
 
-export DATA_DIR="$PWD/data"
+export DATA_DIR="$PWD/data"             # локальный каталог, в .gitignore
 ./bin/hosting init
-./bin/hosting bootstrap --json          # один раз; сохраните token
-./bin/hosting-server                    # 127.0.0.1:8080, метрики 127.0.0.1:9090
+./bin/hosting bootstrap --json          # один раз; сохраните token и пароль портала
+./bin/hosting-server                    # HTTP 127.0.0.1:8080, operator/metrics 127.0.0.1:9090
+./bin/hosting healthcheck               # GET /readyz → ready
 ```
 
+`init` создаёт каталог данных и проверяет права на запись; миграции применяет
+`bootstrap`, он же создаёт installation admin и печатает admin-токен
+(`token_visible_once: true`) и credentials портала. Повторный `bootstrap`
+завершается с кодом 1, ничего не меняя.
+
+### Проверка, токен и сайт
+
 ```bash
-export DATA_DIR="$PWD/data"
+export HOSTING_API_URL=http://127.0.0.1:8080
+export HOSTING_API_TOKEN="<admin-токен из bootstrap>"
+
+./bin/hosting sites list --json                  # → []
 ./bin/hosting account create --name "Bike Store" --json
 ./bin/hosting token create --account acc_... --scope sites:read,sites:write --expires 720h --json
+
+# сайт создаётся через Management API (Host: localhost — management origin)
+curl -X POST -H "Host: localhost" -H "Authorization: Bearer $HOSTING_API_TOKEN" \
+  -H "Content-Type: application/json" -d '{"name":"Demo","slug":"demo"}' \
+  http://127.0.0.1:8080/management/v1/sites     # → site_...
+
 ./bin/hosting bundle validate ./my-site
-./bin/hosting deploy ./my-site --site site_... --api http://localhost:8080 --token "$TOKEN"
+./bin/hosting deploy ./my-site --site site_...
+curl -H "Host: demo.localhost" http://127.0.0.1:8080/
 ```
 
-Локальные origins: management `http://localhost:8080`, сайты
-`http://<slug>.localhost:8080`.
+- Management origin — `http://localhost:8080` / `127.0.0.1:8080` (другой `Host`
+  отклоняется, это default deny); сайты — `http://<slug>.localhost:8080`
+  (в URLs релиза порт — из `PUBLIC_PORT`); портал — `http://localhost:8080/portal`.
+- MCP: `http://localhost:8080/mcp` (OAuth 2.1 обязателен) или stdio-bridge
+  `./bin/hosting mcp serve --api http://127.0.0.1:8080` с `HOSTING_API_TOKEN`.
+- Локальный профиль: `TLS_ENABLE=0`, `PUBLIC_SCHEME=http`; остальные
+  переменные — [reference: конфигурация](reference.md#конфигурация).
+- Сброс: остановить `hosting-server` и удалить `data/`.
+- Сквозная проверка на чистом каталоге: `scripts/smoke-bare-metal.sh`
+  (собирает бинарники, поднимает сервер, публикует сайт, перезапускает);
+  unit/integration — `go test ./...`; перед PR — `scripts/ci.sh`.
 
----
-
-## Установка одной командой (007)
-
-```bash
-# Из проверенного release bundle (после sha256sum -c SHA256SUMS)
-./install.sh                    # local: http://localhost:8080, без DNS/S3/SMTP/LLM
-sudo ./install.sh --domain example.org --management admin.example.org   # public: 80/443
-docker compose --project-name mcp-hosting exec -T core /hosting bootstrap --json
-```
-
-`install.sh` не меняет firewall/DNS/системные пакеты; при отсутствии Docker
-объясняет установку. CLI: `status`, `doctor`, `version`; upgrade — `./install.sh --upgrade`.
-> Примечание (ADR-0030): Compose/`install.sh`-профиль помечен deprecated в пользу
-> bare-metal «два бинарника»; сохранён рабочим до следующего major.
+--- 

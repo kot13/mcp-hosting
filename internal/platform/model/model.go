@@ -95,6 +95,14 @@ type Site struct {
 	UpdatedAt            time.Time
 }
 
+// PublicationStatus reports whether the site has a release to serve.
+func (s Site) PublicationStatus() string {
+	if s.ActiveDeploymentID != "" {
+		return SiteStatusPublished
+	}
+	return SiteStatusUnpublished
+}
+
 // AuditEvent is a management operation record without payload/PII (FR-009).
 type AuditEvent struct {
 	OccurredAt       time.Time

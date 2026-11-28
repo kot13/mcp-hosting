@@ -234,7 +234,7 @@ func TestA004_08_OAuthHappyPath(t *testing.T) {
 	if err != nil || len(grants) != 1 {
 		t.Fatalf("grants = %+v %v", grants, err)
 	}
-	if err := h.app.OAuth.RevokeGrant(context.Background(), user.ID, grants[0].ID); err != nil {
+	if err := h.app.OAuth.RevokeGrant(context.Background(), user.ID, grants[0].AccountID, grants[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	if response := h.request(http.MethodPost, managementHost, "/mcp",

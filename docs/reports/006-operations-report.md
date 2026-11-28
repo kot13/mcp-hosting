@@ -13,7 +13,7 @@
 | Fail-closed ACME | `/internal/tls/ask` только на management origin, token (header или query) constant-time, домен должен быть verified/provisioning/active, сайт — иметь активный релиз. Иначе 404. |
 | Routing | Custom Host классифицируется как site origin и маршрутизируется только при `active` домене; неизвестный Host → 404 без раскрытия сайтов. |
 | API/MCP | `GET/POST /management/v1/sites/{id}/domains`, `verify`, `DELETE`, `primary`; MCP `add_domain`, `verify_domain`, `list_domains`, `remove_domain`, `set_primary_domain`. |
-| Production | `deploy/Caddyfile.production` (80/443, on-demand TLS, ask, admin off) и `deploy/compose.production.yaml` (Core без публикации, внутренняя сеть, caddy_data). Local-профиль не изменён. |
+| Production | *Исторически:* отдельный production-профиль (прокси на 80/443 + on-demand TLS через ask). После ADR-0030 TLS и порты 80/443 принадлежат Core (`TLS_ENABLE`, CertMagic, fail-closed `DecisionFunc`). |
 | Capability | `core.domains` → `available 1.0.0`. |
 
 ### Приёмка
@@ -112,5 +112,5 @@
 go test ./...        → 197 test-функций, 321 PASS, 0 FAIL
 go test -race ./...  → все пакеты ok
 govulncheck          → No vulnerabilities found
-Compose smoke        → PASS
+Сквозной smoke       → PASS
 ```

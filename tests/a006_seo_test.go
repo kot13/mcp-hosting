@@ -82,7 +82,7 @@ func TestA006_06_SEOProcessing(t *testing.T) {
 		}
 		t.Fatalf("sitemap does not start with the XML declaration: %q", preview)
 	}
-	for _, want := range []string{"<loc>http://seo-site.localhost/</loc>", "<loc>http://seo-site.localhost/about.html</loc>"} {
+	for _, want := range []string{"<loc>http://seo-site.localhost:8080/</loc>", "<loc>http://seo-site.localhost:8080/about.html</loc>"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("sitemap misses %s: %s", want, body)
 		}
@@ -93,7 +93,7 @@ func TestA006_06_SEOProcessing(t *testing.T) {
 		}
 	}
 	robots := h.request(http.MethodGet, "seo-site.localhost", "/robots.txt", nil)
-	if robots.Status != http.StatusOK || !strings.Contains(string(robots.Body), "Sitemap: http://seo-site.localhost/sitemap.xml") {
+	if robots.Status != http.StatusOK || !strings.Contains(string(robots.Body), "Sitemap: http://seo-site.localhost:8080/sitemap.xml") {
 		t.Fatalf("robots: %d %s", robots.Status, robots.Body)
 	}
 
@@ -114,7 +114,7 @@ func TestA006_06_SEOProcessing(t *testing.T) {
 }
 
 // TestA006_07_PrimaryDomainUpdatesCanonical proves canonical/sitemap follow the
-// primary domain and that preview stays out of the index.
+// single public domain of the site and that preview stays out of the index.
 func TestA006_07_PrimaryDomainUpdatesCanonical(t *testing.T) {
 	h, resolver, probe := newDomainHarness(t)
 	admin := h.bootstrapAdmin()
@@ -150,12 +150,20 @@ func TestA006_07_PrimaryDomainUpdatesCanonical(t *testing.T) {
 	if sitemap.Status != http.StatusOK {
 		t.Fatalf("sitemap on custom domain: %d", sitemap.Status)
 	}
-	if !strings.Contains(string(sitemap.Body), "https://shop.example.com/about.html") {
-		t.Fatalf("sitemap was not regenerated for the primary domain: %s", sitemap.Body)
+	if !strings.Contains(string(sitemap.Body), "http://shop.example.com:8080/about.html") {
+		t.Fatalf("sitemap does not name the single public domain: %s", sitemap.Body)
 	}
 	index := h.request(http.MethodGet, "shop.example.com", "/", nil)
-	if !strings.Contains(string(index.Body), `https://shop.example.com/`) {
-		t.Fatalf("canonical was not regenerated: %s", index.Body)
+	if !strings.Contains(string(index.Body), `http://shop.example.com:8080/`) {
+		t.Fatalf("canonical does not name the single public domain: %s", index.Body)
+	}
+	// The slug host is retired: one site is reachable under one domain only,
+	// and its sitemap no longer mentions the old host.
+	if page := h.getNoRedirect("seo-domain.localhost", "/"); page.Status != http.StatusMovedPermanently {
+		t.Fatalf("retired slug host = %d, want 301", page.Status)
+	}
+	if strings.Contains(string(sitemap.Body), "seo-domain.localhost") {
+		t.Fatalf("sitemap still mentions the retired slug host: %s", sitemap.Body)
 	}
 
 	// Preview is explicitly excluded from indexing.
@@ -177,7 +185,11 @@ func TestA006_07_PrimaryDomainUpdatesCanonical(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	previewPage := h.request(http.MethodGet, "seo-domain.localhost", parsed.Path, nil)
+	// Preview follows the public domain of the site.
+	if parsed.Host != "shop.example.com:8080" {
+		t.Fatalf("preview host = %q, want the site's public domain", parsed.Host)
+	}
+	previewPage := h.request(http.MethodGet, "shop.example.com", parsed.Path, nil)
 	if previewPage.Status != http.StatusOK {
 		t.Fatalf("preview page: %d", previewPage.Status)
 	}

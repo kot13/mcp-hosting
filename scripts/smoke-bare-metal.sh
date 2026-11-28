@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A008: bare-metal smoke — the platform runs from just the two binaries
-# (hosting-server + hosting) with a data directory, without Docker/Compose/Caddy.
+# (hosting-server + hosting) with a data directory.
 #
 # It boots the server in the local HTTP profile (TLS_ENABLE=false, no DNS/TLS),
 # bootstraps the installation admin, creates an owner site, deploys a real bundle
@@ -98,6 +98,8 @@ export HOSTING_API_TOKEN="$ADMIN_TOKEN"
 log "reading the published site over HTTP"
 SITE_BODY="$(curl -sS --fail -H "Host: bare-metal.localhost" "http://127.0.0.1:$PORT/")"
 grep -q 'bare metal works' <<<"$SITE_BODY" || fail "site body did not contain expected content"
+SITE_LIST="$("$WORK/hosting" sites list --json)"
+grep -q '"status": "published"' <<<"$SITE_LIST" || fail "CLI did not show the published site"
 
 log "restarting the server to prove persistence"
 kill "$SERVER_PID" 2>/dev/null || true
@@ -117,4 +119,4 @@ done
 SITE_BODY2="$(curl -sS --fail -H "Host: bare-metal.localhost" "http://127.0.0.1:$PORT/")"
 grep -q 'bare metal works' <<<"$SITE_BODY2" || fail "site content did not survive restart"
 
-log "PASS: bare-metal smoke (two binaries, no Docker) completed"
+log "PASS: bare-metal smoke (two binaries) completed"

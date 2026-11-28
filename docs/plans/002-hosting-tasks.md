@@ -55,7 +55,7 @@
 |---|---|---|---|
 | T-045 | Тесты A002-01…A002-07 (fixtures, serving, безопасность архива, CAS/rollback, recovery, preview, изоляция/cleanup) | A002 | T-030…T-044 |
 | T-046 | Fault injection: disk full (инъекция), ошибка записи, битый checksum, «crash»-состояния; прогон `-race` | A002-03/05 | T-045 |
-| T-047 | Compose smoke: deploy реального ZIP через Caddy, отдача сайта, rollback; обновление `scripts/smoke.sh` | DoD | T-046 |
+| T-047 | Сквозной smoke: deploy реального ZIP, отдача сайта, rollback *(сейчас `scripts/smoke-bare-metal.sh`)* | DoD | T-046 |
 | T-048 | Отчёт приёмки 002, README (команды/лимиты/формат), обновление статуса этапов, финальный прогон CI | DoD | T-047 |
 
 ## Матрица трассировки
@@ -77,7 +77,7 @@
 
 ## Отчёт о выполнении
 
-Все задачи T-025…T-048 выполнены. Итоговый прогон: 106 test-функций, 194 PASS, 0 FAIL; `-race` и `govulncheck` чистые; Compose smoke с deploy/serve/rollback — PASS. Команды, фактические результаты, покрытие A002-01…A002-07 и ограничения — в [отчёте приёмки 002](../reports/002-acceptance-report.md) и [README](../../README.md).
+Все задачи T-025…T-048 выполнены. Итоговый прогон: 106 test-функций, 194 PASS, 0 FAIL; `-race` и `govulncheck` чистые; Сквозной smoke с deploy/serve/rollback — PASS. Команды, фактические результаты, покрытие A002-01…A002-07 и ограничения — в [отчёте приёмки 002](../reports/002-acceptance-report.md) и [README](../../README.md).
 
 Отклонения от исходного плана по ходу реализации:
 

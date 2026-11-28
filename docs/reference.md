@@ -40,7 +40,7 @@ Website Bundle v1 с безопасной валидацией ZIP, pipeline
 `prepare → upload → validate → publish → rollback`, неизменяемые релизы с CAS и
 crash recovery, статическая раздача, preview, SQLite на сайт (LRU), типизированные
 коллекции, public Data API, медиа, MCP-сервер (23 tool'а), CLI, self-contained TLS
-(CertMagic в Core, без Caddy), аудит, метрики, CI.
+(CertMagic в Core), аудит, метрики, CI.
 
 Не реализовано: SPA fallback, SSR, произвольный SQL/JOIN, полнотекстовый поиск,
 wildcard TLS и автоматический DNS, S3-адаптер бэкапов, онлайн-замена production при restore.
@@ -170,9 +170,32 @@ curl -sS -H 'Host: bikes.localhost' 'http://localhost:8080/_api/v1/collections/p
 ## Формы и заявки
 
 Форма описывается в `backend/forms.json` и активна только после publish.
-Посетитель отправляет `POST /_forms/v1/contact`; repeat с тем же `Idempotency-Key`
-возвращает тот же `submission_id`. Honeypot отвечает успехом без записи; SMTP опционален.
+Посетитель отправляет `POST /_forms/v1/contact`. Повтор с тем же `Idempotency-Key`
+возвращает тот же `submission_id`. Если квоты SQLite не хватает для новой заявки,
+API возвращает `503` с причиной `site_storage_quota_exceeded`. Honeypot возвращает
+успех без записи, SMTP опционален.
 Агент читает заявки через MCP `list_submissions`. Подробнее — [ADR-0025](adr/0025-forms-and-outbox.md).
+
+JSON Schema декларации: [schemas/forms/v1.schema.json](../schemas/forms/v1.schema.json);
+рабочий пример — `platform://examples/forms` и раздел «Working example» темы
+`platform://knowledge/v1/data-and-forms` (тот же бандл лежит в [examples/contact-form](../examples/contact-form/manifest.json)
+в расширенном виде). Декларация строгая: поле формы (`forms[i].fields.<name>`)
+сужает ввод и допускает только `required`, `max_length`, `format`; **тип поля
+задаётся один раз в `backend/collections.json`** — `"type"` внутри поля формы
+отклоняется как unknown field.
+
+Ошибки деклараций сообщают файл и точный путь ключа (одинаковый для manifest,
+collections и forms — `file:key.path[index]`):
+
+```text
+backend/forms.json:forms[0].fields.name.type            unknown field
+backend/collections.json:collections[0].fields.name.max_lenght  unknown field
+manifest.json  ... unsupported fields at build_command: unknown field
+```
+
+Путь, оканчивающийся на поле формы — ошибка поля, на `actions[i]` — ошибка действия.
+Те же правила проверяет локальный `hosting bundle validate <zip|dir> [--json]`
+до загрузки ZIP (`platform://schema/forms/v1` доступен и как MCP-ресурс).
 
 ---
 
@@ -181,6 +204,41 @@ curl -sS -H 'Host: bikes.localhost' 'http://localhost:8080/_api/v1/collections/p
 Мультитенантность: пользователи в аккаунтах с ролями `owner`/`admin`/`member`/`viewer`;
 сайты принадлежат аккаунтам. `bootstrap` создаёт администратора установки (токен +
 одноразовый пароль Portal).
+
+### Регистрация в портале
+
+В режиме `open` пользователь может самостоятельно зарегистрироваться в `/portal/register`.
+Режим `closed` отключает регистрацию. В режиме `invite` (по умолчанию) оператор
+выпускает ссылку с конфигурацией и каталогом данных запущенного сервера.
+
+```sh
+hosting invite create --email person@example.com
+```
+
+CLI показывает одноразовую ссылку на форму регистрации. Получатель открывает
+ссылку и указывает приглашённый e-mail. Приглашение действует 24 часа, а повторный
+выпуск заменяет старую ссылку. После регистрации пользователь получает личный аккаунт.
+
+Чтобы пригласить в команду, владелец или администратор вводит e-mail и роль во вкладке
+«Участники». Зарегистрированный пользователь добавляется сразу. Для нового пользователя
+портал запрашивает подтверждение, затем показывает ссылку. Действующую ссылку можно
+повторно скопировать из списка ожидающих приглашений во вкладке «Участники». Она
+погашается после принятия.
+
+### Управление аккаунтами
+
+Для создания аккаунта укажите e-mail владельца во вкладке «Аккаунты». Портал
+использует адрес как название аккаунта и сохраняет роль `owner` у создателя.
+Зарегистрированный пользователь с указанным e-mail сразу получает роль `owner`.
+Новому пользователю портал выдаёт приглашение с той же ролью. В режиме `closed`
+создавать аккаунты можно для уже зарегистрированных пользователей.
+
+Во вкладке «Аккаунты» можно переключить рабочий аккаунт. Владелец также может
+заблокировать и разблокировать его. Блокировка приостанавливает управление через
+портал, API, MCP и выданные ссылки на предпросмотр и загрузку. Опубликованные сайты
+продолжают работать. Срок действия токенов и приглашений продолжает идти.
+
+### OAuth для MCP
 
 OAuth для MCP обязателен: discovery, DCR, Authorization Code + PKCE S256, экран
 согласия, отзыв. Access token живёт 1 час с audience `/mcp`; PAT/сервисные токены —
@@ -253,7 +311,9 @@ hosting backup restore --id bak_... --target-dir /srv/restored
 
 `BACKUP_KEY` включает AES-256-GCM; снимок включает platform.sqlite, все Site DB
 (`VACUUM INTO`), медиа и served releases. `hosting export --site <id>` — переносимый
-архив сайта. Runbook: [restore.md](runbooks/restore.md). Подробнее — [ADR-0027](adr/0027-backup-restore.md).
+архив сайта. MCP `prepare_export` принимает `site_id` и сохраняет архив в
+`DATA_DIR/exports`. Для выбора пути оператор может использовать `hosting export
+и [ADR-0027](adr/0027-backup-restore.md).
 
 ---
 
@@ -270,7 +330,7 @@ hosting backup restore --id bak_... --target-dir /srv/restored
 
 Опциональная capability `core.dynamic_pages`: серверный рендеринг HTML из коллекций
 по декларативному описанию маршрутов. Пользовательский код не исполняется; см.
-[ADR-0032](adr/0032-dynamic-pages-declarative-ssr.md).
+[ADR-0033](adr/0033-dynamic-pages-declarative-ssr.md).
 
 - **Bundle**: `manifest.json` → `"backend": {"routes": "backend/routes.json"}`;
   приватные шаблоны в `templates/pages/*.html` и `templates/partials/*.html`.
@@ -340,9 +400,9 @@ Precedence: **defaults < `CONFIG_FILE` (JSON) < env**. Валидация при
 ## Тесты и приёмка
 
 ```bash
-scripts/ci.sh            # gofmt, vet, build, test, -race, govulncheck
-scripts/smoke.sh         # Docker Compose: health, deploy, serving, restart, rollback
-go test ./...            # unit + integration
+scripts/ci.sh              # gofmt, vet, build, test, -race, govulncheck
+scripts/smoke-bare-metal.sh # два бинарника: health, deploy, serving, restart, rollback
+go test ./...              # unit + integration
 ```
 
 Критерии приёмки (A001–A004) проверяются в `tests/a0NN_*`; контрактные тесты

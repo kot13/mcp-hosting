@@ -126,11 +126,10 @@ func (s *Service) List(ctx context.Context, siteID, collectionName string, param
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
 
-	schema, collection, err := s.publicSchema(ctx, siteID, collectionName)
+	_, collection, err := s.publicSchema(ctx, siteID, collectionName)
 	if err != nil {
 		return Page{}, err
 	}
-	_ = schema
 	read := collection.Access.PublicRead
 
 	limit := params.Limit
@@ -178,62 +177,21 @@ func (s *Service) List(ctx context.Context, siteID, collectionName string, param
 		}
 	}
 
-	fields := make([]string, 0, len(read.Fields))
-	for _, name := range read.Fields {
-		if name == "id" || name == "created_at" || name == "updated_at" {
-			continue
-		}
-		if _, ok := collection.Fields[name]; !ok {
-			continue
-		}
-		fields = append(fields, name)
-	}
-
-	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
-	if err != nil {
-		return Page{}, mapError(err)
-	}
-	defer handle.Release()
-
-	query := sitedb.ListQuery{
+	items, err := s.readRecords(ctx, siteID, collection, sitedb.ListQuery{
 		Filters: filters,
-		Where:   read.Where,
 		Sort:    sortField,
 		Desc:    params.Desc,
 		Limit:   limit + 1,
 		Offset:  offset,
-		Fields:  fields,
-	}
-	records, err := sitedb.List(ctx, handle.DB, collection, query)
-	if err != nil {
-		return Page{}, mapError(err)
-	}
-
-	hasMore := len(records) > limit
-	if hasMore {
-		records = records[:limit]
-	}
-	items := make([]map[string]any, 0, len(records))
-	fileIDs := make([]string, 0)
-	for _, record := range records {
-		items = append(items, record.Values)
-		for name, value := range record.Values {
-			if collection.Fields[name].Type == schemacontract.TypeFile {
-				if id, ok := value.(string); ok && id != "" {
-					fileIDs = append(fileIDs, id)
-				}
-			}
-		}
-	}
-	publicFiles, err := s.publicFiles(ctx, handle.DB, fileIDs)
+	})
 	if err != nil {
 		return Page{}, err
 	}
-	projected := make([]map[string]any, 0, len(items))
-	for _, item := range items {
-		projected = append(projected, project(item, collection, read.Fields, publicFiles))
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
 	}
-	return Page{Items: projected, Pagination: Pagination{Limit: limit, Offset: offset, HasMore: hasMore}}, nil
+	return Page{Items: items, Pagination: Pagination{Limit: limit, Offset: offset, HasMore: hasMore}}, nil
 }
 
 // KeysetRecord is one projected public record plus its stable id, used by the
@@ -355,31 +313,49 @@ func (s *Service) Get(ctx context.Context, siteID, collectionName, recordID stri
 	if err != nil {
 		return nil, err
 	}
-	read := collection.Access.PublicRead
+	items, err := s.readRecords(ctx, siteID, collection, sitedb.ListQuery{
+		Filters: []sitedb.Filter{{Field: "id", Value: recordID}},
+		Limit:   1,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, ErrNotFound
+	}
+	return items[0], nil
+}
 
+// readRecords applies the same policy and field projection to every public query.
+func (s *Service) readRecords(ctx context.Context, siteID string, collection *schemacontract.Collection, query sitedb.ListQuery) ([]map[string]any, error) {
 	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
 	if err != nil {
 		return nil, mapError(err)
 	}
 	defer handle.Release()
 
-	record, err := sitedb.Get(ctx, handle.DB, collection, recordID)
+	read := collection.Access.PublicRead
+	query.Where = read.Where
+	query.Fields = make([]string, 0, len(read.Fields))
+	for _, name := range read.Fields {
+		if _, ok := collection.Fields[name]; ok {
+			query.Fields = append(query.Fields, name)
+		}
+	}
+	records, err := sitedb.List(ctx, handle.DB, collection, query)
 	if err != nil {
-		if errors.Is(err, sitedb.ErrNotFound) {
+		if errors.Is(err, sitedb.ErrInvalidPredicate) {
 			return nil, ErrNotFound
 		}
 		return nil, mapError(err)
 	}
-	// The server predicate always applies: a hidden record is indistinguishable
-	// from a missing one.
-	if !matchesWhere(record.Values, read.Where) {
-		return nil, ErrNotFound
-	}
 	fileIDs := make([]string, 0)
-	for name, value := range record.Values {
-		if collection.Fields[name].Type == schemacontract.TypeFile {
-			if id, ok := value.(string); ok && id != "" {
-				fileIDs = append(fileIDs, id)
+	for _, record := range records {
+		for name, value := range record.Values {
+			if collection.Fields[name].Type == schemacontract.TypeFile {
+				if id, ok := value.(string); ok && id != "" {
+					fileIDs = append(fileIDs, id)
+				}
 			}
 		}
 	}
@@ -387,7 +363,11 @@ func (s *Service) Get(ctx context.Context, siteID, collectionName, recordID stri
 	if err != nil {
 		return nil, err
 	}
-	return project(record.Values, collection, read.Fields, publicFiles), nil
+	items := make([]map[string]any, 0, len(records))
+	for _, record := range records {
+		items = append(items, project(record.API(), collection, read.Fields, publicFiles))
+	}
+	return items, nil
 }
 
 func project(values map[string]any, collection *schemacontract.Collection, fields []string, publicFiles map[string]struct{}) map[string]any {
@@ -463,41 +443,6 @@ func (s *Service) publicFiles(ctx context.Context, db *sql.DB, ids []string) (ma
 		out[id] = struct{}{}
 	}
 	return out, rows.Err()
-}
-
-// matchesWhere evaluates the server predicate on decoded API values.
-func matchesWhere(values map[string]any, where map[string]any) bool {
-	for name, expected := range where {
-		actual, ok := values[name]
-		if !ok {
-			return false
-		}
-		if !equalValue(actual, expected) {
-			return false
-		}
-	}
-	return true
-}
-
-func equalValue(actual, expected any) bool {
-	switch typed := expected.(type) {
-	case bool:
-		value, ok := actual.(bool)
-		return ok && value == typed
-	case string:
-		value, ok := actual.(string)
-		return ok && value == typed
-	case float64:
-		switch value := actual.(type) {
-		case int64:
-			return float64(value) == typed
-		case float64:
-			return value == typed
-		}
-		return false
-	default:
-		return false
-	}
 }
 
 func toSet(values []string) map[string]struct{} {

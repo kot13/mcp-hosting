@@ -328,7 +328,10 @@ func (s *Service) Verify(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	path := s.archivePath(record.FileName)
+	path, err := s.archivePath(record)
+	if err != nil {
+		return err
+	}
 	if record.Encrypted {
 		plain, err := s.decryptToTemp(path)
 		if err != nil {
@@ -354,7 +357,7 @@ func (s *Service) Verify(ctx context.Context, id string) error {
 	return s.cfg.Store.MarkBackupVerified(ctx, id, s.cfg.Now().UTC())
 }
 
-// List returns recent snapshots.
+// List returns recent installation snapshots.
 func (s *Service) List(ctx context.Context, limit int) ([]Record, error) {
 	return s.cfg.Store.ListBackups(ctx, limit)
 }
@@ -371,7 +374,10 @@ func (s *Service) RestoreToDirectory(ctx context.Context, id, target string) (Ma
 	if err != nil {
 		return Manifest{}, err
 	}
-	path := s.archivePath(record.FileName)
+	path, err := s.archivePath(record)
+	if err != nil {
+		return Manifest{}, err
+	}
 	if record.Encrypted {
 		plain, err := s.decryptToTemp(path)
 		if err != nil {
@@ -469,15 +475,25 @@ func isEncrypted(path string) bool {
 	return string(magic) == "MCHBK1"
 }
 
-// archivePath resolves a record file in backups/ or exports/.
-func (s *Service) archivePath(name string) string {
-	for _, dir := range []string{"backups", "exports"} {
-		candidate := filepath.Join(s.cfg.DataDir, dir, name)
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
+// archivePath resolves a record only within the directory for its kind.
+func (s *Service) archivePath(record Record) (string, error) {
+	name := record.FileName
+	if !filepath.IsLocal(name) || name != filepath.Base(name) {
+		return "", ErrCorrupt
+	}
+	switch record.Kind {
+	case "site":
+		return filepath.Join(s.cfg.DataDir, "exports", name), nil
+	case "installation":
+		expected := record.ID + ".tar.gz"
+		if record.Encrypted {
+			expected += ".enc"
+		}
+		if name == expected {
+			return filepath.Join(s.cfg.DataDir, "backups", name), nil
 		}
 	}
-	return filepath.Join(s.cfg.DataDir, "backups", name)
+	return "", ErrCorrupt
 }
 
 func (s *Service) copyExternal(archivePath string, record Record) (string, error) {
@@ -513,10 +529,14 @@ func (s *Service) trim(ctx context.Context, keepID string) {
 		if index < s.cfg.Retention || record.ID == protected {
 			continue
 		}
-		if record.State != "verified" && record.State != "ready" {
+		if record.Kind != "installation" || (record.State != "verified" && record.State != "ready") {
 			continue
 		}
-		_ = os.Remove(filepath.Join(s.cfg.DataDir, "backups", record.FileName))
+		path, err := s.archivePath(record)
+		if err != nil {
+			continue
+		}
+		_ = os.Remove(path)
 		if s.cfg.ExternalDir != "" {
 			_ = os.Remove(filepath.Join(s.cfg.ExternalDir, record.FileName))
 		}

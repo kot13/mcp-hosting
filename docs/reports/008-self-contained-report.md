@@ -1,8 +1,8 @@
-# Отчёт о приёмке этапа 008 — Self-contained (CertMagic в Core, без Caddy)
+# Отчёт о приёмке этапа 008 — Self-contained (CertMagic в Core)
 
 **Статус:** реализовано (эпики A–G) · **Дата:** 2026-11-26
 
-Нормативные документы: [ADR-0030](../adr/0030-certmagic-in-core-no-caddy.md), [spec](../../specs/008-self-contained/spec.md), [технический план](../../docs/plans/008-self-contained-technical-plan.md), [задачи](../../docs/plans/008-self-contained-tasks.md).
+Нормативные документы: [ADR-0030](../adr/0030-certmagic-in-core.md), [spec](../../specs/008-self-contained/spec.md), [технический план](../../docs/plans/008-self-contained-technical-plan.md), [задачи](../../docs/plans/008-self-contained-tasks.md).
 
 ## Реализация
 
@@ -28,7 +28,7 @@
 | A008-03 | `TLS_ENABLE=true`: gate композирует management + slug + custom | `TestA008_03_TLSEnabledBuildsInCoreIntegration` | PASS |
 | — | Конфигурация: дефолты, env, deprecated no-op, `https` требует `tls_enable`/`allow_external_proxy` | `internal/platform/config` | PASS |
 | — | tlsmagic: валидация, deny, redirect+challenge, hostOnly | `internal/platform/tlsmagic` | PASS |
-| — | Два бинарника без Docker: init → bootstrap → site → deploy → HTTP read → restart | `scripts/smoke-bare-metal.sh` | PASS |
+| — | Два бинарника: init → bootstrap → site → deploy → HTTP read → restart | `scripts/smoke-bare-metal.sh` | PASS |
 | — | Регрессия: contract (OpenAPI×routes), A001–A006, host/origin | `go test ./...` | PASS |
 | **A008-01** | Реальный выпуск сертификата локальным ACME CA; совпадение SAN; продление | отсутствует (Pebble/local-CA E2E) | **NOT ACCEPTED** |
 | **A008-04** | HTTP-01 challenge end-to-end; TLS handshake с выданным сертификатом | отсутствует | **NOT ACCEPTED** |
@@ -45,21 +45,21 @@
 1. **Полная отдача сертификата** (реальный TLS-handshake с CA-подписанным сертификатом) не покрыта автоматическим тестом. A008-01/04/05/07 остаются **не принятыми**: нужен детерминированный E2E с локальным ACME CA (Pebble), проверяющий SNI→HTTPS, SAN, HTTP-01, HTTPS для management/slug, и restore сертификатов без перевыпуска. Это отдельный существенный фрагмент (Pebble + `miekg/dns` как test-зависимости, реальные порты, trust chain) — трекается как явный follow-up до признания этапа production-ready.
 2. **systemd socket-activation** описан в runbook, но `SYSTEMD_FDS`-путь запуска ещё не реализован; рабочий способ bare-metal — `setcap cap_net_bind_service=+ep`.
 3. Wildcard-сертификаты и автоматизация DNS у провайдера — вне этапа (как в ADR-0026).
-4. Compose/Caddy/`install.sh` остаются рабочими (deprecated) до следующего major.
+4. Контейнерный профиль и `install.sh` удалены из репозитория; поддерживается только запуск двумя бинарниками.
 
 ## Исправления после код-ревью (P1)
 
 По результатам повторного код-ревью устранены 5 проблем уровня P1:
 
 1. **Production ACME issuer.** `tlsmagic.New` строил `ACMEIssuer` через struct-literal (nil `config` → panic «missing config pointer (must use NewACMEIssuer)» на первом Issue). Исправлено: `certmagic.NewACMEIssuer(cfg, template)` + выделенный `Cache` с `GetConfigForCert`, возвращающим тот же config (корректное продление на том же storage/issuer). Регрессия: `TestDefaultACMEIssuerUsesNewACMEIssuer`.
-2. **Legacy production Compose.** `Caddyfile.production` продолжал вызывать удалённый `/internal/tls/ask`. Исправлено: `compose.production.yaml` (и `deploy/release/`) переведены на in-core TLS — Core публикует 80/443, Caddy и ask удалены; `docker compose config` валиден.
+2. **Устаревший production-профиль.** Прежний профиль продолжал вызывать удалённый `/internal/tls/ask`. Исправлено: in-core TLS — Core публикует 80/443, ask-эндпоинт удалён; профиль впоследствии удалён из репозитория.
 3. **Backup CertMagic state.** `snapshotPlatform` не включал `DATA_DIR/certs`. Исправлено: каталог `certs/` копируется (через `copyTree`, checksum-манифест, безопасные пути) и восстанавливается из архива без перевыпуска.
 4. **Сертификаты для management/slug-источников.** `AskAllowed` (реестр custom-доменов) был единственным gate и запрещал management/base/slug. Исправлено: `certAllowed` в `app.go` композирует три источника — management host, slug-сайт с активным деплоем (`deploy.ResolveActive`), custom-домен. Регрессия: `TestA008_03_TLSEnabledBuildsInCoreIntegration`.
 5. **`PUBLIC_SCHEME=https` без TLS.** Конфигурация `https` + `TLS_ENABLE=false` проходила валидацию, генерируя мёртвые HTTPS-URL. Исправлено: валидация требует `tls_enable=true` либо явный `allow_external_proxy=true`. Регрессия: `TestHTTPSRequiresTLSEnableOrExternalProxy`.
 
 ### Исправления после повторного ревью (раунд 2, P1)
 
-1. **Public installer не запускается.** `install.sh` в public mode писал пустой `ACME_EMAIL` (Core отклонял при `TLS_ENABLE`) и healthcheck использовал `Host: localhost` (404 на management origin). Исправлено: preflight требует `ACME_EMAIL` при `--domain`; `.env` пишет `HEALTHCHECK_HOST=<management-host>`, healthcheck compose использует `${HEALTHCHECK_HOST:-localhost}`, `wait_ready` использует management host.
+1. **Public installer не запускался.** В public mode оставался пустой `ACME_EMAIL` (Core отклонял при `TLS_ENABLE`) и healthcheck шёл с `Host: localhost` (404 на management origin). Исправлено: preflight требует `ACME_EMAIL` при `--domain`, healthcheck использует management host. Сейчас публичный домен настраивается по [runbook публикации](../runbooks/publication.md).
 2. **ACME_STORAGE_DIR не попадает в backup.** Backup копировал только `<DATA_DIR>/certs`. Исправлено: `backup.Config.CertDir` = фактический `cfg.ACMEStoragePath()`, `snapshotPlatform` копирует его.
 3. **Production runbook оставлял localhost.** Секция HTTPS не заменяла `PUBLIC_SCHEME/PORT/MANAGEMENT_HOSTS/SITE_BASE_DOMAIN` и не задавала OAuth. Исправлено: runbook содержит полный production-блок (`PUBLIC_SCHEME=https`, `PUBLIC_PORT=443`, `MANAGEMENT_HOSTS`, `SITE_BASE_DOMAIN`, `OAUTH_ISSUER`, `OAUTH_RESOURCE`).
 4. **Обязательная production-TLS приёмка отсутствует.** A008-01/04/05/07 не приняты (см. таблицу приёмки и Ограничения п.1); статус понижен до честного «частично реализовано» до детерминированного Pebble-E2E.

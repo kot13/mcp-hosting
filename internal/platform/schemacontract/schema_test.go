@@ -222,7 +222,7 @@ func TestDiffAndApply(t *testing.T) {
 
 	// Explicit access change.
 	updated, problem := ApplyAccess(current, "products", &PublicRead{Fields: []string{"title", "price", "stock"},
-		Where: map[string]any{"published": true}, Sortable: []string{"price"}})
+		Where: map[string]json.RawMessage{"published": json.RawMessage("true")}, Sortable: []string{"price"}})
 	if problem != nil {
 		t.Fatalf("ApplyAccess: %v", problem)
 	}
@@ -279,4 +279,32 @@ func intPtr(value int) *int { return &value }
 func numberPtr(value string) *json.Number {
 	number := json.Number(value)
 	return &number
+}
+
+// TestParseReportsKeyPath keeps configuration errors actionable: a mistyped or
+// misplaced key names the exact collection field, not just the JSON file.
+func TestParseReportsKeyPath(t *testing.T) {
+	cases := map[string]struct{ path, message string }{
+		`{"schema_version":1,"collections":[{"name":"c","fields":{"n":{"type":"string","max_lenght":10}}}]}`: {
+			"collections[0].fields.n.max_lenght", "unknown field",
+		},
+		`{"schema_version":1,"collections":[{"name":"c","fields":{"n":{"type":"string","max_length":"10"}}}]}`: {
+			"collections[0].fields.n.max_length", "expected an integer, got a string",
+		},
+		`{"schema_version":1,"collections":[{"name":"c","fields":{"p":{"type":"integer","min":0}}}]}`: {
+			"", "", // declared as a number in the JSON Schema; still accepted
+		},
+	}
+	for body, want := range cases {
+		_, problems := Parse([]byte(body))
+		if want.path == "" {
+			if len(problems) > 0 {
+				t.Fatalf("%s: problems = %+v", body, problems)
+			}
+			continue
+		}
+		if len(problems) != 1 || problems[0].Path != want.path || problems[0].Message != want.message {
+			t.Fatalf("%s: problems = %+v", body, problems)
+		}
+	}
 }

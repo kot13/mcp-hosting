@@ -4,17 +4,14 @@
 package schemacontract
 
 import (
-	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"sort"
 	"strings"
-)
 
-var ioEOF = io.EOF
+	"mcp-hosting/internal/platform/jsonpath"
+)
 
 // SchemaVersion is the only supported collections schema version.
 const SchemaVersion = 1
@@ -93,11 +90,11 @@ type Access struct {
 
 // PublicRead is an explicit allowlist plus a server-side predicate.
 type PublicRead struct {
-	Fields      []string       `json:"fields"`
-	Where       map[string]any `json:"where,omitempty"`
-	Filterable  []string       `json:"filterable,omitempty"`
-	Sortable    []string       `json:"sortable,omitempty"`
-	CORSOrigins []string       `json:"cors_origins,omitempty"`
+	Fields      []string                   `json:"fields"`
+	Where       map[string]json.RawMessage `json:"where,omitempty"`
+	Filterable  []string                   `json:"filterable,omitempty"`
+	Sortable    []string                   `json:"sortable,omitempty"`
+	CORSOrigins []string                   `json:"cors_origins,omitempty"`
 }
 
 // Error is a structured schema/validation problem.
@@ -128,16 +125,16 @@ func (l ErrorList) Error() string {
 	return strings.Join(parts, "; ")
 }
 
-// Parse strictly decodes and validates a schema declaration.
+// Parse strictly decodes and validates a schema declaration. A decoding
+// problem carries the exact key path (collections[0].fields.name.max_lenght),
+// so an unknown or mistyped key is not reported as a generic JSON error.
 func Parse(body []byte) (*Schema, ErrorList) {
 	var schema Schema
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&schema); err != nil {
-		return nil, ErrorList{{Code: "invalid_schema_json", Message: "declaration is not valid JSON or contains unknown fields"}}
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, ioEOF) {
-		return nil, ErrorList{{Code: "invalid_schema_json", Message: "declaration must contain exactly one JSON object"}}
+	if problem := jsonpath.Decode(body, "backend/collections.json", "invalid_schema_json", &schema); problem.Code != "" {
+		if problem.Code == jsonpath.CodeTrailingContent {
+			return nil, ErrorList{{Code: "invalid_schema_json", Message: "declaration must contain exactly one JSON object"}}
+		}
+		return nil, ErrorList{{Code: problem.Code, Path: problem.Path, Message: problem.Message}}
 	}
 	if problems := schema.Validate(); len(problems) > 0 {
 		return nil, problems

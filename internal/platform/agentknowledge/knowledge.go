@@ -30,7 +30,7 @@ const (
 	// shape (and of resource URIs). Additive changes stay within 1.x.
 	ContractVersion = "1.0"
 	// KnowledgeRevision is bumped on any semantic change to the instructions.
-	KnowledgeRevision = "2026-11-26.1"
+	KnowledgeRevision = "2026-11-28.1"
 	// Profile is the only supported contract profile in v1.
 	Profile = "site-development"
 	// SupportedLocale is the only canonical locale in v1.
@@ -128,7 +128,9 @@ var topics = map[TopicID]topic{
 		title:       "Data and forms",
 		description: "Collections, the public Data API, forms and media.",
 		mime:        "text/markdown",
-		file:        "data-and-forms.md",
+		// Rendered so the working form example and the key-path dialect come
+		// from one canonical source (contract.go), not a second copy.
+		render: (*Package).renderDataAndForms,
 	},
 	TopicSecurity: {
 		id:          TopicSecurity,
@@ -350,6 +352,12 @@ func (p *Package) Index() []Topic {
 	}
 	return out
 }
+
+// FormsSchemaURI is the versioned resource URI of the forms declaration schema.
+const FormsSchemaURI = "platform://schema/forms/v1"
+
+// ExampleFormsURI is the versioned resource URI of the working form example.
+const ExampleFormsURI = "platform://examples/forms"
 
 // TopicURI returns the versioned resource URI of a topic (FR-224).
 func TopicURI(id TopicID) string {

@@ -11,6 +11,7 @@ import (
 
 	"mcp-hosting/internal/jobs"
 	"mcp-hosting/internal/platform/account"
+	"mcp-hosting/internal/platform/identity"
 	"mcp-hosting/internal/security"
 	"mcp-hosting/internal/storage/sqlite"
 )
@@ -100,6 +101,43 @@ func (e *env) cmdAccount(args []string) int {
 		fmt.Fprintf(e.stderr, "unknown account subcommand %q\n", args[0])
 		return 2
 	}
+}
+
+func (e *env) cmdInviteCreate(args []string) int {
+	flags := newFlagSet("invite create", e.stderr)
+	email := flags.String("email", "", "email address of the new user (required)")
+	dataDir := flags.String("data-dir", "", "data directory (defaults to configuration)")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*email) == "" {
+		fmt.Fprintln(e.stderr, "error: --email is required")
+		return 2
+	}
+	cfg, err := e.loadConfig(*dataDir)
+	if err != nil {
+		return e.fail(err)
+	}
+	if cfg.AccountRegistration != "invite" {
+		return e.failf("ACCOUNT_REGISTRATION must be invite to issue a registration code")
+	}
+	ctx, cancel := contextWithSignals()
+	defer cancel()
+	application, closeFn, err := e.openApp(ctx, cfg)
+	if err != nil {
+		return e.fail(err)
+	}
+	defer closeFn()
+	if ready, reason := application.Readiness.Get(); !ready {
+		return e.failf("platform is not ready (%s)", reason)
+	}
+	code, expiresAt, err := application.Identity.CreateRegistrationInvite(ctx, *email)
+	if err != nil {
+		return e.fail(err)
+	}
+	fmt.Fprintf(e.stdout, "Registration link (shown once): %s\nExpires: %s\n",
+		identity.RegistrationURL(cfg.OAuthIssuer, code), expiresAt.Format(time.RFC3339))
+	return 0
 }
 
 func (e *env) cmdAccountCreate(args []string) int {
@@ -412,7 +450,7 @@ func (e *env) cmdSitesList(args []string) int {
 			Slug:         site.Slug,
 			Name:         site.Name,
 			OwnerAccount: site.AccountID,
-			Status:       site.Status,
+			Status:       site.PublicationStatus(),
 			PotentialURL: cfg.SiteURL(site.Slug),
 			CreatedAt:    site.CreatedAt.UTC().Format(time.RFC3339),
 		})

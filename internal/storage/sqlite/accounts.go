@@ -265,7 +265,7 @@ func (s *Store) LookupCredential(ctx context.Context, tokenHash []byte) (securit
 		 JOIN principals p ON p.id = t.principal_id
 		 JOIN accounts a ON a.id = COALESCE(t.account_id, p.account_id)
 		 LEFT JOIN memberships m ON m.user_id = t.user_id AND m.account_id = a.id
-		 WHERE t.token_hash = ?`, tokenHash)
+		 WHERE t.token_hash = ? AND a.status = 'active'`, tokenHash)
 
 	var cred security.Credential
 	var rawScopes, expiresAt, revokedAt, role string
@@ -306,6 +306,16 @@ func (s *Store) LookupCredential(ctx context.Context, tokenHash []byte) (securit
 		cred.RevokedAt = t
 	}
 	return cred, nil
+}
+
+// SiteAccountActive checks access for site-scoped management links that do
+// not use a management bearer credential.
+func (s *Store) SiteAccountActive(ctx context.Context, siteID string) (bool, error) {
+	var active bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM sites s JOIN accounts a ON a.id = s.account_id
+		              WHERE s.id = ? AND a.status = 'active')`, siteID).Scan(&active)
+	return active, err
 }
 
 // GetToken returns credential metadata (never the plaintext).

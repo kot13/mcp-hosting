@@ -2,10 +2,16 @@
 
 **Статус:** принято (TLS-механизм частично вытеснен ADR-0030) · **Дата:** 2026-11-25 · **Требования:** FR-101…FR-104, A006-01/02
 
-> ⚠️ **ADR-0030** вытесняет раздел «On-demand TLS fail-closed» (п. 5): Caddy и
-> внутренний ask-эндпоинт `/internal/tls/ask` заменены CertMagic внутри Core с
-> in-process `DecisionFunc` → `domain.AskAllowed`. Реестр доменов, состояния
-> (`verified|provisioning_tls|active`) и fail-closed-семантика не изменились.
+> ℹ️ Пункты 4 и 7 уточнены **ADR-0032**: TLS-готовность подтверждается
+> рукопожатием и сертификатом (не HTTP 200), а сайт имеет ровно один
+> публичный домен — активный custom-домен вытесняет slug-хост.
+>
+> ⚠️ **ADR-0030** вытесняет раздел «On-demand TLS fail-closed» (п. 5): внешний
+> TLS-терминатор и внутренний ask-эндпоинт `/internal/tls/ask` заменены
+> CertMagic внутри Core с in-process `DecisionFunc` → `domain.AskAllowed`.
+> Реестр доменов, состояния (`verified|provisioning_tls|active`) и
+> fail-closed-семантика не изменились. Пункт 6 (management-профиль) описан
+> исторически; сейчас публичные листенеры принадлежат Core.
 
 ## Контекст
 
@@ -17,8 +23,8 @@
 2. **Проверка владения — DNS TXT.** При добавлении генерируется криптографически случайный challenge (32 байта, hex), уникальный для домена. Ожидаемая запись: `_mch.<host> = mch-verify=<challenge>`. Сравнение — `crypto/subtle`. Повторная проверка перезаписывает статус; ошибка DNS отражается в `status=failed` и `last_error`, а не в мнимом успехе.
 3. **IDNA и нормализация.** Hostname приводится к A-label через `golang.org/x/net/idna`, нижний регистр, без порта, пути и пробелов. Отклоняются IP-литералы, односоставные имена, management-хосты, base domain и его поддомены (ими управляет slug-routing), а также `localhost`.
 4. **TLS-готовность отдельно от верификации.** После успешного TXT выполняется TCP-probe на 443 (в тестах инъекция). Успех → `active`; иначе `provisioning_tls` с понятной причиной. `verified` не означает рабочий HTTPS.
-5. **On-demand TLS fail-closed.** Caddy спрашивает внутренний `/internal/tls/ask?domain=…&token=…`; Core отвечает 200 только если домен в `verified|provisioning_tls|active`, сайт имеет активный релиз, а токен совпадает (constant-time). Любой другой случай — 404. Admin API Caddy отключён. Ask-эндпоинт не публикуется наружу. Клиент Caddy обращается к Core с `Host: <service>:8080` (например, `core:8080`), поэтому такие хосты классифицируются как отдельный **internal origin** (`TLS_ASK_HOSTS`), и ask-маршрут обслуживает и management-, и internal-origin; авторизация — только shared-secret токен, а не Host.
-6. **Management-профиль.** Production overlay публикует только 80/443 Caddy, Core остаётся во внутренней сети; управление, OAuth и портал доступны только на management host. Caddy и Core соединяются внутренней `internal` (без egress) сетью и отдельной `egress` сетью: через неё Caddy достучается до ACME CA, а Core — до публичного DNS при TXT-верификации (Core портов не публикует, egress даёт только исходящий доступ). Local-профиль (loopback HTTP) не меняется.
+5. **On-demand TLS fail-closed.** *(Исторически: TLS-терминатор спрашивал внутренний `/internal/tls/ask?domain=…&token=…`; с ADR-0030 решение принимается in-process.)* Core отвечает 200 только если домен в `verified|provisioning_tls|active`, сайт имеет активный релиз, а токен совпадает (constant-time). Любой другой случай — 404. Admin API Caddy отключён. Ask-эндпоинт не публикуется наружу. Клиент Caddy обращается к Core с `Host: <service>:8080` (например, `core:8080`), поэтому такие хосты классифицируются как отдельный **internal origin** (`TLS_ASK_HOSTS`), и ask-маршрут обслуживает и management-, и internal-origin; авторизация — только shared-secret токен, а не Host.
+6. **Management-профиль.** *(Исторически: производственный профиль публиковал только 80/443 TLS-терминатора.)* Управление, OAuth и портал доступны только на management host; управление, OAuth и портал доступны только на management host. Caddy и Core соединяются внутренней `internal` (без egress) сетью и отдельной `egress` сетью: через неё Caddy достучается до ACME CA, а Core — до публичного DNS при TXT-верификации (Core портов не публикует, egress даёт только исходящий доступ). Local-профиль (loopback HTTP) не меняется.
 7. **Primary domain.** Только verified/active домен может стать primary; переключение атомарно в одной транзакции. Удаление домена немедленно отзывает routing и TLS-разрешение.
 
 ## Последствия

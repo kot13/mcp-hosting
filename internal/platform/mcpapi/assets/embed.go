@@ -20,6 +20,12 @@ var RoutesSchema string
 //go:embed collections-v1.json
 var CollectionsSchema string
 
+// FormsSchema is schemas/forms/v1.schema.json: the declarative forms
+// declaration (backend/forms.json) agents validate before publishing.
+//
+//go:embed forms-v1.json
+var FormsSchema string
+
 // OpenAPI is schemas/openapi/management-v1.json.
 //
 //go:embed openapi-management-v1.json

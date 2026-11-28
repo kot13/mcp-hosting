@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcp-hosting.local/schemas/forms/v1.schema.json",
+  "title": "Forms declaration v1",
+  "description": "Declarative public forms carried by a Website Bundle as backend/forms.json. A form names the collection it writes to and narrows its fields for public input; every field rule must reference a field declared in backend/collections.json. The platform validates the declaration exactly the same way before activation, and every declaration error carries the exact key path (forms[0].fields.name.type). Declarations are strict: unknown keys are rejected, so a collection field type such as \"type\": \"string\" does not belong here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "forms"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "forms": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/form"
+      }
+    }
+  },
+  "$defs": {
+    "form": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "collection",
+        "fields",
+        "actions"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,62}$",
+          "description": "Public endpoint name: the form is submitted to /_forms/v1/<name>. Unique within the declaration."
+        },
+        "collection": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,62}$",
+          "description": "Target collection declared in backend/collections.json."
+        },
+        "fields": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/field_rule"
+          },
+          "description": "Keys are collection field names; each rule narrows public input for that field. System fields id, created_at and updated_at cannot be submitted."
+        },
+        "protection": {
+          "$ref": "#/$defs/protection"
+        },
+        "actions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/action"
+          },
+          "description": "Registered actions run in order. Exactly one core.record.create is required; core.owner.notify may appear at most once."
+        },
+        "success_path": {
+          "type": "string",
+          "pattern": "^/(?!/)",
+          "description": "Same-origin absolute path for the post-submit redirect of form-encoded submissions."
+        }
+      }
+    },
+    "field_rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A narrowing of the collection field for public input. This object has no \"type\": the field type lives in backend/collections.json only.",
+      "properties": {
+        "required": {
+          "type": "boolean",
+          "description": "Reject a submission that omits the field or sends it empty."
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Reject longer values. It cannot exceed the collection field max_length."
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "text",
+            "email",
+            "tel",
+            "url"
+          ],
+          "description": "Additional value check. email requires a string or text collection field."
+        }
+      }
+    },
+    "protection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rate_limit_per_minute": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 600,
+          "description": "Per-client submissions allowed per minute; 0 uses the platform default."
+        },
+        "honeypot": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,62}$",
+          "description": "Field name a human never fills. A submission with a value there looks successful and stores nothing; do not declare it in fields."
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "core.record.create",
+            "core.owner.notify"
+          ]
+        }
+      }
+    }
+  }
+}

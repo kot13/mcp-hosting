@@ -424,20 +424,19 @@ func sortedValue(value any) any {
 	}
 }
 
-func (s *Service) siteDTO(site model.Site) map[string]any {
+func (s *Service) siteDTO(ctx context.Context, site model.Site) map[string]any {
 	out := map[string]any{
 		"id":            site.ID,
 		"slug":          site.Slug,
 		"name":          site.Name,
-		"status":        site.Status,
+		"status":        site.PublicationStatus(),
 		"account_id":    site.AccountID,
 		"created_at":    site.CreatedAt.UTC().Format(time.RFC3339),
 		"updated_at":    site.UpdatedAt.UTC().Format(time.RFC3339),
-		"potential_url": s.potentialURL(site.Slug),
+		"potential_url": s.siteURL(ctx, site),
 	}
 	if site.ActiveDeploymentID != "" {
 		out["active_deployment_id"] = site.ActiveDeploymentID
-		out["status"] = model.SiteStatusPublished
 	}
 	if site.PreviousDeploymentID != "" {
 		out["previous_deployment_id"] = site.PreviousDeploymentID
@@ -493,8 +492,16 @@ func trimValidation(report any) any {
 	return object
 }
 
-func (s *Service) potentialURL(slug string) string {
-	return s.deps.Config.SiteURL(slug)
+// siteURL returns the single public URL of a site: its active custom domain
+// when one is active, otherwise its slug host. Agents report this URL, so it
+// must never name a secondary domain.
+func (s *Service) siteURL(ctx context.Context, site model.Site) string {
+	if s.deps.Domains != nil {
+		if host := s.deps.Domains.CanonicalHost(ctx, site); host != "" {
+			return s.deps.Config.HostURL(host)
+		}
+	}
+	return s.deps.Config.SiteURL(site.Slug)
 }
 
 var _ = fmt.Sprintf
