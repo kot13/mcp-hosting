@@ -222,7 +222,11 @@ func canonicalSegments(p string) ([]string, bool) {
 		if part == "" || part == "." || part == ".." {
 			return nil, false
 		}
-		out = append(out, strings.ToLower(part))
+		// Segment values keep their case: slug values are [A-Za-z0-9_-] and are
+		// compared with stored data, so folding them to lower case changed the
+		// lookup key ("/products/Bike/" became slug "bike"). Literal matching is
+		// case-insensitive at the comparison site instead.
+		out = append(out, part)
 	}
 	return out, true
 }
@@ -238,7 +242,9 @@ func segmentsOverlap(a []routes.Segment, b []string) bool {
 	for i := range a {
 		l := a[i].Literal
 		if l == "" {
-			return true // parameter matches any slug, overlapping nothing-specific
+			// A parameter accepts any value, but it must still share every
+			// literal position with the other route.
+			continue
 		}
 		if !strings.EqualFold(l, b[i]) {
 			return false
@@ -248,14 +254,17 @@ func segmentsOverlap(a []routes.Segment, b []string) bool {
 }
 
 // segmentsOverlapSegs compares two compiled segment slices (both may contain
-// parameters).
+// parameters). Two routes overlap when some concrete path matches both, so
+// every position where BOTH have a literal must agree. Returning true at the
+// first parameter was wrong: /products/{slug}/ and /blog/{slug}/ were reported
+// as conflicting although no path can match both.
 func segmentsOverlapSegs(a, b []routes.Segment) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
 		if a[i].Param != "" || b[i].Param != "" {
-			return true // a parameter matches any slug
+			continue
 		}
 		if !strings.EqualFold(a[i].Literal, b[i].Literal) {
 			return false

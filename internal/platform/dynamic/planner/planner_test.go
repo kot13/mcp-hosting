@@ -163,3 +163,72 @@ func TestMatchLiteralPrecedence(t *testing.T) {
 		t.Fatalf("expected overlap conflict between literal and parameter route, got %+v", issues)
 	}
 }
+
+// Review P2-7: a route parameter keeps its case. Slug values are
+// [A-Za-z0-9_-] and are looked up in stored data, so folding them changed the
+// key ("/products/Bike/" became slug "bike") and the page 404'd.
+func TestRouteParameterKeepsItsCase(t *testing.T) {
+	doc := routes.Doc{Routes: []routes.Route{
+		{Name: "product", Path: "/products/{slug}/", Template: "pages/p.html"},
+	}}
+	table, issues := Compile(doc, nil)
+	if len(issues) != 0 {
+		t.Fatalf("unexpected issues: %v", issues)
+	}
+	for _, tc := range []struct{ path, want string }{
+		{"/products/Bike/", "Bike"},
+		{"/products/bike/", "bike"},
+		{"/products/My_Item-2/", "My_Item-2"},
+	} {
+		_, params, ok := table.Match(tc.path)
+		if !ok {
+			t.Fatalf("%s did not match", tc.path)
+		}
+		if params["slug"] != tc.want {
+			t.Fatalf("%s captured %q, want %q", tc.path, params["slug"], tc.want)
+		}
+	}
+}
+
+// Literals still match case-insensitively.
+func TestLiteralMatchingStaysCaseInsensitive(t *testing.T) {
+	doc := routes.Doc{Routes: []routes.Route{
+		{Name: "about", Path: "/About/", Template: "pages/a.html"},
+	}}
+	table, _ := Compile(doc, nil)
+	if _, _, ok := table.Match("/about/"); !ok {
+		t.Fatal("/about/ must match the /About/ route")
+	}
+}
+
+// Review P2-7: routes differing after their first parameter must not be
+// reported as overlapping. A parameter position matches any slug, so routes
+// with the same literal skeleton genuinely collide and must stay rejected.
+func TestOverlapIsDecidedByAllSegments(t *testing.T) {
+	cases := map[string]struct {
+		paths  []string
+		issues bool
+	}{
+		"differ after the parameter": {[]string{"/products/{slug}/", "/blog/{slug}/"}, false},
+		// A parameter position matches any slug, so the same literal skeleton
+		// genuinely collides and must stay rejected.
+		"same literal skeleton with parameter names": {[]string{"/products/{slug}/", "/products/{id}/"}, true},
+		"literal and parameter at the same position": {[]string{"/products/{slug}/", "/products/featured/"}, true},
+		"identical literals":                         {[]string{"/a/b/", "/a/b/"}, true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var doc routes.Doc
+			for i, p := range tc.paths {
+				doc.Routes = append(doc.Routes, routes.Route{Name: "r" + string(rune('a'+i)), Path: p, Template: "pages/p.html"})
+			}
+			_, issues := Compile(doc, nil)
+			if tc.issues && len(issues) == 0 {
+				t.Fatalf("expected a conflict for %v", tc.paths)
+			}
+			if !tc.issues && len(issues) != 0 {
+				t.Fatalf("unexpected conflict for %v: %v", tc.paths, issues)
+			}
+		})
+	}
+}
