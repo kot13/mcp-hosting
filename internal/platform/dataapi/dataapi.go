@@ -91,6 +91,11 @@ type Params struct {
 	Sort    string
 	Desc    bool
 	Filters map[string]string
+	// Fields narrows the projection to the public fields the caller actually
+	// needs (FR-254). It can only subset public_read.fields: an empty list means
+	// the full public projection, and an unknown or non-public name is rejected
+	// rather than silently ignored.
+	Fields []string
 }
 
 // Page is the public envelope.
@@ -184,6 +189,10 @@ func (s *Service) listIn(ctx context.Context, r reader, siteID, collectionName s
 	}
 
 	publicFields := toSet(read.Fields)
+	projection, err := projectionFor(read.Fields, params.Fields, publicFields)
+	if err != nil {
+		return Page{}, err
+	}
 	allowedFilters := usableListFields(read.Filterable, publicFields)
 	filters := make([]sitedb.Filter, 0, len(params.Filters))
 	names := make([]string, 0, len(params.Filters))
@@ -223,6 +232,7 @@ func (s *Service) listIn(ctx context.Context, r reader, siteID, collectionName s
 		Desc:    params.Desc,
 		Limit:   limit + 1,
 		Offset:  offset,
+		Fields:  projection,
 	})
 	if err != nil {
 		return Page{}, err
@@ -395,11 +405,25 @@ func (s *Service) getIn(ctx context.Context, r reader, siteID, collectionName, r
 func (s *Service) readRecordsIn(ctx context.Context, r reader, siteID string, collection *schemacontract.Collection, query sitedb.ListQuery) ([]map[string]any, error) {
 	read := collection.Access.PublicRead
 	query.Where = read.Where
+	// The effective projection is the caller's declared subset of the public
+	// allowlist; without a requested subset it is the whole public projection.
+	// The allowlist always applies first, so a request can only narrow it.
+	requested := query.Fields
 	query.Fields = make([]string, 0, len(read.Fields))
 	for _, name := range read.Fields {
 		if _, ok := collection.Fields[name]; ok {
 			query.Fields = append(query.Fields, name)
 		}
+	}
+	if requested != nil {
+		allowed := toSet(query.Fields)
+		narrowed := make([]string, 0, len(requested))
+		for _, name := range requested {
+			if _, ok := allowed[name]; ok {
+				narrowed = append(narrowed, name)
+			}
+		}
+		query.Fields = narrowed
 	}
 	records, err := sitedb.List(ctx, r, collection, query)
 	if err != nil {
@@ -502,6 +526,29 @@ func (s *Service) publicFiles(ctx context.Context, r reader, ids []string) (map[
 		out[id] = struct{}{}
 	}
 	return out, rows.Err()
+}
+
+// projectionFor narrows the public projection to the caller's declared fields.
+// An empty request keeps the full public projection; anything outside it is an
+// error, because a caller asking for a non-public field must be told so rather
+// than silently receiving a different shape.
+func projectionFor(publicFields, requested []string, allowed map[string]struct{}) ([]string, error) {
+	if len(requested) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(requested)+1)
+	seen := make(map[string]struct{}, len(requested))
+	for _, name := range requested {
+		if _, ok := allowed[name]; !ok {
+			return nil, fmt.Errorf("%w: %s", ErrUnknownFilter, name)
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out, nil
 }
 
 // usableListFields returns the fields of a set that are also in the current

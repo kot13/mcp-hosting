@@ -566,6 +566,7 @@ func (b *dataAPIBackend) List(ctx context.Context, _ string, collection string, 
 		Sort:    params.Sort,
 		Desc:    params.Desc,
 		Filters: params.Filter,
+		Fields:  params.Fields,
 	})
 	if err != nil {
 		// A page outside the supported offset window is the client's mistake,

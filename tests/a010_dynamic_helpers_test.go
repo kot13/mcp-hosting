@@ -25,8 +25,8 @@ type dynamicSiteSetup struct {
 }
 
 const dynamicHelperSchema = `{"schema_version":1,"collections":[
- {"name":"products","fields":{"title":{"type":"string","required":true,"max_length":200},"slug":{"type":"string","required":true,"unique":true},"image":{"type":"file"},"published":{"type":"boolean","default":false}},
-  "access":{"public_read":{"fields":["id","slug","title","image"],"where":{"published":true},"filterable":["slug"],"sortable":["title"]}}}
+ {"name":"products","fields":{"title":{"type":"string","required":true,"max_length":200},"slug":{"type":"string","required":true,"unique":true},"image":{"type":"file"},"secret_note":{"type":"string","max_length":200},"public_extra":{"type":"string","max_length":200},"published":{"type":"boolean","default":false}},
+  "access":{"public_read":{"fields":["id","slug","title","image","secret_note","public_extra"],"where":{"published":true},"filterable":["slug"],"sortable":["title"]}}}
 ]}`
 
 const dynamicHelperRoutes = `{"schema_version":1,"template_engine":"go-html-v1","routes":[
@@ -49,7 +49,8 @@ func dynamicHelperBundle(t *testing.T, sitemap bool) []byte {
 	manifest := `{"schema_version":1,"name":"Helpers","public_dir":"public","routing":{"clean_urls":true,"not_found":"404.html"},` +
 		`"site":{"language":"en","title":"Helpers"}` + feature + `,"backend":{"collections":"backend/collections.json","routes":"backend/routes.json"}}`
 	catalog := `<!doctype html><html lang="{{ .site.language }}"><head><title>Catalog</title></head><body>` +
-		`<ul>{{ range .products.items }}<li data-slug="{{ .slug }}">{{ with mediaURL .image }}<img src="{{ . }}" alt="{{ $.site.title }}">{{ end }}</li>{{ end }}</ul></body></html>`
+		`<ul>{{ range .products.items }}<li data-slug="{{ .slug }}">{{ with mediaURL .image }}<img src="{{ . }}" alt="{{ $.site.title }}">{{ end }}</li>{{ end }}</ul>` +
+		`{{ range .products.items }}<i data-pub="{{ .public_extra }}">{{ .public_extra }}</i>{{ end }}</body></html>`
 	product := `<!doctype html><html lang="{{ .site.language }}"><head><title>{{ .product.title }}</title></head><body>` +
 		`<h1>{{ .product.title }}</h1>{{ with mediaURL .product.image }}<img id="hero" src="{{ . }}">{{ end }}</body></html>`
 
@@ -110,6 +111,7 @@ func setupDynamicSite(t *testing.T, sitemap bool) dynamicSiteSetup {
 		{ID: "p-1", Fields: map[string]json.RawMessage{
 			"title": json.RawMessage(`"Bike"`), "slug": json.RawMessage(`"bike"`),
 			"image": json.RawMessage(fmt.Sprintf("%q", mediaID)), "published": json.RawMessage(`true`),
+			"public_extra": json.RawMessage(`"LEAKED"`),
 		}},
 		{ID: "p-2", Fields: map[string]json.RawMessage{
 			"title": json.RawMessage(`"Pump"`), "slug": json.RawMessage(`"pump"`), "published": json.RawMessage(`true`),
@@ -212,5 +214,30 @@ func TestDynamicPaginationOutOfRangeIsBadRequest(t *testing.T) {
 		if response.Status != http.StatusBadRequest {
 			t.Fatalf("page %s = %d, want 400\n%s", page, response.Status, response)
 		}
+	}
+}
+
+// Review R2 (spec 010 P1): a many query must hand the template only its
+// declared projection. The resolver filled ListParams.Fields, but the HTTP
+// adapter dropped them, so every public field of the collection reached the
+// page — including one the query never asked for.
+func TestDynamicManyQueryProjectsDeclaredFields(t *testing.T) {
+	setup := setupDynamicSite(t, false)
+	catalog := setup.h.publicGet(setup.slug, "/catalog/")
+	if catalog.Status != http.StatusOK {
+		t.Fatalf("catalog: %s", catalog)
+	}
+	body := string(catalog.Body)
+	// public_extra is in public_read.fields but the query never declares it, so
+	// the template must not see its value.
+	if strings.Contains(body, "LEAKED") {
+		t.Fatalf("a public field the query did not declare reached the template:\n%s", body)
+	}
+	if !strings.Contains(body, `<i data-pub="">`) {
+		t.Fatalf("the probe field did not render at all:\n%s", body)
+	}
+	// The declared fields are present.
+	if !strings.Contains(body, `data-slug="bike"`) {
+		t.Fatalf("declared projection is missing:\n%s", body)
 	}
 }
