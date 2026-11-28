@@ -117,9 +117,11 @@ func TestMediaURLPrivacy(t *testing.T) {
 }
 
 func TestMediaURLPreviewPrefix(t *testing.T) {
+	// Media is site-global: preview must not prefix it, because the signed
+	// preview prefix is a reserved root the router rejects for /_media.
 	h := helperContext()
 	h.PreviewPrefix = "/_platform/preview/tok"
-	if got := h.mediaURL("md_abcdefghijklmnopqrstuvwxyz"); got != "/_platform/preview/tok/_media/md_abcdefghijklmnopqrstuvwxyz" {
+	if got := h.mediaURL("md_abcdefghijklmnopqrstuvwxyz"); got != "/_media/md_abcdefghijklmnopqrstuvwxyz" {
 		t.Fatalf("preview media url = %q", got)
 	}
 }
@@ -258,7 +260,7 @@ func TestMediaURLFromProjectedField(t *testing.T) {
 			"image": "/_media/md_abcdefghijklmnopqrstuvwxyz",
 		},
 	}
-	h := &HelperContext{PublicMedia: PublicMediaFromData(data)}
+	h := &HelperContext{PublicMedia: map[string]struct{}{"md_abcdefghijklmnopqrstuvwxyz": {}}}
 	product := data["product"].(map[string]any)
 	if got := h.mediaURL(product["image"]); got != "/_media/md_abcdefghijklmnopqrstuvwxyz" {
 		t.Fatalf("mediaURL(projected path) = %q", got)
@@ -269,7 +271,9 @@ func TestMediaURLFromProjectedField(t *testing.T) {
 	}
 	// Private media is projected to nil, so it can never be resolved.
 	data["product"].(map[string]any)["image"] = nil
-	h = &HelperContext{PublicMedia: PublicMediaFromData(data)}
+	// Private media is projected to null by the read service, and the allowlist
+	// contains only confirmed ids, so nothing resolves.
+	h = &HelperContext{PublicMedia: map[string]struct{}{}}
 	if got := h.mediaURL("/_media/md_zzzzzzzzzzzzzzzzzzzzzzzz"); got != "" {
 		t.Fatalf("unknown media resolved: %q", got)
 	}
@@ -279,27 +283,23 @@ func TestMediaURLFromProjectedField(t *testing.T) {
 	}
 }
 
-// F13: media found in a list (many query) resolves too.
+// F13: a media path in a list item resolves, and only for a confirmed id.
 func TestMediaURLFromListItem(t *testing.T) {
-	data := map[string]any{
-		"products": map[string]any{
-			"items": []map[string]any{
-				{"image": "/_media/md_abcdefghijklmnopqrstuvwxyz"},
-				{"image": nil},
-			},
-		},
-	}
-	h := &HelperContext{PublicMedia: PublicMediaFromData(data)}
+	h := &HelperContext{PublicMedia: map[string]struct{}{"md_abcdefghijklmnopqrstuvwxyz": {}}}
 	if got := h.mediaURL("/_media/md_abcdefghijklmnopqrstuvwxyz"); got != "/_media/md_abcdefghijklmnopqrstuvwxyz" {
 		t.Fatalf("media from many items = %q", got)
 	}
+	// Visibility is not inferred from the string: an unconfirmed path is empty.
+	if got := h.mediaURL("/_media/md_zzzzzzzzzzzzzzzzzzzzzzzz"); got != "" {
+		t.Fatalf("unconfirmed media resolved: %q", got)
+	}
 }
 
-// F13: preview keeps media inside the preview prefix.
+// Review R4: media is site-global, so the preview prefix must not be applied —
+// a prefixed media path is a reserved root the router rejects.
 func TestMediaURLPreviewPrefixFromProjectedField(t *testing.T) {
-	data := map[string]any{"image": "/_media/md_abcdefghijklmnopqrstuvwxyz"}
-	h := &HelperContext{PublicMedia: PublicMediaFromData(data), PreviewPrefix: "/_platform/preview/tok"}
-	if got := h.mediaURL("/_media/md_abcdefghijklmnopqrstuvwxyz"); got != "/_platform/preview/tok/_media/md_abcdefghijklmnopqrstuvwxyz" {
+	h := &HelperContext{PublicMedia: map[string]struct{}{"md_abcdefghijklmnopqrstuvwxyz": {}}, PreviewPrefix: "/_platform/preview/tok"}
+	if got := h.mediaURL("/_media/md_abcdefghijklmnopqrstuvwxyz"); got != "/_media/md_abcdefghijklmnopqrstuvwxyz" {
 		t.Fatalf("preview media url = %q", got)
 	}
 }

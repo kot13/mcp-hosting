@@ -170,6 +170,12 @@ func (s *Service) List(ctx context.Context, siteID, collectionName string, param
 
 // listIn implements List against an open read session.
 func (s *Service) listIn(ctx context.Context, r reader, siteID, collectionName string, params Params) (Page, error) {
+	return s.listInto(ctx, r, siteID, collectionName, params, nil)
+}
+
+// listInto is listIn with an optional collector for the ids of the public media
+// referenced by the returned records.
+func (s *Service) listInto(ctx context.Context, r reader, siteID, collectionName string, params Params, media *MediaVisibility) (Page, error) {
 	_, collection, err := s.publicSchema(ctx, r, siteID, collectionName)
 	if err != nil {
 		return Page{}, err
@@ -226,14 +232,14 @@ func (s *Service) listIn(ctx context.Context, r reader, siteID, collectionName s
 		}
 	}
 
-	items, err := s.readRecordsIn(ctx, r, siteID, collection, sitedb.ListQuery{
+	items, err := s.readRecordsInto(ctx, r, siteID, collection, sitedb.ListQuery{
 		Filters: filters,
 		Sort:    sortField,
 		Desc:    params.Desc,
 		Limit:   limit + 1,
 		Offset:  offset,
 		Fields:  projection,
-	})
+	}, media)
 	if err != nil {
 		return Page{}, err
 	}
@@ -403,6 +409,11 @@ func (s *Service) getIn(ctx context.Context, r reader, siteID, collectionName, r
 
 // readRecords applies the same policy and field projection to every public query.
 func (s *Service) readRecordsIn(ctx context.Context, r reader, siteID string, collection *schemacontract.Collection, query sitedb.ListQuery) ([]map[string]any, error) {
+	return s.readRecordsInto(ctx, r, siteID, collection, query, nil)
+}
+
+// readRecordsInto is readRecordsIn with a collector for public media ids.
+func (s *Service) readRecordsInto(ctx context.Context, r reader, siteID string, collection *schemacontract.Collection, query sitedb.ListQuery, media *MediaVisibility) ([]map[string]any, error) {
 	read := collection.Access.PublicRead
 	query.Where = read.Where
 	// The effective projection is the caller's declared subset of the public
@@ -445,6 +456,11 @@ func (s *Service) readRecordsIn(ctx context.Context, r reader, siteID string, co
 	publicFiles, err := s.publicFiles(ctx, r, fileIDs)
 	if err != nil {
 		return nil, err
+	}
+	if media != nil {
+		for id := range publicFiles {
+			media.add(id)
+		}
 	}
 	items := make([]map[string]any, 0, len(records))
 	for _, record := range records {

@@ -67,43 +67,6 @@ var currencySymbols = map[string]string{
 // template can never inject a path or URL through mediaURL (FR-265).
 var mediaIDPattern = regexp.MustCompile(`^[a-z]+_[a-z2-7]{10,40}$`)
 
-// PublicMediaFromData collects the media references of a resolved page context.
-//
-// Data API projects a `file` field to its public path ("/_media/<id>") and to
-// nil when the object is private, missing or foreign, so a value that is
-// present and shaped like a media path is publishable by construction
-// (FR-253, FR-265). Collecting them from the context keeps the media policy a
-// property of the read service and needs no extra lookup per page.
-func PublicMediaFromData(data map[string]any) map[string]struct{} {
-	out := make(map[string]struct{})
-	var walk func(value any, depth int)
-	walk = func(value any, depth int) {
-		if depth > 8 {
-			return
-		}
-		switch v := value.(type) {
-		case string:
-			if id, ok := mediaIDFromPath(v); ok {
-				out[id] = struct{}{}
-			}
-		case map[string]any:
-			for _, nested := range v {
-				walk(nested, depth+1)
-			}
-		case []map[string]any:
-			for _, nested := range v {
-				walk(nested, depth+1)
-			}
-		case []any:
-			for _, nested := range v {
-				walk(nested, depth+1)
-			}
-		}
-	}
-	walk(data, 0)
-	return out
-}
-
 // mediaIDFromPath extracts the id of a canonical public media path.
 func mediaIDFromPath(value string) (string, bool) {
 	const prefix = "/_media/"
@@ -143,7 +106,11 @@ func (h *HelperContext) mediaURL(v any) string {
 	if _, public := h.PublicMedia[id]; !public {
 		return ""
 	}
-	return h.PreviewPrefix + "/_media/" + id
+	// Media is site-global, not part of a release: its only URL is
+	// /_media/<id>, which the platform serves for every origin of the site. The
+	// signed preview prefix addresses a release and is reserved, so prefixing
+	// the media path produced a URL the router rejects (review R4).
+	return "/_media/" + id
 }
 
 // assetURL returns a canonical root-relative path to a static asset of the

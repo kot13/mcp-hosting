@@ -193,9 +193,10 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 	// connection or keep the read transaction open.
 	evaluator := resolver.New(backend, limits.MaxRows)
 	result, err := func() (resolver.Result, error) {
-		defer closeBackend()
 		return evaluator.Eval(ctx, siteCtx, &cr.Route)
 	}()
+	publicMedia := backend.publicMedia()
+	closeBackend()
 	if err != nil {
 		if errors.Is(err, resolver.ErrBadRequest) {
 			s.writeDynamicError(w, r, http.StatusBadRequest, preview)
@@ -221,9 +222,10 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 		SiteLanguage: siteCtx.Language,
 		RouteName:    cr.Name,
 		Routes:       site.routesDoc.Routes,
-		// Data API already resolved which media are public; every media path
-		// the template can see is therefore publishable (FR-265).
-		PublicMedia:     render.PublicMediaFromData(result.Data),
+		// The allowlist is what the read session confirmed as public, never
+		// inferred from the shape of strings in the context: that context also
+		// carries visitor input (review R4, FR-265).
+		PublicMedia:     publicMedia,
 		PreviewPrefix:   previewPrefix(preview, r),
 		PaginationParam: paginationParam(cr),
 		QueryValues:     rawQueryValues(queryValues),
@@ -576,6 +578,9 @@ func (s *Server) newDataAPIBackend(ctx context.Context, siteID string) (*dataAPI
 	}
 	return &dataAPIBackend{snapshot: snapshot}, func() { _ = snapshot.Close() }, nil
 }
+
+// publicMedia is the media allowlist the session confirmed for this page.
+func (b *dataAPIBackend) publicMedia() map[string]struct{} { return b.snapshot.PublicMedia() }
 
 func (b *dataAPIBackend) List(ctx context.Context, _ string, collection string, params resolver.ListParams) (resolver.ListPage, error) {
 	page, err := b.snapshot.List(ctx, collection, dataapi.Params{

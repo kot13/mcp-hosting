@@ -33,7 +33,7 @@ const dynamicHelperSchema = `{"schema_version":1,"collections":[
 const dynamicHelperRoutes = `{"schema_version":1,"template_engine":"go-html-v1","routes":[
  {"name":"home","path":"/","template":"pages/home.html"},
  {"name":"catalog","path":"/catalog/","template":"pages/catalog.html","sitemap":true,
-  "query_parameters":{"page":{"type":"integer","min":1,"default":1}},
+  "query_parameters":{"page":{"type":"integer","min":1,"default":1},"ref":{"type":"string","max_length":200}},
   "queries":{"products":{"collection":"products","mode":"many","fields":["id","slug","title","image"],"sort":"title",
     "pagination":{"type":"page","page_size":24,"parameter":"page"}}}},
  {"name":"product","path":"/products/{slug}/","template":"pages/product.html",
@@ -51,7 +51,8 @@ func dynamicHelperBundle(t *testing.T, sitemap bool) []byte {
 		`"site":{"language":"en","title":"Helpers"}` + feature + `,"backend":{"collections":"backend/collections.json","routes":"backend/routes.json"}}`
 	catalog := `<!doctype html><html lang="{{ .site.language }}"><head><title>Catalog</title></head><body>` +
 		`<ul>{{ range .products.items }}<li data-slug="{{ .slug }}">{{ with mediaURL .image }}<img src="{{ . }}" alt="{{ $.site.title }}">{{ end }}</li>{{ end }}</ul>` +
-		`{{ range .products.items }}<i data-pub="{{ .public_extra }}">{{ .public_extra }}</i>{{ end }}</body></html>`
+		`{{ range .products.items }}<i data-pub="{{ .public_extra }}">{{ .public_extra }}</i>{{ end }}` +
+		`{{ with .query.ref }}{{ with mediaURL . }}<img id="ref" src="{{ . }}">{{ end }}{{ end }}</body></html>`
 	product := `<!doctype html><html lang="{{ .site.language }}"><head><title>{{ .product.title }}</title></head><body>` +
 		`<h1>{{ .product.title }}</h1>{{ with mediaURL .product.image }}<img id="hero" src="{{ . }}">{{ end }}</body></html>`
 
@@ -285,5 +286,31 @@ func TestPreviewCanonicalRedirectKeepsPrefix(t *testing.T) {
 	location := response.Header.Get("Location")
 	if !strings.HasPrefix(location, prefix+"/") {
 		t.Fatalf("preview redirect escaped the prefix: %q (prefix %q)", location, prefix)
+	}
+}
+
+// Review R4: media visibility must come from the read service, never from the
+// shape of a string in the template context — that context also carries
+// visitor input (query parameters), so a crafted value could publish a private
+// media path.
+func TestDynamicMediaVisibilityIsNotInferredFromInput(t *testing.T) {
+	setup := setupDynamicSite(t, false)
+	// A private object that is never referenced by a public record.
+	privateID, listed := setup.h.mediaUpload(setup.admin, setup.siteID, "image/png", []byte("private-bytes"))
+	if privateID == "" {
+		t.Fatalf("upload: %s", listed)
+	}
+	// The catalog page echoes a declared query parameter; point it at the
+	// private media path.
+	response := setup.h.publicGet(setup.slug, "/catalog/?ref="+url.QueryEscape("/_media/"+privateID))
+	if response.Status != http.StatusOK {
+		t.Fatalf("catalog: %s", response)
+	}
+	if strings.Contains(string(response.Body), privateID) && strings.Contains(string(response.Body), `src="/_media/`+privateID) {
+		t.Fatalf("a visitor-supplied value published a private media path:\n%s", response.Body)
+	}
+	// And the page resolves the genuinely public media as before.
+	if !strings.Contains(string(response.Body), "/_media/"+setup.image) {
+		t.Fatalf("public media stopped resolving:\n%s", response.Body)
 	}
 }

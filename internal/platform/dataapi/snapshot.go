@@ -30,6 +30,9 @@ type Snapshot struct {
 	closer   chan struct{}
 	released bool
 	revision int
+	// media collects the ids this session confirmed as public, so the caller can
+	// build its media allowlist from checked data instead of string shapes.
+	media *MediaVisibility
 }
 
 // OpenSnapshot starts a consistent public read session. The caller must always
@@ -47,7 +50,8 @@ func (s *Service) OpenSnapshot(ctx context.Context, siteID string) (*Snapshot, e
 		cancel()
 		return nil, mapError(err)
 	}
-	snapshot := &Snapshot{svc: s, siteID: siteID, tx: tx, ctx: bounded, handle: handle, cancel: cancel, closer: make(chan struct{})}
+	snapshot := &Snapshot{svc: s, siteID: siteID, tx: tx, ctx: bounded, handle: handle,
+		cancel: cancel, closer: make(chan struct{}), media: newMediaVisibility()}
 	revision, err := sitedb.LoadRevision(bounded, tx)
 	if err != nil {
 		_ = snapshot.Close()
@@ -106,8 +110,12 @@ func (sn *Snapshot) QueryContext(ctx context.Context, query string, args ...any)
 
 // List returns a public page of records inside the session's snapshot.
 func (sn *Snapshot) List(ctx context.Context, collectionName string, params Params) (Page, error) {
-	return sn.svc.listIn(ctx, sn, sn.siteID, collectionName, params)
+	return sn.svc.listInto(ctx, sn, sn.siteID, collectionName, params, sn.media)
 }
+
+// PublicMedia returns the ids of public media this session actually read. It
+// stays valid after Close: it is the resolved result, not a live view.
+func (sn *Snapshot) PublicMedia() map[string]struct{} { return sn.media.IDs() }
 
 // ListKeyset returns a keyset page inside the session's snapshot.
 func (sn *Snapshot) ListKeyset(ctx context.Context, collectionName string, filter map[string]string, afterID string, limit int) ([]KeysetRecord, error) {
