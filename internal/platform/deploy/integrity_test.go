@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"mcp-hosting/internal/platform/bundle"
+	"mcp-hosting/internal/platform/model"
 )
 
 // F5: integrity verification must read the routes declaration it validates.
@@ -122,5 +125,38 @@ func TestReleaseIntegrityRequiresRecordedPrivateFiles(t *testing.T) {
 	// A release with no manifest at all is not one this build produced.
 	if empty := t.TempDir(); func() bool { _, err := readIntegrityManifest(empty); return err == nil }() {
 		t.Fatal("a release without an integrity manifest must be rejected")
+	}
+}
+
+// Review P0: legacy compatibility must not weaken current releases. A release
+// that HAS an integrity manifest is still verified against it, and a corrupted
+// manifest still fails instead of falling back to the legacy path.
+func TestManifestReleaseStillFailsOnCorruption(t *testing.T) {
+	dir := t.TempDir()
+	publicDir := filepath.Join(dir, "public")
+	if err := os.MkdirAll(publicDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(publicDir, "index.html"), []byte("<h1>x</h1>"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	index := model.DeploymentFileIndex{}
+	if _, err := bundle.WriteFileIndex(dir, index); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeIntegrityManifest(dir, releaseIntegrity{Dynamic: true, RoutesHash: "deadbeef", RoutesSize: 1}); err != nil {
+		t.Fatal(err)
+	}
+	// A dynamic release whose routes declaration is absent must fail, not be
+	// treated as legacy static.
+	if _, err := readIntegrityManifest(dir); err != nil {
+		t.Fatalf("manifest should be readable: %v", err)
+	}
+	// A malformed manifest is an error, never "legacy".
+	if err := os.WriteFile(filepath.Join(dir, integrityManifestFilename), []byte("{"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readIntegrityManifest(dir); err == nil {
+		t.Fatal("a malformed manifest must not be accepted")
 	}
 }

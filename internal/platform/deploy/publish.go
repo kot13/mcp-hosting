@@ -392,13 +392,25 @@ func (s *Service) releaseFor(dep model.Deployment) (*Release, error) {
 	if err != nil {
 		return nil, ErrIntegrity
 	}
-	// The recorded checksum also covers the integrity manifest.
-	manifestHash, _, hashErr := hashFile(filepath.Join(releaseDir, integrityManifestFilename))
-	if hashErr != nil {
-		return nil, ErrIntegrity
+	// The recorded checksum also covers the integrity manifest. A release
+	// written before the manifest existed is static and keeps the bare
+	// files.json checksum it recorded (see verifyRelease).
+	legacy := false
+	if _, statErr := os.Stat(filepath.Join(releaseDir, integrityManifestFilename)); errors.Is(statErr, fs.ErrNotExist) {
+		legacy = true
 	}
-	if dep.FilesChecksum != "" && sha256OfChecksum(checksum, manifestHash) != dep.FilesChecksum {
-		return nil, ErrIntegrity
+	if legacy {
+		if dep.FilesChecksum != "" && checksum != dep.FilesChecksum {
+			return nil, ErrIntegrity
+		}
+	} else {
+		manifestHash, _, hashErr := hashFile(filepath.Join(releaseDir, integrityManifestFilename))
+		if hashErr != nil {
+			return nil, ErrIntegrity
+		}
+		if dep.FilesChecksum != "" && sha256OfChecksum(checksum, manifestHash) != dep.FilesChecksum {
+			return nil, ErrIntegrity
+		}
 	}
 	var manifest bundle.Manifest
 	if dep.ManifestJSON != "" {
@@ -464,8 +476,18 @@ func (s *Service) verifyRelease(dep model.Deployment) error {
 	}
 	// The integrity manifest is the authority for the private part of a release:
 	// it says whether routes.json must be present and what its hash is, so a
-	// missing declaration can no longer be read as "static release". Its hash is
-	// folded into the recorded checksum.
+	// missing declaration can no longer be read as "static release".
+	//
+	// Releases materialized before the manifest existed are, by construction,
+	// static: dynamic pages did not exist then. They are verified by the
+	// checksum they recorded, exactly as they always were — requiring the new
+	// file would have taken every pre-upgrade site offline.
+	if _, statErr := os.Stat(filepath.Join(releaseDir, integrityManifestFilename)); errors.Is(statErr, fs.ErrNotExist) {
+		if dep.FilesChecksum != "" && checksum != dep.FilesChecksum {
+			return ErrIntegrity
+		}
+		return verifyLegacyStaticRelease(publicDir, index)
+	}
 	integrity, err := readIntegrityManifest(releaseDir)
 	if err != nil {
 		return err
@@ -532,6 +554,14 @@ func (s *Service) verifyRelease(dep model.Deployment) error {
 		}
 	}
 	return nil
+}
+
+// verifyLegacyStaticRelease checks a release written before the integrity
+// manifest existed. Such a release is static: it carries a public tree with a
+// home page and nothing private. The recorded FilesChecksum (bare files.json
+// hash) was verified by the caller.
+func verifyLegacyStaticRelease(publicDir string, index model.DeploymentFileIndex) error {
+	return bundle.VerifyRelease(publicDir, index)
 }
 
 // releaseRoutesFilename is the materialized routes declaration inside a release
