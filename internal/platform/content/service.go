@@ -22,12 +22,15 @@ import (
 
 // Service errors.
 var (
-	ErrNotFound        = errors.New("content: not found")
-	ErrStaleRevision   = errors.New("content: stale schema revision")
-	ErrPlanInvalid     = errors.New("content: plan is unknown, expired or does not match")
-	ErrNoChanges       = errors.New("content: no changes")
-	ErrQuotaExceeded   = errors.New("content: site database quota exceeded")
-	ErrDestroyedChange = errors.New("content: destructive schema change is not allowed")
+	ErrNotFound      = errors.New("content: not found")
+	ErrStaleRevision = errors.New("content: stale schema revision")
+	// ErrSchemaTransitionOpen is returned when a publish owns the schema: its
+	// journal is open until the release activates or is abandoned.
+	ErrSchemaTransitionOpen = errors.New("content: a release is applying a schema change")
+	ErrPlanInvalid          = errors.New("content: plan is unknown, expired or does not match")
+	ErrNoChanges            = errors.New("content: no changes")
+	ErrQuotaExceeded        = errors.New("content: site database quota exceeded")
+	ErrDestroyedChange      = errors.New("content: destructive schema change is not allowed")
 	// ErrAccessChange means the declaration changes public access, which needs
 	// an explicit, separately audited call (ADR-0021 §3).
 	ErrAccessChange = errors.New("content: public access must be changed explicitly")
@@ -357,6 +360,14 @@ func (s *Service) ApplyPlan(ctx context.Context, siteID, planID string, expected
 	}
 	if current.Revision != plan.BaseRevision {
 		return sitedb.Revision{}, schemacontract.Diff{}, fmt.Errorf("%w: expected %d, current %d", ErrStaleRevision, plan.BaseRevision, current.Revision)
+	}
+	// A publish that is in flight owns the schema until it activates or is
+	// abandoned: its rollback restores the pre-publish structure, which would
+	// erase a change committed here in the meantime (review P1).
+	if _, pending, err := sitedb.PendingJournal(ctx, handle.DB); err != nil {
+		return sitedb.Revision{}, schemacontract.Diff{}, err
+	} else if pending {
+		return sitedb.Revision{}, schemacontract.Diff{}, ErrSchemaTransitionOpen
 	}
 	// The revision alone is not enough to make a plan current: a transition
 	// that was rolled back restores a schema while moving forward, so the plan's

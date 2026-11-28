@@ -141,6 +141,11 @@ func toAPIError(err error, requestID string) apiError {
 		base.Code = "access_change_requires_explicit_apply"
 		base.Message = "public access changes require an explicit access call, not a schema migration"
 		base.Details = map[string]any{"hint": "use the management API access endpoint"}
+	case errors.Is(err, content.ErrSchemaTransitionOpen):
+		base.Code = "invalid_state"
+		base.Message = "a release is applying a schema change; wait for it to finish or be abandoned"
+		base.Details = map[string]any{"reason": "schema_transition_open"}
+		base.Retryable = true
 	case errors.Is(err, content.ErrStaleRevision):
 		base.Code = "stale_schema_revision"
 		base.Message = "the schema revision changed; re-plan the change"

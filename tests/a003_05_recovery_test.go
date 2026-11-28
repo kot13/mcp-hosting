@@ -405,3 +405,138 @@ func TestA003_05_StalePlanCannotRestoreRevokedAccess(t *testing.T) {
 		t.Fatalf("stale plan produced a server error: %s", applied)
 	}
 }
+
+// Review P1: a schema change must not be applied while a publish owns the
+// schema. Abort restores the pre-publish structure, so a change committed in
+// the meantime would be erased — and an access policy referencing a column
+// from it would be left dangling.
+func TestA003_05_SchemaApplyIsRefusedWhilePublishIsOpen(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	const slug = "concurrent-schema"
+	siteID := h.newSite(admin, "Concurrent Schema", slug)
+	h.applySchema(admin, siteID, collectionSchema(""))
+	if response := h.upsert(admin, siteID, []string{"products"}[0], []map[string]any{
+		product("Kept", "kept", true),
+	}); response.Status != http.StatusOK {
+		t.Fatalf("seed: %s", response)
+	}
+
+	// A publish opens a schema journal and does not finish.
+	if err := h.app.Content.ApplyBundleSchema(context.Background(), siteID, "dep_aborted",
+		[]byte(collectionSchema(`,
+			{"name":"reviews","fields":{"rating":{"type":"integer","required":true}},"access":{}}`))); err != nil {
+		t.Fatalf("open journal: %v", err)
+	}
+
+	// The operator plans an additive change of their own on top of what is live.
+	desired := liveSchemaWithField(t, h, siteID, "products", "subtitle",
+		map[string]any{"type": "string", "max_length": 120})
+	var planned struct {
+		PlanID       string `json:"plan_id"`
+		BaseRevision int    `json:"base_revision"`
+	}
+	planning := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/schema/plan",
+		map[string]any{"schema": json.RawMessage(desired)}, withToken(admin))
+	if planning.Status != http.StatusOK {
+		t.Fatalf("plan: %s", planning)
+	}
+	planning.decode(t, &planned)
+
+	// Applying it now would be undone by the pending rollback: refuse it.
+	applied := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/schema/apply",
+		map[string]any{"plan_id": planned.PlanID, "expected_revision": planned.BaseRevision}, withToken(admin))
+	if applied.Status != http.StatusConflict {
+		t.Fatalf("apply during an open publish: want 409, got %s", applied)
+	}
+
+	// After the publish is abandoned the change can be applied and sticks.
+	if err := h.app.Content.AbandonSchemaTransition(context.Background(), siteID, "dep_aborted"); err != nil {
+		t.Fatalf("abandon: %v", err)
+	}
+	var replanned struct {
+		PlanID       string `json:"plan_id"`
+		BaseRevision int    `json:"base_revision"`
+	}
+	retry := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/schema/plan",
+		map[string]any{"schema": json.RawMessage(liveSchemaWithField(t, h, siteID, "products", "subtitle",
+			map[string]any{"type": "string", "max_length": 120}))}, withToken(admin))
+	if retry.Status != http.StatusOK {
+		t.Fatalf("re-plan: %s", retry)
+	}
+	retry.decode(t, &replanned)
+	if applied = h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/schema/apply",
+		map[string]any{"plan_id": replanned.PlanID, "expected_revision": replanned.BaseRevision}, withToken(admin)); applied.Status != http.StatusOK {
+		t.Fatalf("apply after abandon: %s", applied)
+	}
+	if !liveSchemaHasField(t, h, siteID, "products", "subtitle") {
+		t.Fatal("the confirmed change did not survive")
+	}
+}
+
+// liveSchemaWithField returns the live schema with one field added.
+func liveSchemaWithField(t *testing.T, h *harness, siteID, collection, field string, declaration map[string]any) string {
+	t.Helper()
+	handle, err := h.app.SiteDB.Acquire(context.Background(), siteID)
+	if err != nil {
+		t.Fatalf("acquire site db: %v", err)
+	}
+	defer handle.Release()
+	var stored string
+	if err := handle.DB.QueryRowContext(context.Background(),
+		`SELECT collections_json FROM _schema WHERE id = 1`).Scan(&stored); err != nil {
+		t.Fatalf("read schema: %v", err)
+	}
+	var doc struct {
+		Collections []map[string]any `json:"collections"`
+	}
+	if err := json.Unmarshal([]byte(stored), &doc); err != nil {
+		t.Fatalf("decode schema: %v", err)
+	}
+	for _, entry := range doc.Collections {
+		if entry["name"] != collection {
+			continue
+		}
+		entry["fields"].(map[string]any)[field] = declaration
+	}
+	encoded, err := json.Marshal(map[string]any{"schema_version": 1, "collections": doc.Collections})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+// liveSchemaHasField reports whether the live schema declares a field.
+func liveSchemaHasField(t *testing.T, h *harness, siteID, collection, field string) bool {
+	t.Helper()
+	handle, err := h.app.SiteDB.Acquire(context.Background(), siteID)
+	if err != nil {
+		t.Fatalf("acquire site db: %v", err)
+	}
+	defer handle.Release()
+	var stored string
+	if err := handle.DB.QueryRowContext(context.Background(),
+		`SELECT collections_json FROM _schema WHERE id = 1`).Scan(&stored); err != nil {
+		t.Fatalf("read schema: %v", err)
+	}
+	var doc struct {
+		Collections []struct {
+			Name   string                     `json:"name"`
+			Fields map[string]json.RawMessage `json:"fields"`
+		} `json:"collections"`
+	}
+	if err := json.Unmarshal([]byte(stored), &doc); err != nil {
+		t.Fatalf("decode schema: %v", err)
+	}
+	for _, entry := range doc.Collections {
+		if entry.Name == collection {
+			_, ok := entry.Fields[field]
+			return ok
+		}
+	}
+	return false
+}
