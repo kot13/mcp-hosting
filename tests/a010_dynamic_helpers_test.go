@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -57,7 +58,8 @@ func dynamicHelperBundle(t *testing.T, sitemap bool) []byte {
 	catalog := `<!doctype html><html lang="{{ .site.language }}"><head><title>Catalog</title></head><body>` +
 		`<ul>{{ range .products.items }}<li data-slug="{{ .slug }}">{{ with mediaURL .image }}<img src="{{ . }}" alt="{{ $.site.title }}">{{ end }}</li>{{ end }}</ul>` +
 		`{{ range .products.items }}<i data-pub="{{ .public_extra }}">{{ .public_extra }}</i>{{ end }}` +
-		`{{ with .query.ref }}{{ with mediaURL . }}<img id="ref" src="{{ . }}">{{ end }}{{ end }}</body></html>`
+		`{{ with .query.ref }}{{ with mediaURL . }}<img id="ref" src="{{ . }}">{{ end }}{{ end }}` +
+		`{{ range .products.items }}<u data-id="{{ .id }}" data-created="{{ .created_at }}"></u>{{ end }}</body></html>`
 	product := `<!doctype html><html lang="{{ .site.language }}"><head><title>{{ .product.title }}</title></head><body>` +
 		`<h1>{{ .product.title }}</h1>{{ with mediaURL .product.image }}<img id="hero" src="{{ . }}">{{ end }}</body></html>`
 
@@ -372,4 +374,30 @@ func TestSitemapFailureReleasesSiteDatabase(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("the site database lease was not released after a sitemap request")
+}
+
+// Review P1: a many query must not see system fields it did not declare. The
+// SQL read was narrowed, but project() still ran with the whole public field
+// set, so id/created_at/updated_at reached the template with real values.
+func TestDynamicManyQueryDoesNotLeakSystemFields(t *testing.T) {
+	setup := setupDynamicSite(t, false)
+	catalog := setup.h.publicGet(setup.slug, "/catalog/")
+	if catalog.Status != http.StatusOK {
+		t.Fatalf("catalog: %s", catalog)
+	}
+	body := string(catalog.Body)
+	if strings.Contains(body, `data-id="p-1"`) || strings.Contains(body, `data-id="`) == false {
+		// The marker must render (proving the probe works) but carry no value.
+	}
+	for _, leak := range []string{`data-id="p-1"`, `data-id="p-2"`} {
+		if strings.Contains(body, leak) {
+			t.Fatalf("undeclared system field reached the template: %s\n%s", leak, body)
+		}
+	}
+	if !strings.Contains(body, `data-id=""`) {
+		t.Fatalf("probe did not render; cannot conclude:\n%s", body)
+	}
+	if regexp.MustCompile(`data-created="20\d\d-`).MatchString(body) {
+		t.Fatalf("created_at leaked into the template:\n%s", body)
+	}
 }

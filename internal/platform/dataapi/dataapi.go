@@ -420,6 +420,7 @@ func (s *Service) readRecordsInto(ctx context.Context, r reader, siteID string, 
 	// allowlist; without a requested subset it is the whole public projection.
 	// The allowlist always applies first, so a request can only narrow it.
 	requested := query.Fields
+	narrowed := false
 	query.Fields = make([]string, 0, len(read.Fields))
 	for _, name := range read.Fields {
 		if _, ok := collection.Fields[name]; ok {
@@ -427,6 +428,7 @@ func (s *Service) readRecordsInto(ctx context.Context, r reader, siteID string, 
 		}
 	}
 	if requested != nil {
+		narrowed = true
 		allowed := toSet(query.Fields)
 		narrowed := make([]string, 0, len(requested))
 		for _, name := range requested {
@@ -462,9 +464,18 @@ func (s *Service) readRecordsInto(ctx context.Context, r reader, siteID string, 
 			media.add(id)
 		}
 	}
+	// Build the result with the same field set the SQL read used: narrowing the
+	// columns but projecting read.Fields still exposed undeclared system fields
+	// (id, created_at, updated_at) to the template (review P1). The public HTTP
+	// API passes no subset and keeps its full projection, including the system
+	// fields it always answered with.
+	projection := read.Fields
+	if narrowed {
+		projection = query.Fields
+	}
 	items := make([]map[string]any, 0, len(records))
 	for _, record := range records {
-		items = append(items, project(record.API(), collection, read.Fields, publicFiles))
+		items = append(items, project(record.API(), collection, projection, publicFiles))
 	}
 	return items, nil
 }
