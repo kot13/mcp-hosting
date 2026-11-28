@@ -76,6 +76,8 @@ type Server struct {
 	formLimiters map[string]*rateLimiter
 	now          func() time.Time
 	routes       []Route
+	// dynamicCache holds compiled dynamic releases (bounded LRU, F3).
+	dynamicCache *dynamicCacheStore
 }
 
 // New builds the adapter. It fails on invalid host policy configuration rather
@@ -105,6 +107,7 @@ func New(deps Deps) (*Server, error) {
 		limiter:      newRateLimiter(deps.Config.RateLimitPerMinute, time.Minute, deps.Now),
 		formLimiters: make(map[string]*rateLimiter),
 		now:          deps.Now,
+		dynamicCache: newDynamicCacheStore(dynamicCacheCapacity),
 	}
 	s.routes = []Route{
 		{Method: http.MethodGet, Pattern: "/healthz", Description: "Liveness probe."},

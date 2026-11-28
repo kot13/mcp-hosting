@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"mcp-hosting/internal/platform/dataapi"
@@ -58,8 +57,6 @@ type dynamicRequestError struct {
 
 func (e *dynamicRequestError) Error() string { return e.reason }
 
-var dynamicCache sync.Map // deploymentID -> *dynamicSite
-
 // dynamicSiteFor lazily builds and caches the compiled dynamic state of a
 // release. It returns nil when the release is static (no routes).
 func (s *Server) dynamicSiteFor(release *deploy.Release) (*dynamicSite, error) {
@@ -69,9 +66,17 @@ func (s *Server) dynamicSiteFor(release *deploy.Release) (*dynamicSite, error) {
 	if s.deps.DataAPI == nil {
 		return nil, errors.New("dynamic_pages requires the public data service")
 	}
-	if cached, ok := dynamicCache.Load(release.DeploymentID); ok {
-		return cached.(*dynamicSite), nil
+	if cached, ok := s.dynamicCache.load(release.DeploymentID); ok {
+		return cached, nil
 	}
+	return s.dynamicCache.getOrBuild(release.DeploymentID, func() (*dynamicSite, error) {
+		return s.buildDynamicSite(release)
+	})
+}
+
+// buildDynamicSite parses the routes declaration, compiles the route table and
+// the template registry of one release.
+func (s *Server) buildDynamicSite(release *deploy.Release) (*dynamicSite, error) {
 	doc, issues := routes.Parse(release.RoutesJSON, 64<<10)
 	for _, issue := range issues {
 		if issue.Severity == "error" {
@@ -92,9 +97,7 @@ func (s *Server) dynamicSiteFor(release *deploy.Release) (*dynamicSite, error) {
 	if err != nil {
 		return nil, err
 	}
-	site := &dynamicSite{table: table, registry: registry, routesDoc: doc}
-	actual, _ := dynamicCache.LoadOrStore(release.DeploymentID, site)
-	return actual.(*dynamicSite), nil
+	return &dynamicSite{table: table, registry: registry, routesDoc: doc}, nil
 }
 
 // serveDynamic attempts to serve a dynamic route for the request path. It
