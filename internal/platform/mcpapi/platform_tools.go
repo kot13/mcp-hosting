@@ -170,14 +170,11 @@ func (s *Service) developmentContract() map[string]any {
 	return body
 }
 
-// dynamicPagesAvailable reports whether this build serves dynamic pages.
+// dynamicPagesAvailable reports whether this build serves dynamic pages. The
+// runtime switch is the single source of truth, so the contract block, the
+// catalog and the bundle validator can never disagree.
 func (s *Service) dynamicPagesAvailable() bool {
-	for _, capability := range s.deps.Catalog.Capabilities {
-		if capability.ID == "core.dynamic_pages" {
-			return capability.Status == capabilities.StatusAvailable
-		}
-	}
-	return false
+	return capabilities.DynamicPagesAvailable()
 }
 
 // formsContract describes the form declaration contract: where it lives, its
