@@ -222,7 +222,13 @@ pre-check из [upgrade runbook](docs/runbooks/upgrade.md) (миграция `00
   (один `active` домен на сайт) и таблица `site_domain_routes` — хост, на котором
   сайт обслуживается. Применяется автоматически при старте.
 
-## 0.1.9 — dynamic pages (не выпущено)
+## 0.1.9 — dynamic pages (не выпущено, заблокировано)
+
+> ⛔ **MERGE-HOLD.** Слияние `spec-010-dynamic-pages` в `main` заблокировано до
+> исправления P1-замечаний ревью (15 замечаний: 9 P1, 6 P2). Capability
+> `core.dynamic_pages` понижена до `planned` с причиной; агенты получают
+> `capability_unavailable` на bundle с `backend.routes`. Снимать hold только
+> после отдельного ревью исправлений. Перечень — в описании PR.
 
 ### Добавлено
 

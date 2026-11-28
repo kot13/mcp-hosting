@@ -34,3 +34,13 @@ with `"path": "/"`. Declaring both (or neither) is a validation error.
 - Unpublished / private records are indistinguishable from missing ones (404).
 - Output is bounded; unsafe template constructs are rejected at validation.
 - Static and dynamic pages coexist in one bundle; bundling no routes changes nothing.
+
+## Not available in this build (merge hold)
+
+`core.dynamic_pages` is reported as `planned`, not `available`. Bundles that declare
+`backend.routes` are not supported yet: the stage 010 implementation is held out of
+the release pending fixes for open P1 review findings (render work budget, ZIP
+quotas, template cache growth, cross-revision reads, release integrity,
+deploy-time route validation, sitemap, preview URLs and public projection).
+Until it is released, answer `capability_unavailable` and do not paste templates
+or routes into a bundle. The rest of this topic describes the intended contract.
