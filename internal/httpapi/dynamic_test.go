@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"net/http"
 	"testing"
 
 	"mcp-hosting/internal/platform/dynamic/planner"
@@ -110,5 +111,30 @@ func TestURLUnescape(t *testing.T) {
 	}
 	if _, err := urlUnescape("%zz"); err == nil {
 		t.Fatal("expected invalid escape error")
+	}
+}
+
+// F9: in preview every request-scoped URL the helpers build must stay inside
+// the signed preview prefix, otherwise a reviewer of a new release silently
+// navigates to the published version.
+func TestPreviewPrefixReconstruction(t *testing.T) {
+	token := "abcdefghijklmnop"
+	cases := map[string]string{
+		"/_platform/preview/" + token + "/products/bike/": "/_platform/preview/" + token,
+		"/_platform/preview/" + token + "/":               "/_platform/preview/" + token,
+		"/_platform/preview/" + token + "/a/b?x=1":        "/_platform/preview/" + token,
+	}
+	for path, want := range cases {
+		r, err := http.NewRequest(http.MethodGet, "http://site.local"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := previewPrefix(true, r); got != want {
+			t.Fatalf("previewPrefix(%q) = %q, want %q", path, got, want)
+		}
+	}
+	r, _ := http.NewRequest(http.MethodGet, "http://site.local/products/bike/", nil)
+	if got := previewPrefix(false, r); got != "" {
+		t.Fatalf("production prefix = %q, want empty", got)
 	}
 }

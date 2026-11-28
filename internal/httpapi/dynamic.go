@@ -114,10 +114,12 @@ func (s *Server) serveDynamic(w http.ResponseWriter, r *http.Request, release *d
 		return true
 	}
 
-	// Canonical redirect: /products/bike → /products/bike/ preserving query.
+	// Canonical redirect: /products/bike → /products/bike/ preserving query. In
+	// preview the target must stay inside the signed prefix, otherwise the
+	// redirect jumps the reviewer to the published release (F9).
 	if !strings.HasSuffix(sitePath, "/") && sitePath != "/" {
 		if cr, _, ok := site.table.Match(sitePath + "/"); ok && !cr.Literal() {
-			target := sitePath + "/"
+			target := previewPrefix(preview, r) + sitePath + "/"
 			if r.URL.RawQuery != "" {
 				target += "?" + r.URL.RawQuery
 			}
@@ -196,6 +198,7 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 		PreviewPrefix:   previewPrefix(preview, r),
 		PaginationParam: paginationParam(cr),
 		QueryValues:     rawQueryValues(queryValues),
+		RouteParams:     params,
 	}
 	html, err := site.registry.ExecuteWithFuncsContext(ctx, cr.Template, result.Data, template.FuncMap(helper.FuncMap()))
 	if err != nil {
@@ -300,17 +303,25 @@ func paginationParam(cr *planner.CompiledRoute) string {
 	return ""
 }
 
+// previewPrefix reconstructs the signed preview prefix from the request path so
+// helpers produce preview-scoped URLs (FR-263). The preview handler stripped
+// the prefix before routing, so it is read back from the original URL:
+// "/_platform/preview/<token>/<path>" yields "/_platform/preview/<token>".
+// Without it, links built during preview navigation would silently point at the
+// published release.
 func previewPrefix(preview bool, r *http.Request) string {
 	if !preview {
 		return ""
 	}
-	// The preview handler already stripped the prefix; reconstruct it so
-	// helpers produce preview-scoped URLs (FR-263).
-	rest := r.URL.Path
-	if idx := strings.Index(rest, "/_media/"); idx >= 0 {
-		rest = rest[:idx]
+	rest, ok := strings.CutPrefix(r.URL.Path, deploy.PreviewPathPrefix)
+	if !ok {
+		return ""
 	}
-	return ""
+	token, _, _ := strings.Cut(rest, "/")
+	if token == "" {
+		return ""
+	}
+	return deploy.PreviewPathPrefix + token
 }
 
 func rawQueryValues(values map[string]resolver.QueryValue) map[string]string {

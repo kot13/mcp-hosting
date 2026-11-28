@@ -2,6 +2,7 @@ package render
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -197,5 +198,53 @@ func TestHelpersInTemplate(t *testing.T) {
 	body := string(out)
 	if !strings.Contains(body, `href="/products/bike/"`) || !strings.Contains(body, "₽1 234,56") {
 		t.Fatalf("rendered = %s", body)
+	}
+}
+
+// F12: pageURL must work on parameterized routes, using the route's current
+// parameter values, and must reject overflow instead of panicking.
+func TestPageURLOnParameterizedRoute(t *testing.T) {
+	h := helperContext()
+	h.RouteName = "product"
+	h.RouteParams = map[string]string{"slug": "bike"}
+	got, err := h.pageURL(int64(1), 1)
+	if err != nil || got != "/products/bike/?page=2" {
+		t.Fatalf("pageURL on parameterized route = %q, %v", got, err)
+	}
+	got, err = h.pageURL(int64(2), -1)
+	if err != nil || got != "/products/bike/" {
+		t.Fatalf("pageURL back to page 1 = %q, %v", got, err)
+	}
+
+	// A route parameter that is not a valid slug must not be emitted.
+	h.RouteParams = map[string]string{"slug": "bad/value"}
+	if _, err := h.pageURL(int64(1), 1); err == nil {
+		t.Fatal("invalid route parameter must be rejected")
+	}
+	// A missing route parameter is not invented.
+	h.RouteParams = map[string]string{}
+	if _, err := h.pageURL(int64(1), 1); err == nil {
+		t.Fatal("missing route parameter must be rejected")
+	}
+
+	// The page index is bounded (int32) so the later offset arithmetic in the
+	// resolver cannot overflow; every out-of-range value is an error, never a
+	// wrap-around URL.
+	overflow := map[int64]int64{math.MaxInt64: 1, math.MaxInt64 - 1: 1, math.MinInt64: -1, 1<<31 - 1: 1}
+	for current, delta := range overflow {
+		if _, err := h.pageURL(current, delta); err == nil {
+			t.Fatalf("pageURL(%d, %d) must reject overflow", current, delta)
+		}
+	}
+}
+
+// F12: pageURL preserves other declared query values but never emits the
+// pagination parameter as well as appending it.
+func TestPageURLKeepsQueryValues(t *testing.T) {
+	h := helperContext()
+	h.QueryValues = map[string]string{"page": "1", "sort": "price"}
+	got, err := h.pageURL(int64(1), 1)
+	if err != nil || got != "/catalog/?page=2&sort=price" {
+		t.Fatalf("pageURL = %q, %v", got, err)
 	}
 }

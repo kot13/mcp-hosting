@@ -39,6 +39,9 @@ type HelperContext struct {
 	PaginationParam string
 	// QueryValues are the validated declared query parameters of the request.
 	QueryValues map[string]string
+	// RouteParams are the validated path parameters of the current request,
+	// used by pageURL to rebuild a parameterized canonical path.
+	RouteParams map[string]string
 }
 
 var (
@@ -184,12 +187,14 @@ func (h *HelperContext) pageURL(current, delta any) (string, error) {
 	if route == nil {
 		return "", fmt.Errorf("%w: %q", ErrUnknownRoute, h.RouteName)
 	}
-	path := route.Path
-	// Substitute path parameters from the current request where available is
-	// the caller's job; pageURL is only valid on literal routes. This keeps the
-	// helper total and never invents a URL.
-	if strings.Contains(path, "{") {
-		return "", errors.New("render: pageURL requires a literal route")
+	// Rebuild the route's canonical path from the current request's path
+	// parameters. On a parameterized route the page link is exactly what a
+	// paginated category/product listing needs; refusing it made the template
+	// fail at render time. A missing or invalid slug is an error rather than a
+	// guessed URL.
+	path, err := fillRoutePath(route.Path, h.RouteParams)
+	if err != nil {
+		return "", err
 	}
 	parts := make([]string, 0, len(h.QueryValues)+1)
 	for key, val := range h.QueryValues {
@@ -207,6 +212,41 @@ func (h *HelperContext) pageURL(current, delta any) (string, error) {
 		result += "?" + strings.Join(parts, "&")
 	}
 	return result, nil
+}
+
+// fillRoutePath substitutes {param} segments with validated slug values.
+func fillRoutePath(pattern string, params map[string]string) (string, error) {
+	segments := strings.Split(strings.TrimSuffix(pattern, "/"), "/")
+	var out strings.Builder
+	for _, seg := range segments {
+		if seg == "" {
+			continue
+		}
+		out.WriteString("/")
+		if name, ok := pathParam(seg); ok {
+			value, present := params[name]
+			if !present || !routes.ValidSlugValue(value) {
+				return "", fmt.Errorf("render: pageURL missing or invalid route parameter %q", name)
+			}
+			out.WriteString(value)
+			continue
+		}
+		out.WriteString(seg)
+	}
+	out.WriteString("/")
+	return out.String(), nil
+}
+
+// pathParam reports whether a path segment is a whole {param}.
+func pathParam(seg string) (string, bool) {
+	if len(seg) < 3 || seg[0] != '{' || seg[len(seg)-1] != '}' {
+		return "", false
+	}
+	name := seg[1 : len(seg)-1]
+	if strings.ContainsAny(name, "{}") {
+		return "", false
+	}
+	return name, true
 }
 
 // FuncMap returns the per-request helper functions closing over this context.
