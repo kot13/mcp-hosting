@@ -9,7 +9,7 @@
 - Проверки перед PR: `scripts/ci.sh`; Docker-смоук: `scripts/smoke.sh`; bare-metal-смоук: `scripts/smoke-bare-metal.sh`; релизная сборка: `scripts/package-release.sh`.
 - Документация: `README.md` — только краткая суть (о чём, ценности, быстрый старт). Детальная справка (API, Data, конфигурация, ограничения) — `docs/reference.md`; пошаговые сценарии запуска — `docs/quickstart.md`; эксплуатация — `docs/runbooks/`. Не дублировать content из README в reference и наоборот; не живить расходящуюся архитектуру.
 
-<!-- mcp-hosting:begin knowledge=v1 digest=sha256:c950463683f4fc8c7e926fa61d2efedb97d6797603c9a897c0f71be9a187be2d -->
+<!-- mcp-hosting:begin knowledge=v1 digest=sha256:848ae710faf3d9b9cb7a86ad7a075d98850768b370ad47c8a7c1156480fb01e0 -->
 # MCP-native Hosting — development instructions (platform-managed)
 
 You publish static sites and manage their data through the tools of an MCP

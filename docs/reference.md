@@ -174,6 +174,27 @@ curl -sS -H 'Host: bikes.localhost' 'http://localhost:8080/_api/v1/collections/p
 возвращает тот же `submission_id`. Honeypot отвечает успехом без записи; SMTP опционален.
 Агент читает заявки через MCP `list_submissions`. Подробнее — [ADR-0025](adr/0025-forms-and-outbox.md).
 
+JSON Schema декларации: [schemas/forms/v1.schema.json](../schemas/forms/v1.schema.json);
+рабочий пример — `platform://examples/forms` и раздел «Working example» темы
+`platform://knowledge/v1/data-and-forms` (тот же бандл лежит в [examples/contact-form](../examples/contact-form/manifest.json)
+в расширенном виде). Декларация строгая: поле формы (`forms[i].fields.<name>`)
+сужает ввод и допускает только `required`, `max_length`, `format`; **тип поля
+задаётся один раз в `backend/collections.json`** — `"type"` внутри поля формы
+отклоняется как unknown field.
+
+Ошибки деклараций сообщают файл и точный путь ключа (одинаковый для manifest,
+collections и forms — `file:key.path[index]`):
+
+```text
+backend/forms.json:forms[0].fields.name.type            unknown field
+backend/collections.json:collections[0].fields.name.max_lenght  unknown field
+manifest.json  ... unsupported fields at build_command: unknown field
+```
+
+Путь, оканчивающийся на поле формы — ошибка поля, на `actions[i]` — ошибка действия.
+Те же правила проверяет локальный `hosting bundle validate <zip|dir> [--json]`
+до загрузки ZIP (`platform://schema/forms/v1` доступен и как MCP-ресурс).
+
 ---
 
 ## Пользователи, аккаунты и OAuth

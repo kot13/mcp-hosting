@@ -83,6 +83,7 @@ func TestA004_01_InitializeAndDiscovery(t *testing.T) {
 	for _, uri := range []string{
 		"platform://instructions", "platform://schema/bundle/v1", "platform://schema/collections/v1",
 		"platform://examples/plain-html", "platform://examples/astro", "platform://examples/vite",
+		"platform://schema/forms/v1", "platform://examples/forms",
 		"platform://openapi/management-v1",
 	} {
 		if !uris[uri] {

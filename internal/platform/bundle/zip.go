@@ -266,7 +266,7 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	if backendSeen {
 		if schema, problems := schemacontract.Parse(backendBody); len(problems) > 0 {
 			for _, problem := range problems {
-				addError(problem.Code, "backend/collections.json", problem.Message)
+				addError(problem.Code, declarationPath("backend/collections.json", problem.Path), problem.Message)
 			}
 		} else {
 			report.DesiredSchema = backendBody
@@ -276,7 +276,7 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	if formsSeen {
 		if _, problems := forms.Parse(formsBody); len(problems) > 0 {
 			for _, problem := range problems {
-				addError(problem.Code, "backend/forms.json: "+problem.Path, problem.Message)
+				addError(problem.Code, declarationPath("backend/forms.json", problem.Path), problem.Message)
 			}
 		} else {
 			report.DesiredForms = formsBody
@@ -557,4 +557,20 @@ func fsyncDir(dir string) error {
 	}
 	defer func() { _ = handle.Close() }()
 	return handle.Sync()
+}
+
+// declarationPath joins a backend declaration file and a parser key path into
+// one report path: "backend/forms.json:forms[0].fields.name.type". Problems
+// reported without a key (a bare file name) keep the file path alone, so the
+// same file never appears twice.
+func declarationPath(file, key string) string {
+	key = strings.TrimSpace(key)
+	switch {
+	case key == "" || key == file:
+		return file
+	case strings.HasPrefix(key, file+":"):
+		return key
+	default:
+		return file + ":" + key
+	}
 }

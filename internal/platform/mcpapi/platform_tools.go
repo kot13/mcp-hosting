@@ -133,17 +133,40 @@ func (s *Service) developmentContract() map[string]any {
 			"plain-html": "platform://examples/plain-html",
 			"astro":      "platform://examples/astro",
 			"vite":       "platform://examples/vite",
+			"forms":      agentknowledge.ExampleFormsURI,
 		},
+		"forms": s.formsContract(),
 		"resources": map[string]string{
 			"instructions":       "platform://instructions",
 			"bundle_schema":      "platform://schema/bundle/v1",
 			"collections_schema": "platform://schema/collections/v1",
+			"forms_schema":       agentknowledge.FormsSchemaURI,
+			"forms_topic":        agentknowledge.TopicURI(agentknowledge.TopicDataAndForms),
 			"openapi":            "platform://openapi/management-v1",
 			"example_plain_html": "platform://examples/plain-html",
 			"example_astro":      "platform://examples/astro",
 			"example_vite":       "platform://examples/vite",
+			"example_forms":      agentknowledge.ExampleFormsURI,
 		},
 		"capabilities": s.capabilitySnapshot(),
+	}
+}
+
+// formsContract describes the form declaration contract: where it lives, its
+// schema, its key-path dialect and the error kinds a declaration can produce.
+// It points at the canonical topics and schema instead of restating them.
+func (s *Service) formsContract() map[string]any {
+	return map[string]any{
+		"declaration": "backend/forms.json",
+		"endpoint":    "/_forms/v1/<form>",
+		"schema":      agentknowledge.FormsSchemaURI,
+		"topic":       agentknowledge.TopicURI(agentknowledge.TopicDataAndForms),
+		"example":     agentknowledge.ExampleFormsURI,
+		"error_path":  "backend/forms.json:forms[0].fields.name.type",
+		"error_paths": "declaration errors name the file and the exact key path (forms[i].fields.<name>.<key>, forms[i].actions[i]); a path ending at a field rule is a field problem, a path ending at actions[i] is an action problem",
+		"field_rule":  []string{"required", "max_length", "format"},
+		"actions":     []string{"core.record.create", "core.owner.notify"},
+		"field_types": "declared only in backend/collections.json; a field rule has no type",
 	}
 }
 
@@ -556,6 +579,12 @@ func (s *Service) registerResources(server *mcp.Server) {
 		}},
 		{"platform://schema/collections/v1", "collections-schema", "Collections schema v1 (JSON Schema 2020-12).", "application/json", func() (string, error) {
 			return assets.CollectionsSchema, nil
+		}},
+		{agentknowledge.FormsSchemaURI, "forms-schema", "Forms declaration v1, backend/forms.json (JSON Schema 2020-12).", "application/json", func() (string, error) {
+			return assets.FormsSchema, nil
+		}},
+		{agentknowledge.ExampleFormsURI, "example-forms", "Working demo-request form bundle: collections, forms, page and 404.", "text/markdown", func() (string, error) {
+			return kg.Example("forms")
 		}},
 		{"platform://openapi/management-v1", "openapi", "OpenAPI 3.1 description of the management HTTP API.", "application/json", func() (string, error) {
 			return assets.OpenAPI, nil

@@ -116,8 +116,8 @@ func (p *Package) Policies() map[string]any {
 	}
 }
 
-// Example returns a built-in example fixture by name (plain, astro or vite).
-// These are the same snippets served as platform://examples/* resources.
+// Example returns a built-in example fixture by name (plain, astro, vite or
+// forms). These are the same snippets served as platform://examples/* resources.
 func (p *Package) Example(fixture string) (string, error) {
 	switch fixture {
 	case "plain":
@@ -195,7 +195,146 @@ A Vite SPA needs client-side routing inside index.html: the platform serves
 unknown paths as 404 (no SPA fallback in this version). Configure your app to
 render a not-found page from the 404.html you ship.
 `, nil
+	case "forms":
+		return formsExample, nil
 	default:
 		return "", fmt.Errorf("unknown example %q", fixture)
 	}
 }
+
+// formsExample is the smallest working form site: one collection, one form,
+// one JSON-submitting page and a 404 page. It is the fixture used to reproduce
+// and to verify form configuration, and it is known to validate and to accept
+// submissions with action core.record.create.
+const formsExample = `# Demo request form (working example)
+
+A complete Website Bundle where a visitor submits a JSON body to /_forms/v1/
+and the platform stores one record in the collection. Every file is required.
+
+~~~text
+website.zip
+  manifest.json
+  backend/collections.json
+  backend/forms.json
+  public/index.html
+  public/404.html
+~~~
+
+manifest.json:
+
+~~~json
+{
+  "schema_version": 1,
+  "name": "talumi-form-repro",
+  "public_dir": "public",
+  "backend": {
+    "collections": "backend/collections.json",
+    "forms": "backend/forms.json"
+  },
+  "routing": { "not_found": "404.html" }
+}
+~~~
+
+backend/collections.json (the field type is declared here, once):
+
+~~~json
+{
+  "schema_version": 1,
+  "collections": [
+    {
+      "name": "demo_requests",
+      "fields": {
+        "name": { "type": "string", "required": true, "max_length": 100 }
+      },
+      "access": { "public_read": null, "public_write": false }
+    }
+  ]
+}
+~~~
+
+backend/forms.json (a field rule narrows public input; it has no "type"):
+
+~~~json
+{
+  "schema_version": 1,
+  "forms": [
+    {
+      "name": "demo_request",
+      "collection": "demo_requests",
+      "fields": {
+        "name": { "required": true, "max_length": 100 }
+      },
+      "actions": [{ "type": "core.record.create" }]
+    }
+  ]
+}
+~~~
+
+public/index.html:
+
+~~~html
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Request a demo</title>
+<form id="demo-request" method="post" action="/_forms/v1/demo_request">
+  <label>Name <input name="name" required maxlength="100"></label>
+  <button type="submit">Send request</button>
+  <p id="result" role="status"></p>
+</form>
+<script>
+  const form = document.querySelector('#demo-request');
+  const result = document.querySelector('#result');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.fromEntries(new FormData(form)))
+      });
+      result.textContent = response.ok
+        ? 'Request sent'
+        : 'Send failed: ' + response.status;
+    } catch {
+      result.textContent = 'The server is unreachable';
+    }
+  });
+</script>
+</html>
+~~~
+
+public/404.html:
+
+~~~html
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Page not found</title>
+<h1>Page not found</h1>
+</html>
+~~~
+
+Build and check it locally:
+
+~~~bash
+zip -r website.zip manifest.json backend public
+hosting bundle validate website.zip        # same rules the server applies
+~~~
+
+The platform answers 201 Created with {"submission_id": "sub_..."} for a JSON
+submission; the record is then readable with list_submissions for form
+demo_request. Expected mistakes and where they point:
+
+* "unknown field" at backend/forms.json:forms[0].fields.name.type - the field
+  rule must not carry "type": it belongs in backend/collections.json only.
+* "unknown field" at backend/forms.json:forms[0].actions[0] - actions take only
+  the registered "type" (core.record.create, core.owner.notify).
+* "required_field_not_covered" - a required collection field is missing from
+  the form's fields.
+`
+
+// Field-level configuration errors use key paths, not bare field names. The
+// path dialect is shared by manifest.json, backend/collections.json and
+// backend/forms.json: "file:key.path[index].key".
+const pathDialect = "Key paths in declaration errors"

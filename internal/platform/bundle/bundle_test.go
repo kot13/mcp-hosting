@@ -111,7 +111,8 @@ func TestParseManifest(t *testing.T) {
 				t.Fatal("expected a validation issue")
 			}
 			if name == "wrong type" {
-				if !strings.Contains(issues[0].Message, "invalid JSON") && !strings.Contains(issues[0].Message, "field has the wrong type") {
+				if !strings.Contains(issues[0].Message, "expected an integer, got a string") ||
+					!strings.Contains(issues[0].Message, "at schema_version") {
 					t.Fatalf("unexpected message: %+v", issues[0])
 				}
 				return

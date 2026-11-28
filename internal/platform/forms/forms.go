@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 
+	"mcp-hosting/internal/platform/jsonpath"
 	"mcp-hosting/internal/platform/schemacontract"
 )
 
@@ -77,24 +78,37 @@ type Problem struct {
 
 func (p Problem) Error() string { return p.Code + " (" + p.Path + "): " + p.Message }
 
+// File is the bundle-relative path of the declaration. Every reported
+// Problem.Path is prefixed with it, so an error names the file and the key
+// together: "backend/forms.json:forms[0].fields.name.type".
+const File = "backend/forms.json"
+
+// declarationPath prefixes a key path with the declaration file.
+func declarationPath(key string) string {
+	if key == "" {
+		return File
+	}
+	return File + ":" + key
+}
+
 // Parse decodes the declaration strictly and validates its internal shape.
+// Decoding problems carry the exact key path (forms[0].fields.name.type), so a
+// wrong field rule is not confused with a wrong form or action.
 func Parse(body []byte) (Definition, []Problem) {
 	var definition Definition
-	decoder := json.NewDecoder(strings.NewReader(string(body)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&definition); err != nil {
-		return Definition{}, []Problem{{Code: "invalid_json", Path: "backend/forms.json", Message: "declaration is not valid JSON: " + err.Error()}}
+	if problem := jsonpath.Decode(body, File, "invalid_json", &definition); problem.Code != "" {
+		return Definition{}, []Problem{{Code: problem.Code, Path: declarationPath(problem.Path), Message: problem.Message}}
 	}
 	if definition.SchemaVersion != SchemaVersion {
-		return Definition{}, []Problem{{Code: "unsupported_version", Path: "schema_version", Message: "only schema_version 1 is supported"}}
+		return Definition{}, []Problem{{Code: "unsupported_version", Path: File + ":schema_version", Message: "only schema_version 1 is supported"}}
 	}
 	if len(definition.Forms) == 0 {
-		return Definition{}, []Problem{{Code: "forms_empty", Path: "forms", Message: "at least one form is required"}}
+		return Definition{}, []Problem{{Code: "forms_empty", Path: File + ":forms", Message: "at least one form is required"}}
 	}
 	var problems []Problem
 	seen := map[string]struct{}{}
 	for index, form := range definition.Forms {
-		path := fmt.Sprintf("forms[%d]", index)
+		path := fmt.Sprintf("%s:forms[%d]", File, index)
 		if !formNamePattern.MatchString(form.Name) {
 			problems = append(problems, Problem{Code: "invalid_name", Path: path + ".name", Message: "name must be a lowercase slug"})
 		}
@@ -169,7 +183,7 @@ func ValidateAgainstSchema(definition Definition, collections []schemacontract.C
 	}
 	var problems []Problem
 	for index, form := range definition.Forms {
-		path := fmt.Sprintf("forms[%d]", index)
+		path := fmt.Sprintf("%s:forms[%d]", File, index)
 		collection, ok := byName[form.Collection]
 		if !ok {
 			problems = append(problems, Problem{Code: "unknown_collection", Path: path + ".collection",

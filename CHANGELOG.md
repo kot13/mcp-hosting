@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.1.6 — ошибки деклараций указывают точный путь ключа
+
+Миграций нет; контракт бандла и API не меняются.
+
+### Исправлено
+
+- **`unknown field "type"` в `backend/forms.json` теперь указывает файл и путь
+  ключа.** `"type": "string"` внутри поля формы — тип задаётся только в
+  `backend/collections.json` — раньше давал `unknown field "type"` без пути:
+  было непонятно, относится ошибка к полю, форме или действию `core.record.create`.
+  Теперь отчёт валидатора говорит `backend/forms.json:forms[0].fields.name.type`;
+  годный бандл по-прежнему проходит валидацию и принимает заявки.
+- **Тот же путь во всех ошибках конфигурации.** Разбор `manifest.json`,
+  `backend/collections.json` и `backend/forms.json` идёт через общий строгий
+  декодер `internal/platform/jsonpath`: неизвестный ключ, неверный тип значения
+  и синтаксическая ошибка сообщают точный ключ (`collections[0].fields.name.max_lenght`,
+  `manifest.json ... at build_command`). Значения из архива в сообщения не
+  попадают, коды ошибок не изменились.
+- **Убрано двойное имя файла** в пути отчёта (`backend/forms.json: backend/forms.json`).
+
+### Добавлено
+
+- `platform://schema/forms/v1` — JSON Schema декларации форм (`schemas/forms/v1.schema.json`).
+- `platform://examples/forms` — рабочий пример «Запросить демо» (коллекция, форма,
+  страница, 404), он же раздел «Working example» темы `data-and-forms`; пример
+  проверяется в тесте как валидный бандл.
+- `get_development_contract` ссылается на схему, пример и `data-and-forms` в
+  `resources`/`examples` и добавляет блок `forms` (декларация, endpoint, схема,
+  тема, пример, формат путей, допустимые ключи поля и действий).
+  `knowledge_revision` — `2026-11-28.1`, обновлён managed-блок в `AGENTS.md`.
+
 ## 0.1.5 — хост сайта отвечает всегда, даже без публикации
 
 Миграций нет.
