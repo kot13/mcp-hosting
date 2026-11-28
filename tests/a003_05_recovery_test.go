@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -625,5 +626,63 @@ func TestA003_05_OrphanJournalIsSweptOnStartup(t *testing.T) {
 		"/management/v1/sites/"+siteID+"/schema/apply",
 		map[string]any{"plan_id": planned.PlanID, "expected_revision": planned.BaseRevision}, withToken(admin)); applied.Status != http.StatusOK {
 		t.Fatalf("schema change still blocked after recovery swept the failed deployment's journal: %s", applied)
+	}
+}
+
+// Review P1: the journal sweep must not depend on how many deployments a site
+// has. It used to look only at the 200 newest rows, so a journal whose
+// deployment fell outside that window was never visited and schema/apply kept
+// answering 409.
+func TestA003_05_SweepFindsJournalOutsideDeploymentWindow(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Deep Journal", "deep-journal")
+	h.applySchema(admin, siteID, collectionSchema(""))
+
+	// An old failed deployment with an open journal.
+	if err := h.app.Content.ApplyBundleSchema(context.Background(), siteID, "dep_deep",
+		[]byte(collectionSchema(`,
+			{"name":"reviews","fields":{"rating":{"type":"integer","required":true}},"access":{}}`))); err != nil {
+		t.Fatalf("open journal: %v", err)
+	}
+	if _, err := h.cfgStore().ExecContext(context.Background(),
+		`INSERT INTO deployments (id, site_id, state, requested_size_bytes, requested_sha256,
+		    uploaded_size_bytes, uploaded_sha256, upload_max_bytes, bundle_path, created_at, updated_at,
+		    manifest_name, last_step, error_code)
+		 VALUES ('dep_deep', ?, 'failed', 10, 'x', 10, 'x', 1048576, '', '2020-01-01T00:00:00.000Z',
+		    '2020-01-01T00:00:00.000Z', 'manifest.json', 'failed', 'interrupted')`, siteID); err != nil {
+		t.Fatal(err)
+	}
+	// Push it out of any recent page of deployments.
+	for i := 0; i < 250; i++ {
+		if _, err := h.cfgStore().ExecContext(context.Background(),
+			`INSERT INTO deployments (id, site_id, state, requested_size_bytes, requested_sha256,
+			    uploaded_size_bytes, uploaded_sha256, upload_max_bytes, bundle_path, created_at, updated_at,
+			    manifest_name, last_step, error_code)
+			 VALUES (?, ?, 'failed', 10, 'x', 10, 'x', 1048576, '', '2026-01-02T00:00:00.000Z',
+			    '2026-01-02T00:00:00.000Z', 'manifest.json', 'failed', 'test')`,
+			"dep_filler_"+strconv.Itoa(i), siteID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.restart()
+
+	var planned struct {
+		PlanID       string `json:"plan_id"`
+		BaseRevision int    `json:"base_revision"`
+	}
+	planning := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/schema/plan",
+		map[string]any{"schema": json.RawMessage(liveSchemaWithField(t, h, siteID, "products", "subtitle",
+			map[string]any{"type": "string", "max_length": 120}))}, withToken(admin))
+	if planning.Status != http.StatusOK {
+		t.Fatalf("plan: %s", planning)
+	}
+	planning.decode(t, &planned)
+	if applied := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/schema/apply",
+		map[string]any{"plan_id": planned.PlanID, "expected_revision": planned.BaseRevision}, withToken(admin)); applied.Status != http.StatusOK {
+		t.Fatalf("schema change blocked by a journal outside the deployment window: %s", applied)
 	}
 }

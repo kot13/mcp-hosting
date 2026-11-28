@@ -137,6 +137,30 @@ func (s *Service) CompleteSchemaTransition(ctx context.Context, siteID, deployme
 	return nil
 }
 
+// OpenSchemaJournals lists the deployment ids that own an open journal.
+func (s *Service) OpenSchemaJournals(ctx context.Context, siteID string) ([]string, error) {
+	handle, err := s.acquire(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	defer handle.Release()
+	rows, err := handle.DB.QueryContext(ctx,
+		`SELECT DISTINCT release_id FROM _journal WHERE state = 'schema_applied'`)
+	if err != nil {
+		return nil, fmt.Errorf("content: list schema journals: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("content: scan schema journal: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // AbandonOrphanJournals abandons the open journals of the given deployments.
 //
 // It is called for deployments that are terminal (failed) and therefore can

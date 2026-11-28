@@ -181,12 +181,27 @@ func (s *Service) SweepOrphanJournals(ctx context.Context, sites []model.Site) {
 		// belongs to recovery, and a journal with no deployment row is not proof
 		// of a failed publish: abandoning it would discard an interrupted
 		// transition that A003-05 requires to be preserved.
-		failed := make([]string, 0, 4)
-		if deployments, listErr := s.store.ListDeployments(ctx, site.ID, 200); listErr == nil {
-			for _, candidate := range deployments {
-				if candidate.State == model.DeploymentStateFailed {
-					failed = append(failed, candidate.ID)
-				}
+		// Start from the OPEN JOURNALS, not from a page of deployments: a journal
+		// whose deployment is older than the page would never be visited, and a
+		// site with more deployments than the page size would keep its 409
+		// forever (review P1).
+		openIDs, err := s.integrator.OpenSchemaJournals(ctx, site.ID)
+		if err != nil {
+			s.logger.Warn("schema_journal_list_failed", "site_id", site.ID, "error", err.Error())
+			continue
+		}
+		if len(openIDs) == 0 {
+			continue
+		}
+		failed := make([]string, 0, len(openIDs))
+		for _, id := range openIDs {
+			dep, err := s.store.GetDeploymentByID(ctx, id)
+			if err != nil {
+				// No row: not proof of a failed publish, leave it alone.
+				continue
+			}
+			if dep.State == model.DeploymentStateFailed {
+				failed = append(failed, id)
 			}
 		}
 		abandoned, err := s.integrator.AbandonOrphanJournals(ctx, site.ID, failed)
@@ -229,6 +244,19 @@ func (s *Service) Cleanup(ctx context.Context) (CleanupReport, error) {
 		if err != nil {
 			return report, err
 		}
+		openJournals := map[string]struct{}{}
+		if s.integrator != nil {
+			ids, journalErr := s.integrator.OpenSchemaJournals(ctx, site.ID)
+			if journalErr != nil {
+				// Cleanup must not delete rows while it cannot read the journals:
+				// that is exactly how a journal would lose its only pointer.
+				s.logger.Warn("schema_journal_list_failed", "site_id", site.ID, "error", journalErr.Error())
+				continue
+			}
+			for _, id := range ids {
+				openJournals[id] = struct{}{}
+			}
+		}
 		protected := map[string]struct{}{}
 		if site.ActiveDeploymentID != "" {
 			protected[site.ActiveDeploymentID] = struct{}{}
@@ -249,6 +277,12 @@ func (s *Service) Cleanup(ctx context.Context) (CleanupReport, error) {
 				continue
 			}
 			if dep.CreatedAt.After(cutoff) {
+				continue
+			}
+			// A deployment that still owns an open journal must keep its row:
+			// the row is how recovery finds the journal, and deleting it would
+			// leave a journal nothing can ever complete (review P1).
+			if _, opened := openJournals[dep.ID]; opened {
 				continue
 			}
 			if err := s.store.DeleteDeploymentRow(ctx, dep.ID); err != nil {

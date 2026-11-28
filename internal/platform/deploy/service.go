@@ -124,6 +124,11 @@ type SchemaIntegrator interface {
 	// AbandonOrphanJournals abandons the open journals of terminal deployments,
 	// so a failed publish cannot block schema changes forever.
 	AbandonOrphanJournals(ctx context.Context, siteID string, deploymentIDs []string) ([]string, error)
+	// OpenSchemaJournals lists the deployment ids that still own an open schema
+	// journal. Cleanup starts from this list: a deployment row must not be
+	// deleted while its journal exists, because the row is the only link
+	// recovery has back to it.
+	OpenSchemaJournals(ctx context.Context, siteID string) ([]string, error)
 }
 
 // DynamicChecker re-validates the declarative dynamic routes of a release
