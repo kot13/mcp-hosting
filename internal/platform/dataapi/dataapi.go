@@ -39,6 +39,31 @@ type Service struct {
 	cfg Config
 }
 
+// txReader adapts an open transaction to reader. A snapshot never opens a
+// nested transaction, so BeginTx here is an error.
+type txReader struct{ tx *sql.Tx }
+
+func (r txReader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return r.tx.QueryRowContext(ctx, query, args...)
+}
+
+func (r txReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return r.tx.QueryContext(ctx, query, args...)
+}
+
+func (r txReader) BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error) {
+	return nil, fmt.Errorf("dataapi: nested transaction is not allowed")
+}
+
+// reader is the minimal query surface shared by *sql.DB and an in-flight
+// transaction, so one implementation of every public read serves both the
+// stateless API and a page-wide Snapshot (FR-254).
+type reader interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
+
 // New creates the service.
 func New(cfg Config) (*Service, error) {
 	if cfg.Manager == nil {
@@ -83,7 +108,12 @@ type Pagination struct {
 
 // CORSOrigins returns the allowed origins of a public collection.
 func (s *Service) CORSOrigins(ctx context.Context, siteID, collection string) []string {
-	schema, _, err := s.publicSchema(ctx, siteID, collection)
+	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
+	if err != nil {
+		return nil
+	}
+	defer handle.Release()
+	schema, _, err := s.publicSchema(ctx, handle.DB, siteID, collection)
 	if err != nil {
 		return nil
 	}
@@ -96,19 +126,13 @@ func (s *Service) CORSOrigins(ctx context.Context, siteID, collection string) []
 
 // publicSchema loads the schema visible to the public API. While a schema/release
 // transition is unfinished the previous snapshot is used.
-func (s *Service) publicSchema(ctx context.Context, siteID, collection string) (*schemacontract.Schema, *schemacontract.Collection, error) {
-	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
-	if err != nil {
-		return nil, nil, mapError(err)
-	}
-	defer handle.Release()
-
-	revision, err := sitedb.LoadRevision(ctx, handle.DB)
+func (s *Service) publicSchema(ctx context.Context, r reader, siteID, collection string) (*schemacontract.Schema, *schemacontract.Collection, error) {
+	revision, err := sitedb.LoadRevision(ctx, r)
 	if err != nil {
 		return nil, nil, err
 	}
 	schema := revision.Schema
-	if base, pending, err := sitedb.PendingJournal(ctx, handle.DB); err == nil && pending {
+	if base, pending, err := sitedb.PendingJournal(ctx, r); err == nil && pending {
 		schema = base
 	}
 	declared, ok := schema.Find(collection)
@@ -125,8 +149,23 @@ func (s *Service) publicSchema(ctx context.Context, siteID, collection string) (
 func (s *Service) List(ctx context.Context, siteID, collectionName string, params Params) (Page, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
+	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
+	if err != nil {
+		return Page{}, mapError(err)
+	}
+	defer handle.Release()
+	tx, err := handle.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Page{}, mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	sn := &Snapshot{svc: s, siteID: siteID, tx: tx, ctx: ctx}
+	return s.listIn(ctx, sn, siteID, collectionName, params)
+}
 
-	_, collection, err := s.publicSchema(ctx, siteID, collectionName)
+// listIn implements List against an open read session.
+func (s *Service) listIn(ctx context.Context, r reader, siteID, collectionName string, params Params) (Page, error) {
+	_, collection, err := s.publicSchema(ctx, r, siteID, collectionName)
 	if err != nil {
 		return Page{}, err
 	}
@@ -178,7 +217,7 @@ func (s *Service) List(ctx context.Context, siteID, collectionName string, param
 		}
 	}
 
-	items, err := s.readRecords(ctx, siteID, collection, sitedb.ListQuery{
+	items, err := s.readRecordsIn(ctx, r, siteID, collection, sitedb.ListQuery{
 		Filters: filters,
 		Sort:    sortField,
 		Desc:    params.Desc,
@@ -211,8 +250,23 @@ type KeysetRecord struct {
 func (s *Service) ListKeyset(ctx context.Context, siteID, collectionName string, filter map[string]string, afterID string, limit int) ([]KeysetRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
+	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer handle.Release()
+	tx, err := handle.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	sn := &Snapshot{svc: s, siteID: siteID, tx: tx, ctx: ctx}
+	return s.listKeysetIn(ctx, sn, siteID, collectionName, filter, afterID, limit)
+}
 
-	schema, collection, err := s.publicSchema(ctx, siteID, collectionName)
+// listKeysetIn implements ListKeyset against an open read session.
+func (s *Service) listKeysetIn(ctx context.Context, r reader, siteID, collectionName string, filter map[string]string, afterID string, limit int) ([]KeysetRecord, error) {
+	schema, collection, err := s.publicSchema(ctx, r, siteID, collectionName)
 	if err != nil {
 		return nil, err
 	}
@@ -264,12 +318,6 @@ func (s *Service) ListKeyset(ctx context.Context, siteID, collectionName string,
 		fields = append(fields, name)
 	}
 
-	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
-	if err != nil {
-		return nil, mapError(err)
-	}
-	defer handle.Release()
-
 	query := sitedb.ListQuery{
 		Filters: filters,
 		Where:   read.Where,
@@ -277,7 +325,7 @@ func (s *Service) ListKeyset(ctx context.Context, siteID, collectionName string,
 		AfterID: afterID,
 		Fields:  fields,
 	}
-	records, err := sitedb.List(ctx, handle.DB, collection, query)
+	records, err := sitedb.List(ctx, r, collection, query)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -293,7 +341,7 @@ func (s *Service) ListKeyset(ctx context.Context, siteID, collectionName string,
 			}
 		}
 	}
-	publicFiles, err := s.publicFiles(ctx, handle.DB, fileIDs)
+	publicFiles, err := s.publicFiles(ctx, r, fileIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -311,11 +359,26 @@ func (s *Service) Get(ctx context.Context, siteID, collectionName, recordID stri
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
 
-	_, collection, err := s.publicSchema(ctx, siteID, collectionName)
+	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer handle.Release()
+	tx, err := handle.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return s.getIn(ctx, txReader{tx: tx}, siteID, collectionName, recordID)
+}
+
+// getIn implements Get against an open read session.
+func (s *Service) getIn(ctx context.Context, r reader, siteID, collectionName, recordID string) (map[string]any, error) {
+	_, collection, err := s.publicSchema(ctx, r, siteID, collectionName)
 	if err != nil {
 		return nil, err
 	}
-	items, err := s.readRecords(ctx, siteID, collection, sitedb.ListQuery{
+	items, err := s.readRecordsIn(ctx, r, siteID, collection, sitedb.ListQuery{
 		Filters: []sitedb.Filter{{Field: "id", Value: recordID}},
 		Limit:   1,
 	})
@@ -329,13 +392,7 @@ func (s *Service) Get(ctx context.Context, siteID, collectionName, recordID stri
 }
 
 // readRecords applies the same policy and field projection to every public query.
-func (s *Service) readRecords(ctx context.Context, siteID string, collection *schemacontract.Collection, query sitedb.ListQuery) ([]map[string]any, error) {
-	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
-	if err != nil {
-		return nil, mapError(err)
-	}
-	defer handle.Release()
-
+func (s *Service) readRecordsIn(ctx context.Context, r reader, siteID string, collection *schemacontract.Collection, query sitedb.ListQuery) ([]map[string]any, error) {
 	read := collection.Access.PublicRead
 	query.Where = read.Where
 	query.Fields = make([]string, 0, len(read.Fields))
@@ -344,7 +401,7 @@ func (s *Service) readRecords(ctx context.Context, siteID string, collection *sc
 			query.Fields = append(query.Fields, name)
 		}
 	}
-	records, err := sitedb.List(ctx, handle.DB, collection, query)
+	records, err := sitedb.List(ctx, r, collection, query)
 	if err != nil {
 		if errors.Is(err, sitedb.ErrInvalidPredicate) {
 			return nil, ErrNotFound
@@ -361,7 +418,7 @@ func (s *Service) readRecords(ctx context.Context, siteID string, collection *sc
 			}
 		}
 	}
-	publicFiles, err := s.publicFiles(ctx, handle.DB, fileIDs)
+	publicFiles, err := s.publicFiles(ctx, r, fileIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +466,7 @@ func project(values map[string]any, collection *schemacontract.Collection, field
 	return out
 }
 
-func (s *Service) publicFiles(ctx context.Context, db *sql.DB, ids []string) (map[string]struct{}, error) {
+func (s *Service) publicFiles(ctx context.Context, r reader, ids []string) (map[string]struct{}, error) {
 	out := make(map[string]struct{}, len(ids))
 	if len(ids) == 0 {
 		return out, nil
@@ -432,7 +489,7 @@ func (s *Service) publicFiles(ctx context.Context, db *sql.DB, ids []string) (ma
 		placeholders += "?"
 		args = append(args, id)
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id FROM _media WHERE public = 1 AND id IN (`+placeholders+`)`, args...)
+	rows, err := r.QueryContext(ctx, `SELECT id FROM _media WHERE public = 1 AND id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil, mapError(err)
 	}

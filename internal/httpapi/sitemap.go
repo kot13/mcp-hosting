@@ -54,7 +54,17 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 	// The sitemap has its own row budget (FR-277): it enumerates whole
 	// collections, so the per-page SSR row limit would cap a normal catalogue
 	// at a few hundred URLs and turn it into a 503.
-	evaluator := resolver.New(dataAPIBackend{svc: s.deps.DataAPI}, limits.SitemapMaxURLs)
+	// The whole sitemap is one consistent read: all its routes and their
+	// policies come from the same schema revision (F4).
+	backend, closeBackend, backendErr := s.newDataAPIBackend(ctx, release.SiteID)
+	if backendErr != nil {
+		s.deps.Logger.Error("sitemap_snapshot_failed", "request_id", requestIDFrom(r.Context()),
+			"site_id", release.SiteID, "error", backendErr.Error())
+		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
+		return true
+	}
+	defer closeBackend()
+	evaluator := resolver.New(backend, limits.SitemapMaxURLs)
 
 	var dynamicURLs []string
 	for _, rt := range enumerable {

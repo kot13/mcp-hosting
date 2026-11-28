@@ -172,7 +172,17 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 		QueryParams: queryValues,
 	}
 
-	evaluator := resolver.New(dataAPIBackend{svc: s.deps.DataAPI}, limits.MaxRows)
+	// One consistent snapshot for the whole page: every query, the access
+	// policy and the media lookups read the same schema revision (F4).
+	backend, closeBackend, backendErr := s.newDataAPIBackend(ctx, release.SiteID)
+	if backendErr != nil {
+		s.deps.Logger.Error("dynamic_snapshot_failed", "request_id", requestIDFrom(r.Context()),
+			"site_id", release.SiteID, "route", cr.Name, "error", backendErr.Error())
+		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
+		return
+	}
+	defer closeBackend()
+	evaluator := resolver.New(backend, limits.MaxRows)
 	result, err := evaluator.Eval(ctx, siteCtx, &cr.Route)
 	if err != nil {
 		if errors.Is(err, resolver.ErrBadRequest) {
@@ -521,12 +531,24 @@ func contextWithTimeout(parent context.Context, d time.Duration) (context.Contex
 
 // dataAPIBackend adapts the public Data API service to resolver.ReadBackend so
 // SSR, the public API and the sitemap share one ACL-aware read path (FR-253).
+// All reads of one page go through a single Snapshot: the queries, the access
+// policy and the media lookups must observe one schema revision (FR-254, F4).
 type dataAPIBackend struct {
-	svc *dataapi.Service
+	snapshot *dataapi.Snapshot
 }
 
-func (b dataAPIBackend) List(ctx context.Context, siteID, collection string, params resolver.ListParams) (resolver.ListPage, error) {
-	page, err := b.svc.List(ctx, siteID, collection, dataapi.Params{
+// newDataAPIBackend opens a consistent read session for one request. The caller
+// must Close it once the page (including its HTML render) is done.
+func (s *Server) newDataAPIBackend(ctx context.Context, siteID string) (*dataAPIBackend, func(), error) {
+	snapshot, err := s.deps.DataAPI.OpenSnapshot(ctx, siteID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &dataAPIBackend{snapshot: snapshot}, func() { _ = snapshot.Close() }, nil
+}
+
+func (b *dataAPIBackend) List(ctx context.Context, _ string, collection string, params resolver.ListParams) (resolver.ListPage, error) {
+	page, err := b.snapshot.List(ctx, collection, dataapi.Params{
 		Limit:   params.Limit,
 		Offset:  params.Offset,
 		Sort:    params.Sort,
@@ -539,14 +561,15 @@ func (b dataAPIBackend) List(ctx context.Context, siteID, collection string, par
 	return resolver.ListPage{Items: page.Items, HasMore: page.Pagination.HasMore}, nil
 }
 
-func (b dataAPIBackend) ListKeyset(ctx context.Context, siteID, collection string, filter map[string]string, afterID string, limit int) ([]resolver.KeysetRecord, error) {
-	records, err := b.svc.ListKeyset(ctx, siteID, collection, filter, afterID, limit)
+// ListKeyset serves the sitemap iterator from the same session.
+func (b *dataAPIBackend) ListKeyset(ctx context.Context, _ string, collection string, filter map[string]string, afterID string, limit int) ([]resolver.KeysetRecord, error) {
+	records, err := b.snapshot.ListKeyset(ctx, collection, filter, afterID, limit)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]resolver.KeysetRecord, 0, len(records))
-	for _, rec := range records {
-		out = append(out, resolver.KeysetRecord{ID: rec.ID, Values: rec.Values})
+	for _, record := range records {
+		out = append(out, resolver.KeysetRecord{ID: record.ID, Values: record.Values})
 	}
 	return out, nil
 }

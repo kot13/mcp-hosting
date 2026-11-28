@@ -29,7 +29,13 @@ func ColumnName(field string) string { return "f_" + field }
 func SortColumnName(field string) string { return "f_" + field + "_sort" }
 
 // LoadRevision reads the effective schema of a site database.
-func LoadRevision(ctx context.Context, db *sql.DB) (Revision, error) {
+// rowQuerier is satisfied by both *sql.DB and *sql.Tx, so a revision can be
+// read either directly or inside a consistent read transaction.
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func LoadRevision(ctx context.Context, db rowQuerier) (Revision, error) {
 	var revision int
 	var encoded, updatedAt string
 	err := db.QueryRowContext(ctx,
@@ -298,7 +304,7 @@ func quoteIdent(value string) string {
 // PendingJournal reports whether a schema/release transition is unfinished and,
 // if so, returns the schema snapshot that was effective before it started
 // (ADR-0018 §8: public access must not widen before release_activated).
-func PendingJournal(ctx context.Context, db *sql.DB) (*schemacontract.Schema, bool, error) {
+func PendingJournal(ctx context.Context, db rowQuerier) (*schemacontract.Schema, bool, error) {
 	var steps string
 	err := db.QueryRowContext(ctx,
 		`SELECT steps FROM _journal WHERE state = 'schema_applied' ORDER BY updated_at DESC LIMIT 1`).Scan(&steps)

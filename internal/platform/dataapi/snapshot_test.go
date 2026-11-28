@@ -1,0 +1,182 @@
+package dataapi
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"mcp-hosting/internal/platform/schemacontract"
+	"mcp-hosting/internal/platform/sitedb"
+)
+
+// F4: every read of one page must observe one schema revision. Queries, the
+// access policy and media lookups used separate connections, so a page could
+// read data under one revision and the policy under another while a schema
+// transition was unfinished.
+func TestSnapshotPinsOneSchemaRevision(t *testing.T) {
+	ctx := context.Background()
+	manager, err := sitedb.NewManager(sitedb.Options{DataDir: t.TempDir(), MaxOpen: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = manager.Close() }()
+	const site = "site_consistency"
+
+	handle, err := manager.Acquire(ctx, site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Revision 2 is the real base: an additive field only, so the transition
+	// to the public ACL below stays additive.
+	if err := applySchema(ctx, handle.DB, schemaRevision2()); err != nil {
+		t.Fatalf("apply initial schema: %v", err)
+	}
+	// One published product. Under revision 2 it is not public.
+	if err := seedProduct(ctx, handle.DB, "Bike"); err != nil {
+		t.Fatalf("seed product: %v", err)
+	}
+
+	svc, err := New(Config{Manager: manager})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Phase A: products exist under revision 2 but are not public yet.
+	t.Run("open session sees the policy of the revision it started on", func(t *testing.T) {
+		snapshot, err := svc.OpenSnapshot(ctx, site)
+		if err != nil {
+			t.Fatalf("OpenSnapshot: %v", err)
+		}
+		defer func() { _ = snapshot.Close() }()
+		if snapshot.Revision() != 2 {
+			t.Fatalf("session revision = %d, want 2", snapshot.Revision())
+		}
+		// Not publicly readable: the collection is absent, the request is a 404.
+		if _, err := snapshot.List(ctx, "products", Params{Limit: 10}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("list before the ACL exists: err = %v, want ErrNotFound", err)
+		}
+
+		// A concurrent transition publishes the collection in revision 3.
+		if err := applySchema(ctx, handle.DB, schemaRevision3()); err != nil {
+			t.Fatalf("apply second schema: %v", err)
+		}
+
+		// The open session must still answer from revision 2: its queries, its
+		// policy and its media lookups all belong to one snapshot.
+		if _, err := snapshot.List(ctx, "products", Params{Limit: 10}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("open session observed a newer policy: err = %v, want ErrNotFound", err)
+		}
+		if snapshot.Revision() != 2 {
+			t.Fatalf("session revision changed to %d", snapshot.Revision())
+		}
+	})
+
+	// Phase B: a session opened after the transition sees the current revision.
+	t.Run("new session observes the committed revision", func(t *testing.T) {
+		snapshot, err := svc.OpenSnapshot(ctx, site)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = snapshot.Close() }()
+		if snapshot.Revision() != 3 {
+			t.Fatalf("session revision = %d, want 3", snapshot.Revision())
+		}
+		page, err := snapshot.List(ctx, "products", Params{Limit: 10})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		if len(page.Items) != 1 || page.Items[0]["title"] != "Bike" {
+			t.Fatalf("new session must read the current revision: %+v", page.Items)
+		}
+	})
+}
+
+// seedProduct writes one published record directly, as the content service
+// would.
+func seedProduct(ctx context.Context, db *sql.DB, title string) error {
+	schema, err := sitedb.LoadRevision(ctx, db)
+	if err != nil {
+		return err
+	}
+	collection, ok := schema.Schema.Find("products")
+	if !ok {
+		return ErrNotFound
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	published, _ := json.Marshal(true)
+	if _, err := sitedb.Upsert(ctx, tx, collection, sitedb.UpsertInput{Fields: map[string]json.RawMessage{
+		"title":     json.RawMessage(`"` + title + `"`),
+		"published": published,
+	}}, time.Now().UTC()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// applySchema commits one schema revision, mirroring the content service.
+func applySchema(ctx context.Context, db *sql.DB, desired *schemacontract.Schema) error {
+	current, err := sitedb.LoadRevision(ctx, db)
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := sitedb.ApplySchemaTx(ctx, tx, current.Schema, desired); err != nil {
+		return err
+	}
+	encoded, err := desired.Encode()
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE _schema SET revision = ?, collections_json = ?, updated_at = ? WHERE id = 1`,
+		current.Revision+1, string(encoded), now); err != nil {
+		return err
+	}
+	// ApplySchemaTx opens a schema transition journal; a real publish closes it
+	// once the release is activated. Until then, readers legitimately keep
+	// using the previous snapshot, so the fixture must finish the transition.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE _journal SET state = 'release_activated', updated_at = ? WHERE state = 'schema_applied'`,
+		now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func schemaRevision2() *schemacontract.Schema {
+	published, _ := json.Marshal(false)
+	return &schemacontract.Schema{SchemaVersion: 1, Collections: []schemacontract.Collection{{
+		Name: "products",
+		Fields: map[string]schemacontract.Field{
+			"title":     {Type: "string", Required: true},
+			"published": {Type: "boolean", Default: published},
+		},
+	}}}
+}
+
+func schemaRevision3() *schemacontract.Schema {
+	published, _ := json.Marshal(false)
+	return &schemacontract.Schema{SchemaVersion: 1, Collections: []schemacontract.Collection{{
+		Name: "products",
+		Fields: map[string]schemacontract.Field{
+			"title":     {Type: "string", Required: true},
+			"published": {Type: "boolean", Default: published},
+		},
+		Access: schemacontract.Access{PublicRead: &schemacontract.PublicRead{
+			Fields: []string{"title", "published"},
+			Where:  map[string]json.RawMessage{"published": json.RawMessage("true")},
+		}},
+	}}}
+}
