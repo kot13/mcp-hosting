@@ -58,8 +58,10 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 	// policies come from the same schema revision (F4).
 	backend, closeBackend, backendErr := s.newDataAPIBackend(ctx, release.SiteID)
 	if backendErr != nil {
-		s.deps.Logger.Error("sitemap_snapshot_failed", "request_id", requestIDFrom(r.Context()),
-			"site_id", release.SiteID, "error", backendErr.Error())
+		logDynamicFailure(s.deps.Logger, dynamicFailure{
+			Event: eventSitemapSnapshot, RequestID: requestIDFrom(r.Context()),
+			SiteID: release.SiteID, ReleaseID: release.DeploymentID, Error: backendErr, StatusClass: "5xx",
+		})
 		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
 		return true
 	}
@@ -84,8 +86,10 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 				s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
 				return true
 			}
-			s.deps.Logger.Error("sitemap_iteration_failed", "request_id", requestIDFrom(r.Context()),
-				"site_id", release.SiteID, "route", rt.Name, "error", iterErr.Error())
+			logDynamicFailure(s.deps.Logger, dynamicFailure{
+				Event: eventSitemapFailed, RequestID: requestIDFrom(r.Context()),
+				SiteID: release.SiteID, ReleaseID: release.DeploymentID, Route: rt.Name, Error: iterErr, StatusClass: "5xx",
+			})
 			return false
 		}
 		dynamicURLs = append(dynamicURLs, result.URLs...)
@@ -96,8 +100,10 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 	body, err := mergeSitemap(baseURL, s.readStaticSitemap(release), dynamicURLs,
 		literalSitemapURLs(baseURL, &site.routesDoc))
 	if err != nil {
-		s.deps.Logger.Error("sitemap_merge_failed", "request_id", requestIDFrom(r.Context()),
-			"site_id", release.SiteID, "error", err.Error())
+		logDynamicFailure(s.deps.Logger, dynamicFailure{
+			Event: eventSitemapMerge, RequestID: requestIDFrom(r.Context()),
+			SiteID: release.SiteID, ReleaseID: release.DeploymentID, Error: err, StatusClass: "5xx",
+		})
 		s.writeDynamicError(w, r, http.StatusInternalServerError, preview)
 		return true
 	}

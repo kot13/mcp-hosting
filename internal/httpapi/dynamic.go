@@ -111,8 +111,10 @@ func (s *Server) serveDynamic(w http.ResponseWriter, r *http.Request, release *d
 	if err != nil {
 		// A dynamic release that cannot be compiled must fail closed, never
 		// fall through to a misleading static 404 (FR-269/273).
-		s.deps.Logger.Error("dynamic_release_unavailable", "request_id", requestIDFrom(r.Context()),
-			"site_id", release.SiteID, "deployment_id", release.DeploymentID, "error", err.Error())
+		logDynamicFailure(s.deps.Logger, dynamicFailure{
+			Event: eventReleaseFailed, RequestID: requestIDFrom(r.Context()),
+			SiteID: release.SiteID, ReleaseID: release.DeploymentID, Error: err, StatusClass: "5xx",
+		})
 		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
 		return true
 	}
@@ -176,8 +178,10 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 	// policy and the media lookups read the same schema revision (F4).
 	backend, closeBackend, backendErr := s.newDataAPIBackend(ctx, release.SiteID)
 	if backendErr != nil {
-		s.deps.Logger.Error("dynamic_snapshot_failed", "request_id", requestIDFrom(r.Context()),
-			"site_id", release.SiteID, "route", cr.Name, "error", backendErr.Error())
+		logDynamicFailure(s.deps.Logger, dynamicFailure{
+			Event: eventSnapshotFailed, RequestID: requestIDFrom(r.Context()),
+			SiteID: release.SiteID, ReleaseID: release.DeploymentID, Route: cr.Name, Error: backendErr, StatusClass: "5xx",
+		})
 		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
 		return
 	}
@@ -193,8 +197,10 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 			s.serveNotFound(w, r, release, preview)
 			return
 		}
-		s.deps.Logger.Error("dynamic_query_failed", "request_id", requestIDFrom(r.Context()),
-			"site_id", release.SiteID, "route", cr.Name, "error", err.Error())
+		logDynamicFailure(s.deps.Logger, dynamicFailure{
+			Event: eventQueryFailed, RequestID: requestIDFrom(r.Context()),
+			SiteID: release.SiteID, ReleaseID: release.DeploymentID, Route: cr.Name, Error: err, StatusClass: "5xx",
+		})
 		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
 		return
 	}
@@ -215,8 +221,10 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 	}
 	html, err := site.registry.ExecuteWithFuncsContext(ctx, cr.Template, result.Data, template.FuncMap(helper.FuncMap()))
 	if err != nil {
-		s.deps.Logger.Error("dynamic_render_failed", "request_id", requestIDFrom(r.Context()),
-			"site_id", release.SiteID, "route", cr.Name, "error", err.Error())
+		logDynamicFailure(s.deps.Logger, dynamicFailure{
+			Event: eventRenderFailed, RequestID: requestIDFrom(r.Context()),
+			SiteID: release.SiteID, ReleaseID: release.DeploymentID, Route: cr.Name, Error: err, StatusClass: "5xx",
+		})
 		s.writeDynamicError(w, r, http.StatusInternalServerError, preview)
 		return
 	}
