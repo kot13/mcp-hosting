@@ -237,3 +237,32 @@ func TestTopoCheck(t *testing.T) {
 		t.Fatalf("expected a cycle, got %q", cyc)
 	}
 }
+
+// Review P1: the sitemap must enumerate exactly the pages SSR serves. Boolean
+// sitemap:true on a literal route is emitted unconditionally, but a required one
+// query gates the page: when it selects no record SSR answers 404 for a URL the
+// sitemap advertises.
+func TestSitemapRejectsLiteralRouteWithRequiredOne(t *testing.T) {
+	doc := `{"schema_version":1,"template_engine":"go-html-v1","routes":[{
+		"name":"home","path":"/","template":"pages/home.html","sitemap":true,
+		"queries":{"featured":{"collection":"products","mode":"one","required":true,
+			"filter":{"slug":"hero"},"fields":["title"]}}
+	}]}`
+	_, issues := Parse([]byte(doc), 1<<20)
+	var codes []string
+	for _, issue := range issues {
+		if issue.Severity != "error" {
+			continue
+		}
+		codes = append(codes, issue.Code)
+	}
+	if len(codes) == 0 {
+		t.Fatal("sitemap:true with a required one query was accepted")
+	}
+	for _, code := range codes {
+		if code == "invalid_sitemap_binding" {
+			return
+		}
+	}
+	t.Fatalf("expected invalid_sitemap_binding, got %v", codes)
+}

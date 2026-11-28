@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"sort"
@@ -17,6 +18,8 @@ type mockBackend struct {
 	// collections maps collection -> records; each record is a public projected
 	// map. Filters are matched by equality on string fields.
 	collections map[string][]map[string]any
+	// maxLimit mimics the Data API rejecting a limit above DATA_MAX_LIMIT.
+	maxLimit int
 }
 
 // lastParams records the params of the most recent List call so tests can
@@ -72,6 +75,9 @@ func (m *mockBackend) List(_ context.Context, _ string, collection string, param
 }
 
 func (m *mockBackend) ListKeyset(_ context.Context, _ string, collection string, filter map[string]string, afterID string, limit int) ([]KeysetRecord, error) {
+	if m.maxLimit > 0 && limit > m.maxLimit {
+		return nil, fmt.Errorf("resolver: limit %d exceeds the configured maximum %d", limit, m.maxLimit)
+	}
 	records, ok := m.collections[collection]
 	if !ok {
 		return []KeysetRecord{}, nil
@@ -539,8 +545,6 @@ func TestDependentManyDoesNotWiden(t *testing.T) {
 	}
 }
 
-func boolPtr(b bool) *bool { return &b }
-
 // F12: a page past the supported range is a bad request (400), not an internal
 // failure (503), and the offset arithmetic must not overflow.
 func TestPageOutOfRangeIsBadRequest(t *testing.T) {
@@ -721,3 +725,29 @@ func TestPaginationHonoursPageParameterMax(t *testing.T) {
 		t.Fatalf("page beyond the declared max: %v, want ErrBadRequest", err)
 	}
 }
+
+// Review P1: the sitemap iterator must page within the operator's list limit.
+// A hardcoded chunk of 100 makes the backend reject every request when
+// DATA_MAX_LIMIT is lower, so a valid configuration yields a 503.
+func TestSitemapIterationHonoursBackendLimit(t *testing.T) {
+	var records []map[string]any
+	for i := 0; i < 250; i++ {
+		records = append(records, map[string]any{"id": fmt.Sprintf("p-%03d", i), "slug": fmt.Sprintf("s-%03d", i)})
+	}
+	backend := &mockBackend{collections: map[string][]map[string]any{"products": records}, maxLimit: 10}
+	e := New(backend, 500)
+	e.SetBackendLimit(10)
+	route := &routes.Route{Name: "product", Path: "/products/{slug}/", Template: "pages/p.html",
+		Queries: map[string]routes.Query{"product": {Collection: "products", Mode: "one", Required: boolPtr(true), Fields: []string{"slug"}}},
+		Sitemap: &routes.Sitemap{IsObject: true, Query: "product", Params: map[string]string{"slug": "slug"}}}
+	budget := &SitemapBudget{MaxRows: 1000, MaxURLs: 1000}
+	result, err := e.SitemapURLs(context.Background(), SiteContext{SiteID: "s", BaseURL: "https://x.example"}, route, budget)
+	if err != nil {
+		t.Fatalf("a valid DATA_MAX_LIMIT broke the sitemap: %v", err)
+	}
+	if len(result.URLs) != 250 {
+		t.Fatalf("urls = %d, want 250", len(result.URLs))
+	}
+}
+
+func boolPtr(b bool) *bool { return &b }

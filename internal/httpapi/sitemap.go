@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -179,13 +180,18 @@ func (s *Server) readStaticSitemap(release *deploy.Release, maxURLs int) (string
 		}
 		path := filepath.Join(root, "sitemap.xml")
 		file, err := os.Open(path)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		if err != nil {
+			// An unreadable document is not "absent": dropping it would serve a
+			// partial sitemap with 200 (review P2).
+			return "", err
 		}
 		body, readErr := io.ReadAll(io.LimitReader(file, limit+1))
 		_ = file.Close()
 		if readErr != nil {
-			continue
+			return "", readErr
 		}
 		if int64(len(body)) > limit {
 			return "", resolver.ErrSitemapLimitExceeded

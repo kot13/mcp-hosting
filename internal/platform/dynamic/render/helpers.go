@@ -244,6 +244,17 @@ func (h *HelperContext) pageURL(current, delta any) (string, error) {
 }
 
 // fillRoutePath substitutes {param} segments with validated slug values.
+// RouteParamNames lists the parameter names of a route path pattern.
+func RouteParamNames(pattern string) []string {
+	var names []string
+	for _, seg := range strings.Split(strings.TrimSuffix(pattern, "/"), "/") {
+		if name, ok := pathParam(seg); ok {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func fillRoutePath(pattern string, params map[string]string) (string, error) {
 	segments := strings.Split(strings.TrimSuffix(pattern, "/"), "/")
 	var out strings.Builder

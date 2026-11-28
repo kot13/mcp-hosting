@@ -55,3 +55,33 @@ func TestVerifyPageAllowsHelpers(t *testing.T) {
 		t.Fatalf("an absent record value is not a page defect: %v", err)
 	}
 }
+
+// Review P2: a page that builds its canonical URL from the current route's
+// parameters must verify. Verification previously passed no route parameters,
+// so url/pageURL rejected a perfectly valid page.
+func TestVerifyPageProvidesRouteParams(t *testing.T) {
+	reg := buildRegistry(t, map[string]string{
+		"pages/p.html": `<!doctype html><body><a href="{{ url "product" "slug" "bike" }}">x</a>
+			<a href="{{ pageURL 1 1 }}">next</a></body>`,
+	}, nil)
+	helpers := &HelperContext{
+		RouteName: "product",
+		Routes: []routes.Route{{Name: "product", Path: "/products/{slug}/",
+			Queries: map[string]routes.Query{
+				"product": {Collection: "products", Mode: "many", Fields: []string{"slug"},
+					Pagination: &routes.Pagination{Type: "page", PageSize: 24, Parameter: "page"}},
+			}}},
+		RouteParams:     map[string]string{"slug": "sample"},
+		PaginationParam: "page",
+		PublicMedia:     map[string]struct{}{},
+	}
+	if err := reg.VerifyPage("pages/p.html", helpers); err != nil {
+		t.Fatalf("a page using route parameters was rejected: %v", err)
+	}
+	// Without the parameters, the same valid page would be rejected: this is
+	// what the route-aware context fixes.
+	bare := &HelperContext{RouteName: "product", Routes: helpers.Routes, PublicMedia: map[string]struct{}{}}
+	if err := reg.VerifyPage("pages/p.html", bare); err == nil {
+		t.Skip("pageURL/url no longer require route parameters")
+	}
+}

@@ -289,8 +289,8 @@ func (s *Server) writeDynamicError(w http.ResponseWriter, r *http.Request, statu
 
 func (s *Server) dynamicLimits() DynamicPagesLimits {
 	limits := DefaultDynamicPagesLimits()
-	if s.deps.DataAPI != nil {
-		// Data limits take precedence where stricter.
+	if configured := s.deps.Config.DynamicSitemapMaxURLs; configured > 0 {
+		limits.SitemapMaxURLs = configured
 	}
 	return limits
 }

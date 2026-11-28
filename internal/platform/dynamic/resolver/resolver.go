@@ -207,7 +207,10 @@ func (e *Evaluator) SitemapURLs(ctx context.Context, sc SiteContext, route *rout
 		neededFields[field] = struct{}{}
 	}
 
-	const chunkSize = 100
+	// The keyset page must respect the operator's list limit: a hardcoded 100
+	// makes the Data API reject the request whenever DATA_MAX_LIMIT is lower,
+	// turning a valid configuration into a 503 (review P1).
+	chunkSize := e.maxLimit()
 	afterID := ""
 	urls := make([]string, 0)
 	seen := map[string]struct{}{}

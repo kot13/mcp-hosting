@@ -447,6 +447,22 @@ func topoCheck(deps map[string][]string) string {
 	return ""
 }
 
+// sitemapGateUnsupported reports whether a route is served only when a required
+// one query matches, which the sitemap enumeration cannot evaluate: it lists the
+// route unconditionally, so SSR would answer 404 for the advertised page.
+func sitemapGateUnsupported(queries map[string]Query, source string) bool {
+	for name, query := range queries {
+		if name == source {
+			// The source query is mapped per record; it does not gate the page.
+			continue
+		}
+		if query.Mode == "one" && query.Required != nil && *query.Required {
+			return true
+		}
+	}
+	return false
+}
+
 func (v *semanticValidator) validateSitemap(r *Route, queries map[string]Query, prefix string) {
 	if r.Sitemap == nil {
 		return
@@ -459,8 +475,21 @@ func (v *semanticValidator) validateSitemap(r *Route, queries map[string]Query, 
 			if len(params) > 0 {
 				v.errorf("invalid_sitemap_binding", prefix+".sitemap", "a parameterized route requires an explicit sitemap object, not boolean true")
 			}
+			// The page is listed unconditionally, so a required one query that
+			// gates it would make the sitemap advertise a 404.
+			if sitemapGateUnsupported(queries, "") {
+				v.errorf("invalid_sitemap_binding", prefix+".sitemap",
+					"the route is gated by a required one query the sitemap enumerator cannot evaluate")
+			}
 		}
 		return
+	}
+	// The sitemap enumerates route pages, so the route must be reachable for
+	// every record it advertises. A required query that the enumerator cannot
+	// evaluate makes SSR answer 404 while the sitemap lists the page.
+	if _, declared := queries[r.Sitemap.Query]; declared && sitemapGateUnsupported(queries, r.Sitemap.Query) {
+		v.errorf("invalid_sitemap_binding", prefix+".queries",
+			"the route is gated by a required one query the sitemap enumerator cannot evaluate")
 	}
 	// Object form: source query must be a required one query.
 	src, ok := queries[r.Sitemap.Query]
@@ -474,6 +503,7 @@ func (v *semanticValidator) validateSitemap(r *Route, queries map[string]Query, 
 	if src.Required != nil && !*src.Required {
 		v.errorf("invalid_sitemap_binding", prefix+".sitemap.query", "sitemap source one query must be required")
 	}
+
 	_, routeParams, _ := parsePath(r.Path)
 	// Every route param must be covered by the sitemap params mapping.
 	for _, p := range routeParams {

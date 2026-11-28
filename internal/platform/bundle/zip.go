@@ -617,14 +617,15 @@ func utf8ValidBody(body []byte) bool {
 // so context errors are reported at validation, never at the first request.
 func verifyRouteEntryPoints(registry *render.Registry, doc routes.Doc, addError func(code, path, message string)) {
 	seen := map[string]struct{}{}
-	for _, rt := range doc.Routes {
+	for index := range doc.Routes {
+		rt := &doc.Routes[index]
 		if _, done := seen[rt.Template]; done {
 			continue
 		}
 		seen[rt.Template] = struct{}{}
 		// Render through the release registry, so the page sees exactly the
 		// partials it will see when served.
-		if err := registry.VerifyPage(rt.Template, verificationHelpers(doc)); err != nil {
+		if err := registry.VerifyPage(rt.Template, verificationHelpers(doc, rt)); err != nil {
 			addError("invalid_template", "backend/routes.json",
 				fmt.Sprintf("route %q template %q cannot be rendered: %v", rt.Name, rt.Template, err))
 		}
@@ -971,12 +972,32 @@ func declarationPath(file, key string) string {
 }
 
 // verificationHelpers builds the request helpers a route's page may call while
-// an entry point is verified: the release's own routes (for url) and an empty
-// media allowlist. No request, no site data, no secrets.
-func verificationHelpers(doc routes.Doc) *render.HelperContext {
-	return &render.HelperContext{
+// an entry point is verified: the release's own routes (for url), the route's
+// declared parameters with placeholder values (for pageURL and url), and an
+// empty media allowlist. No request, no site data, no secrets.
+func verificationHelpers(doc routes.Doc, route *routes.Route) *render.HelperContext {
+	context := &render.HelperContext{
 		RouteName:   "",
 		Routes:      doc.Routes,
 		PublicMedia: map[string]struct{}{},
 	}
+	if route != nil {
+		context.RouteName = route.Name
+		// pageURL needs the route's paginated query, exactly as at render time.
+		for _, query := range route.Queries {
+			if query.Pagination != nil {
+				context.PaginationParam = query.Pagination.Parameter
+				break
+			}
+		}
+		if names := render.RouteParamNames(route.Path); len(names) > 0 {
+			context.RouteParams = make(map[string]string, len(names))
+			for _, name := range names {
+				// A placeholder that satisfies slug validation, so url/pageURL
+				// render for a valid page instead of rejecting it.
+				context.RouteParams[name] = "sample"
+			}
+		}
+	}
+	return context
 }

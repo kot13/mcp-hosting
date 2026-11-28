@@ -77,6 +77,9 @@ type Config struct {
 	DataQueryTimeout  time.Duration
 	DataMaxLimit      int
 	DataMaxOffset     int
+	// DynamicSitemapMaxURLs bounds the merged sitemap document (A010-17 needs
+	// up to 20000 URLs, so this is configurable, not a constant).
+	DynamicSitemapMaxURLs int
 
 	// Stage 004 (MCP): endpoint limits and confirmation tokens.
 	MCPEnabled          bool
@@ -185,6 +188,7 @@ func Default() Config {
 		DataQueryTimeout:          2 * time.Second,
 		DataMaxLimit:              100,
 		DataMaxOffset:             10000,
+		DynamicSitemapMaxURLs:     10000,
 		MCPEnabled:                true,
 		MCPMaxRequestBytes:        1 << 20,
 		MCPToolTimeout:            30 * time.Second,
@@ -272,6 +276,7 @@ type fileConfig struct {
 	DataQueryTimeoutMS        *int      `json:"data_query_timeout_ms"`
 	DataMaxLimit              *int      `json:"data_max_limit"`
 	DataMaxOffset             *int      `json:"data_max_offset"`
+	DynamicSitemapMaxURLs     *int      `json:"dynamic_sitemap_max_urls"`
 	MCPEnabled                *bool     `json:"mcp_enabled"`
 	MCPMaxRequestBytes        *int64    `json:"mcp_max_request_bytes"`
 	MCPToolTimeoutMS          *int      `json:"mcp_tool_timeout_ms"`
@@ -425,6 +430,9 @@ func applyFile(cfg *Config) error {
 	}
 	if fc.DataMaxOffset != nil {
 		cfg.DataMaxOffset = *fc.DataMaxOffset
+	}
+	if fc.DynamicSitemapMaxURLs != nil {
+		cfg.DynamicSitemapMaxURLs = *fc.DynamicSitemapMaxURLs
 	}
 	if fc.MCPEnabled != nil {
 		cfg.MCPEnabled = *fc.MCPEnabled
@@ -651,6 +659,7 @@ func applyEnv(cfg *Config, getenv func(string) (string, bool)) error {
 		intVal("SITEDB_MAX_OPEN", &cfg.SiteDBMaxOpen),
 		intVal("DATA_MAX_LIMIT", &cfg.DataMaxLimit),
 		intVal("DATA_MAX_OFFSET", &cfg.DataMaxOffset),
+		intVal("DYNAMIC_SITEMAP_MAX_URLS", &cfg.DynamicSitemapMaxURLs),
 		intVal("BUNDLE_MAX_FILES", &cfg.BundleMaxFiles),
 		intVal("BUNDLE_MAX_COMPRESSION_RATIO", &cfg.BundleMaxCompressionRatio),
 		intVal("DEPLOYMENT_RETENTION", &cfg.DeploymentRetention),
@@ -884,6 +893,9 @@ func (c Config) Validate() error {
 	if c.DataMaxLimit < 1 || c.DataMaxLimit > 1000 {
 		return fmt.Errorf("DATA_MAX_LIMIT must be between 1 and 1000")
 	}
+	if c.DynamicSitemapMaxURLs < 1 || c.DynamicSitemapMaxURLs > 50000 {
+		return fmt.Errorf("DYNAMIC_SITEMAP_MAX_URLS must be between 1 and 50000")
+	}
 	if c.DataMaxOffset < 0 || c.DataMaxOffset > 1000000 {
 		return fmt.Errorf("DATA_MAX_OFFSET must be between 0 and 1000000")
 	}
@@ -1115,6 +1127,7 @@ func (c Config) Map() map[string]string {
 		"data_query_timeout":           c.DataQueryTimeout.String(),
 		"data_max_limit":               strconv.Itoa(c.DataMaxLimit),
 		"data_max_offset":              strconv.Itoa(c.DataMaxOffset),
+		"dynamic_sitemap_max_urls":     strconv.Itoa(c.DynamicSitemapMaxURLs),
 		"mcp_enabled":                  strconv.FormatBool(c.MCPEnabled),
 		"mcp_max_request_bytes":        strconv.FormatInt(c.MCPMaxRequestBytes, 10),
 		"mcp_tool_timeout":             c.MCPToolTimeout.String(),
