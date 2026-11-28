@@ -117,8 +117,10 @@ func TestA003_05_AbandonRestoresPublicView(t *testing.T) {
 	} else {
 		response.decode(t, &schema)
 	}
-	if schema.Revision != 2 {
-		t.Fatalf("revision after abandon = %d", schema.Revision)
+	// A rollback is a new revision, never a rewind: reusing the old number made
+	// stale plans look current (review P1).
+	if schema.Revision <= 3 {
+		t.Fatalf("abandon must move the revision forward, got %d", schema.Revision)
 	}
 	for _, collection := range schema.Collections {
 		if collection.Name == "reviews" {
@@ -330,5 +332,76 @@ func TestA003_05_AbandonKeepsLaterAccessChange(t *testing.T) {
 	// resurrect a policy the operator withdrew.
 	if status := h.publicGet(slug, "/_api/v1/collections/products").Status; status != http.StatusNotFound {
 		t.Fatalf("abandon restored a revoked access policy: %d", status)
+	}
+}
+
+// Review P1: a plan built before an aborted publish must not re-apply a
+// withdrawn access policy. Abandon restores the pre-transition revision number,
+// so a plan's base revision matched again and applying it wrote the plan's
+// declaration — including the ACL as it was when the plan was made.
+func TestA003_05_StalePlanCannotRestoreRevokedAccess(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	const slug = "stale-plan"
+	siteID := h.newSite(admin, "Stale Plan", slug)
+	h.applySchema(admin, siteID, collectionSchema(""))
+	if response := h.upsert(admin, siteID, "products", []map[string]any{
+		product("Visible", "visible", true),
+	}); response.Status != http.StatusOK {
+		t.Fatalf("seed: %s", response)
+	}
+
+	// A plan built on the current revision, made while products are public.
+	planning := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/schema/plan",
+		map[string]any{"schema": json.RawMessage(collectionSchema(`,
+			{"name":"reviews","fields":{"rating":{"type":"integer","required":true}},"access":{}}`))},
+		withToken(admin))
+	if planning.Status != http.StatusOK {
+		t.Fatalf("plan: %s", planning)
+	}
+	var planned struct {
+		PlanID       string `json:"plan_id"`
+		BaseRevision int    `json:"base_revision"`
+	}
+	planning.decode(t, &planned)
+	if planned.PlanID == "" {
+		t.Fatalf("no plan id: %s", planning)
+	}
+
+	// A publish opens a journal, then fails and is abandoned: the revision
+	// number returns to the plan's base revision.
+	if err := h.app.Content.ApplyBundleSchema(context.Background(), siteID, "dep_failed",
+		[]byte(collectionSchema(`,
+			{"name":"reviews","fields":{"rating":{"type":"integer","required":true}},"access":{
+				"public_read":{"fields":["rating"],"sortable":["rating"]}}}`))); err != nil {
+		t.Fatalf("apply bundle schema: %v", err)
+	}
+	revoke := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/collections/products/access",
+		map[string]any{"confirm": true, "public_read": nil}, withToken(admin))
+	if revoke.Status != http.StatusOK {
+		t.Fatalf("revoke: %s", revoke)
+	}
+	if err := h.app.Content.AbandonSchemaTransition(context.Background(), siteID, "dep_failed"); err != nil {
+		t.Fatalf("abandon: %v", err)
+	}
+	if status := h.publicGet(slug, "/_api/v1/collections/products").Status; status != http.StatusNotFound {
+		t.Fatalf("revocation must hold after abandon: %d", status)
+	}
+
+	// Applying the stale plan must not quietly restore public access.
+	applied := h.request(http.MethodPost, managementHost,
+		"/management/v1/sites/"+siteID+"/schema/apply",
+		map[string]any{"plan_id": planned.PlanID, "expected_revision": planned.BaseRevision}, withToken(admin))
+	if applied.Status == http.StatusOK {
+		if status := h.publicGet(slug, "/_api/v1/collections/products").Status; status != http.StatusNotFound {
+			t.Fatalf("a stale plan restored revoked access: %d", status)
+		}
+	}
+	// Either it is rejected as stale or it applies without touching access; both
+	// keep the revocation. Only silent restoration is a defect.
+	if applied.Status >= http.StatusInternalServerError {
+		t.Fatalf("stale plan produced a server error: %s", applied)
 	}
 }

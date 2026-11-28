@@ -280,6 +280,23 @@ func (s *Service) PlanChange(ctx context.Context, siteID string, expectedRevisio
 	return plan, nil
 }
 
+// sameAccessSchema returns the plan's desired schema with the access policy that
+// is in force now, so applying a plan never changes access. If the plan's
+// declaration would change access relative to the current schema, the plan is
+// stale: it was built against a policy that has since been changed.
+func sameAccessSchema(desired, current *schemacontract.Schema) (*schemacontract.Schema, error) {
+	if desired == nil || current == nil {
+		return desired, nil
+	}
+	diff := schemacontract.DiffSchemas(current, desired)
+	if len(diff.AccessChanges) > 0 {
+		return nil, fmt.Errorf("%w: access changed since the plan was created", ErrStaleRevision)
+	}
+	updated := desired.Clone()
+	schemacontract.CarryAccess(updated, current)
+	return updated, nil
+}
+
 func describeAccess(diff schemacontract.Diff) string {
 	parts := make([]string, 0, len(diff.AccessChanges))
 	for _, change := range diff.AccessChanges {
@@ -341,6 +358,14 @@ func (s *Service) ApplyPlan(ctx context.Context, siteID, planID string, expected
 	if current.Revision != plan.BaseRevision {
 		return sitedb.Revision{}, schemacontract.Diff{}, fmt.Errorf("%w: expected %d, current %d", ErrStaleRevision, plan.BaseRevision, current.Revision)
 	}
+	// The revision alone is not enough to make a plan current: a transition
+	// that was rolled back restores a schema while moving forward, so the plan's
+	// declaration may disagree with the access policy now in force (review P1).
+	// Access is applied explicitly and is never part of a schema plan.
+	desired, err := sameAccessSchema(plan.Desired, current.Schema)
+	if err != nil {
+		return sitedb.Revision{}, schemacontract.Diff{}, err
+	}
 
 	tx, err := handle.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -348,13 +373,13 @@ func (s *Service) ApplyPlan(ctx context.Context, siteID, planID string, expected
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := sitedb.ApplySchemaTx(ctx, tx, current.Schema, plan.Desired); err != nil {
+	if err := sitedb.ApplySchemaTx(ctx, tx, current.Schema, desired); err != nil {
 		if errors.Is(err, sitedb.ErrDuplicate) {
 			return sitedb.Revision{}, schemacontract.Diff{}, fmt.Errorf("%w: unique index would be violated", ErrDestroyedChange)
 		}
 		return sitedb.Revision{}, schemacontract.Diff{}, err
 	}
-	encoded, err := plan.Desired.Encode()
+	encoded, err := desired.Encode()
 	if err != nil {
 		return sitedb.Revision{}, schemacontract.Diff{}, err
 	}

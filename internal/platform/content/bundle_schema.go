@@ -199,14 +199,19 @@ func (s *Service) AbandonSchemaTransition(ctx context.Context, siteID, deploymen
 	}
 	defer func() { _ = tx.Rollback() }()
 	now := s.now().UTC()
+	// A rollback is a NEW revision, not a rewind. Reusing the base number let a
+	// plan built before the aborted publish pass its base-revision check again
+	// and re-apply its old declaration — including an access policy withdrawn
+	// since (review P1). Revisions therefore only ever move forward.
+	next := current.Revision + 1
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE _schema SET revision = ?, collections_json = ?, updated_at = ? WHERE id = 1`,
-		baseRevision, string(encoded), formatTime(now)); err != nil {
+		next, string(encoded), formatTime(now)); err != nil {
 		return fmt.Errorf("content: restore schema revision: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO _revision_log (revision, applied_at, source, diff_json) VALUES (?, ?, 'recovery', ?)`,
-		baseRevision, formatTime(now), fmt.Sprintf(`{"rolled_back_from":%d}`, targetRevision)); err != nil {
+		next, formatTime(now), fmt.Sprintf(`{"rolled_back_from":%d,"restored_from":%d}`, targetRevision, baseRevision)); err != nil {
 		return fmt.Errorf("content: record schema rollback: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM _journal WHERE release_id = ?`, deploymentID); err != nil {
