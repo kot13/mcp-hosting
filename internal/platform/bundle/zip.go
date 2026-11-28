@@ -415,10 +415,12 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	// Routes/templates are only meaningful together: backend.routes declares the
 	// dynamic routes; templates/ carries their HTML. Both are validated here and
 	// become part of the immutable release (FR-246, FR-247).
+	var routesDoc routes.Doc
 	if routesSeen {
 		// Structural + semantic route validation (FR-249..FR-256). The resolver
 		// re-checks against the effective schema/ACL at validate_deployment.
 		doc, problems := routes.Parse(routesBody, maxRoutesBytes)
+		routesDoc = doc
 		if len(problems) > 0 {
 			for _, problem := range problems {
 				addError(problem.Code, "backend/routes.json", problem.Message)
@@ -428,9 +430,25 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 			// Detect overlaps between dynamic patterns and against reserved
 			// roots (FR-251). Static canonical URL conflicts are re-checked at
 			// validate_deployment against the materialized public file index.
-			if _, conflicts := planner.Compile(doc, nil); len(conflicts) > 0 {
+			// Static canonical URLs of the same bundle must be known here: a
+			// static page that shadows a dynamic route makes the route
+			// unreachable, and the serving order silently prefers the static
+			// file (F7).
+			if _, conflicts := planner.Compile(doc, publicCanonicalPaths(planned)); len(conflicts) > 0 {
 				for _, conflict := range conflicts {
 					addError(conflict.Code, "backend/routes.json", conflict.Message)
+				}
+			}
+			// Every route must name a template the bundle actually carries;
+			// otherwise the route can only fail at request time (F7).
+			carried := make(map[string]struct{}, len(templates))
+			for _, tmpl := range templates {
+				carried[tmpl.Path] = struct{}{}
+			}
+			for _, rt := range doc.Routes {
+				if _, ok := carried[rt.Template]; !ok {
+					addError("route_template_missing", "backend/routes.json",
+						fmt.Sprintf("route %q references template %q, which the bundle does not contain", rt.Name, rt.Template))
 				}
 			}
 		}
@@ -449,6 +467,14 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 		}
 		if _, err := render.Build(sources); err != nil {
 			addError("invalid_template", "templates/", err.Error())
+		} else if routesSeen {
+			// Each route's entry page must be context-renderable on its own.
+			// Template parsing alone does not prove that: html/template resolves
+			// the HTML context per executed entry point, and a page that is only
+			// ever included from a balanced context can still be unreachable when
+			// used directly (F7). A single render of the page itself, with an
+			// empty presentation context, catches that at deploy time.
+			verifyRouteEntryPoints(routesDoc, templates, addError)
 		}
 	}
 	if report.Manifest != nil && report.Manifest.Backend != nil && report.Manifest.Backend.Forms != "" && !formsSeen {
@@ -576,6 +602,43 @@ func checkTemplatePath(rel string) string {
 // utf8ValidBody reports whether body is valid UTF-8 without a trailing NUL.
 func utf8ValidBody(body []byte) bool {
 	return utf8.Valid(body)
+}
+
+// verifyRouteEntryPoints renders each route's template once as an entry point
+// so context errors are reported at validation, never at the first request.
+func verifyRouteEntryPoints(doc routes.Doc, templates []TemplateFile, addError func(code, path, message string)) {
+	bodies := make(map[string]string, len(templates))
+	for _, tmpl := range templates {
+		bodies[tmpl.Path] = string(tmpl.Body)
+	}
+	seen := map[string]struct{}{}
+	for _, rt := range doc.Routes {
+		if _, done := seen[rt.Template]; done {
+			continue
+		}
+		seen[rt.Template] = struct{}{}
+		body, ok := bodies[rt.Template]
+		if !ok {
+			continue // reported as route_template_missing
+		}
+		if err := render.VerifyEntryPoint(render.Source{Path: rt.Template, Body: body}); err != nil {
+			addError("invalid_template", "backend/routes.json",
+				fmt.Sprintf("route %q template %q cannot be rendered: %v", rt.Name, rt.Template, err))
+		}
+	}
+}
+
+// publicCanonicalPaths returns the site paths the static pages of a bundle
+// would answer for, including clean-URL directory forms.
+func publicCanonicalPaths(files []PlannedFile) []string {
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		switch {
+		case strings.HasSuffix(file.Path, "/index.html"):
+			paths = append(paths, "/"+strings.TrimSuffix(file.Path, "index.html"))
+		}
+	}
+	return paths
 }
 
 // hasRootRoute reports whether a routes declaration includes an explicit "/"

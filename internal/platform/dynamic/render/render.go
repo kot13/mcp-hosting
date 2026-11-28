@@ -505,7 +505,60 @@ func validateTransitiveRangeNesting(root *template.Template) error {
 			return err
 		}
 	}
+	// Every include must resolve. html/template only reports a missing template
+	// when the page is executed, so without this check a route bound to a page
+	// with a dangling partial would fail on every request (FR-260).
+	for _, t := range root.Templates() {
+		if t.Tree == nil {
+			continue
+		}
+		if missing := firstMissingInclude(t.Tree.Root, root); missing != "" {
+			return fmt.Errorf("%w: template %q includes undefined template %q", ErrUnsafeTemplate, t.Name(), missing)
+		}
+	}
 	return nil
+}
+
+// firstMissingInclude returns the first include target the registry does not
+// define, or "".
+func firstMissingInclude(n *parse.ListNode, root *template.Template) string {
+	if n == nil {
+		return ""
+	}
+	for _, node := range n.Nodes {
+		switch node := node.(type) {
+		case *parse.TemplateNode:
+			if root.Lookup(node.Name) == nil {
+				return node.Name
+			}
+		case *parse.ListNode:
+			if missing := firstMissingInclude(node, root); missing != "" {
+				return missing
+			}
+		case *parse.IfNode:
+			if missing := firstMissingInclude(node.List, root); missing != "" {
+				return missing
+			}
+			if missing := firstMissingInclude(node.ElseList, root); missing != "" {
+				return missing
+			}
+		case *parse.WithNode:
+			if missing := firstMissingInclude(node.List, root); missing != "" {
+				return missing
+			}
+			if missing := firstMissingInclude(node.ElseList, root); missing != "" {
+				return missing
+			}
+		case *parse.RangeNode:
+			if missing := firstMissingInclude(node.List, root); missing != "" {
+				return missing
+			}
+			if missing := firstMissingInclude(node.ElseList, root); missing != "" {
+				return missing
+			}
+		}
+	}
+	return ""
 }
 
 // invocationStack is a persistent singly linked list of active template names
@@ -852,6 +905,22 @@ func defaultFunc(fallback, v any) any {
 		}
 	}
 	return v
+}
+
+// VerifyEntryPoint parses one page as the entry point of its own registry and
+// executes it once with an empty presentation context. It proves that the page
+// is renderable on its own, which is what a route needs; template parsing alone
+// does not (html/template resolves HTML context per executed entry point). The
+// context is empty on purpose: only {missingkey=default} semantics apply, no
+// site data is involved.
+func VerifyEntryPoint(src Source) error {
+	root := template.New("root").Funcs(BaseFuncMap())
+	if _, err := root.New(src.Path).Parse(src.Body); err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	w := &boundedWriter{w: &buf, remaining: MaxHTMLBytes}
+	return root.ExecuteTemplate(w, src.Path, map[string]any{})
 }
 
 // Execute renders a page to a bounded buffer using the base (request-neutral)

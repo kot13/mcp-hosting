@@ -34,7 +34,7 @@ func TestRejectUnsafeIncludeArgument(t *testing.T) {
 // F1a: legitimate include arguments keep working.
 func TestAcceptSafeIncludeArgument(t *testing.T) {
 	_, err := Build([]Source{
-		{Path: "pages/x.html", Body: `{{ template "partials/h.html" .product }}{{ template "partials/h.html" . }}`},
+		{Path: "pages/x.html", Body: `{{ template "partials/h" .product }}{{ template "partials/h" . }}`},
 		{Path: "partials/h.html", Body: `<b>{{ .title }}</b>`},
 	})
 	if err != nil {

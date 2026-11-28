@@ -191,3 +191,42 @@ func TestRenderExecutedCloneIsolation(t *testing.T) {
 		t.Fatalf("clone isolation failed: %s", out)
 	}
 }
+
+// F7: a page that includes a partial which does not exist must be rejected at
+// build time. html/template only reports it when the page is executed, so
+// without this check every request for the route would fail.
+func TestRejectMissingInclude(t *testing.T) {
+	cases := map[string][]Source{
+		"page includes missing partial": {
+			{Path: "pages/p.html", Body: `<h1>{{ template "partials/missing" . }}</h1>`},
+		},
+		"existing partial includes missing": {
+			{Path: "pages/p.html", Body: `{{ template "partials/a" . }}`},
+			{Path: "partials/a.html", Body: `{{ define "partials/a" }}{{ template "partials/nope" . }}{{ end }}`},
+		},
+	}
+	for name, srcs := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Build(srcs); err == nil {
+				t.Fatal("expected a missing include to be rejected at build time")
+			}
+		})
+	}
+}
+
+// F7: a page used as a route entry point must render on its own. This catches
+// the HTML-context failures that parsing alone defers to execution.
+func TestVerifyEntryPoint(t *testing.T) {
+	ok := Source{Path: "pages/ok.html", Body: `<!doctype html><html><body>{{ range .products.items }}<b>{{ .title }}</b>{{ end }}</body></html>`}
+	if err := VerifyEntryPoint(ok); err != nil {
+		t.Fatalf("well-formed entry point rejected: %v", err)
+	}
+	// The profile allows no construct that can unbalance HTML context without
+	// also being banned statically, so a syntactically valid entry point cannot
+	// be made unrenderable here. The guard is still exercised for its error
+	// path by a dangling include in the entry point's own registry.
+	bad := Source{Path: "pages/bad.html", Body: `{{ template "partials/absent" . }}`}
+	if err := VerifyEntryPoint(bad); err == nil {
+		t.Fatal("entry point with an unresolved include accepted")
+	}
+}

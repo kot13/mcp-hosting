@@ -97,3 +97,60 @@ func issueCodes(report *Report) []string {
 	}
 	return codes
 }
+
+// F7: a dynamic route must be satisfiable by the bundle. A route pointing at a
+// template the bundle does not carry, or a route that a static page shadows,
+// used to validate cleanly and only fail (or silently disappear) at request
+// time.
+func TestDynamicRoutesMustBeSatisfiable(t *testing.T) {
+	const manifest = `{"schema_version":1,"name":"Routes","backend":{"routes":"backend/routes.json"}}`
+	const engine = `"template_engine":"go-html-v1",`
+
+	build := func(routesJSON string, extra map[string]string) []byte {
+		entries := []zipEntry{
+			{Name: "manifest.json", Body: []byte(manifest)},
+			{Name: "public/index.html", Body: []byte("<!doctype html><h1>x</h1>")},
+			{Name: "backend/routes.json", Body: []byte(routesJSON)},
+			{Name: "templates/pages/post.html", Body: []byte(`<h1>{{ .post.title }}</h1>`)},
+		}
+		for name, body := range extra {
+			entries = append(entries, zipEntry{Name: name, Body: []byte(body)})
+		}
+		return archiveBytes(t, entries)
+	}
+
+	t.Run("route template is missing from the bundle", func(t *testing.T) {
+		routesJSON := `{"schema_version":1,` + engine + `"routes":[{"name":"post","path":"/blog/{slug}/","template":"pages/absent.html","queries":{}}]}`
+		report, _, err := ValidateArchive(writeArchive(t, build(routesJSON, nil)), defaultLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !containsIssue(report, "route_template_missing") {
+			t.Fatalf("expected route_template_missing, got %v", issueCodes(report))
+		}
+	})
+
+	t.Run("static clean URL shadows a dynamic route", func(t *testing.T) {
+		routesJSON := `{"schema_version":1,` + engine + `"routes":[{"name":"about","path":"/about/","template":"pages/post.html","queries":{}}]}`
+		report, _, err := ValidateArchive(writeArchive(t, build(routesJSON, map[string]string{
+			"public/about/index.html": `<!doctype html><h1>static</h1>`,
+		})), defaultLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !containsIssue(report, "route_conflict") {
+			t.Fatalf("expected route_conflict (static shadowing), got %v", issueCodes(report))
+		}
+	})
+
+	t.Run("satisfiable routes still validate", func(t *testing.T) {
+		routesJSON := `{"schema_version":1,` + engine + `"routes":[{"name":"post","path":"/blog/{slug}/","template":"pages/post.html","queries":{}}]}`
+		report, _, err := ValidateArchive(writeArchive(t, build(routesJSON, nil)), defaultLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Errors) != 0 {
+			t.Fatalf("unexpected errors: %v", issueCodes(report))
+		}
+	})
+}
