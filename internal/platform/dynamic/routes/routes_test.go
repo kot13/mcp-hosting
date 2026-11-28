@@ -353,3 +353,41 @@ func issuesOrEmpty(t *testing.T, doc string) []struct2 {
 }
 
 type struct2 struct{ Code, Severity, Message string }
+
+// Review P1: a sitemap URL carries no query string. If another query in the
+// route needs a parameter that has no default, resolving the listed page
+// answers 400, so the whole sitemap is dead links.
+func TestSitemapRejectsQueryParameterWithoutDefault(t *testing.T) {
+	doc := `{"schema_version":1,"template_engine":"go-html-v1","routes":[{
+		"name":"product","path":"/products/{slug}/","template":"pages/product.html",
+		"query_parameters":{"page":{"type":"integer","min":1}},
+		"queries":{
+			"product":{"collection":"products","mode":"one","required":true,"filter":{"slug":{"from":"route.slug"}},"fields":["slug"]},
+			"catalog":{"collection":"products","mode":"many","fields":["id"],"filter":{"category_id":{"from":"query.page"}}}},
+		"sitemap":{"query":"product","params":{"slug":"slug"}}
+	}]}`
+	for _, issue := range issuesOrEmpty(t, doc) {
+		if issue.Code == "invalid_sitemap_binding" {
+			return
+		}
+	}
+	t.Fatal("a required query parameter without a default was accepted on a sitemap route")
+}
+
+// With a default, the SSR resolution fills the parameter and the page resolves,
+// so the route stays listable.
+func TestSitemapAcceptsQueryParameterWithDefault(t *testing.T) {
+	doc := `{"schema_version":1,"template_engine":"go-html-v1","routes":[{
+		"name":"product","path":"/products/{slug}/","template":"pages/product.html",
+		"query_parameters":{"page":{"type":"integer","min":1,"default":1}},
+		"queries":{
+			"product":{"collection":"products","mode":"one","required":true,"filter":{"slug":{"from":"route.slug"}},"fields":["slug"]},
+			"catalog":{"collection":"products","mode":"many","fields":["id"],"filter":{"category_id":{"from":"query.page"}}}},
+		"sitemap":{"query":"product","params":{"slug":"slug"}}
+	}]}`
+	for _, issue := range issuesOrEmpty(t, doc) {
+		if issue.Severity == "error" {
+			t.Fatalf("a parameter with a default was rejected: %s %s", issue.Code, issue.Message)
+		}
+	}
+}
