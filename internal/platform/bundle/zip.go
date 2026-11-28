@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"mcp-hosting/internal/platform/capabilities"
 	"mcp-hosting/internal/platform/dynamic/planner"
 	"mcp-hosting/internal/platform/dynamic/render"
 	"mcp-hosting/internal/platform/dynamic/routes"
@@ -457,10 +458,17 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	}
 	// Both template limits are enforced per entry, before a body is read, so
 	// nothing is left to check once the archive has been walked.
+	// The feature switch is enforced before any template is compiled: while
+	// dynamic pages are held, a bundle that declares backend.routes is refused
+	// with the same status the capability catalog reports, so an agent is never
+	// told the feature is available and then rejected (or worse, published).
+	if (routesSeen || len(templates) > 0) && !capabilities.DynamicPagesAvailable() {
+		addError("capability_unavailable", "backend/routes.json", capabilities.DynamicPagesHoldReason())
+	}
 	// Compile and AST-validate the whole template registry at deploy time so
 	// unsafe constructs are rejected before activation, never at the first
 	// request (FR-260, FR-270).
-	if len(templates) > 0 && len(report.Errors) == 0 {
+	if len(templates) > 0 && len(report.Errors) == 0 && capabilities.DynamicPagesAvailable() {
 		sources := make([]render.Source, 0, len(templates))
 		for _, tmpl := range templates {
 			sources = append(sources, render.Source{Path: tmpl.Path, Body: string(tmpl.Body)})

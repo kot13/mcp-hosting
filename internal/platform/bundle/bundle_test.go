@@ -266,6 +266,7 @@ func dynamicEntries() []struct {
 }
 
 func TestValidateDynamicBundle(t *testing.T) {
+	enableDynamicPages(t)
 	path := writeArchive(t, archiveBytes(t, dynamicEntries()))
 	report, plan, err := ValidateArchive(path, defaultLimits())
 	if err != nil {
@@ -293,6 +294,7 @@ func TestValidateDynamicBundle(t *testing.T) {
 }
 
 func TestValidateDynamicBundleNegative(t *testing.T) {
+	enableDynamicPages(t)
 	cases := map[string]struct {
 		transform func([]struct {
 			Name string

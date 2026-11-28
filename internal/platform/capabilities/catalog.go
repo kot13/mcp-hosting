@@ -133,12 +133,8 @@ func Default() Catalog {
 			{
 				ID:      "core.dynamic_pages",
 				Version: "1.0.0",
-				Status:  StatusPlanned,
-				Reason: "hold: merge of spec-010-dynamic-pages is blocked until the review is repeated. " +
-					"All 15 findings (9 P1, 6 P2) are fixed on the branch, but full interruption of a " +
-					"runaway render and the site write-lock behaviour of a pinned page read are open " +
-					"design decisions (ADR-0033 §3); creating bundles with backend.routes is not " +
-					"supported by this build yet",
+				Status:  DynamicPagesStatus,
+				Reason:  DynamicPagesHoldReason(),
 				Description: "Declarative collection-driven server-side rendering: dynamic routes (backend/routes.json), " +
 					"a restricted go-html-v1 template profile, bounded query resolution and a dynamic sitemap. " +
 					"The server never executes user code, SQL or arbitrary template engines.",

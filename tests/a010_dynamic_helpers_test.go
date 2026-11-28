@@ -81,6 +81,7 @@ func dynamicHelperBundle(t *testing.T, sitemap bool) []byte {
 
 func setupDynamicSite(t *testing.T, sitemap bool) dynamicSiteSetup {
 	t.Helper()
+	enableDynamicPages(t)
 	h := newHarnessWithOptions(t, app.Options{})
 	admin := h.bootstrapAdmin()
 	const slug = "helpers"

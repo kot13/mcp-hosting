@@ -18,6 +18,7 @@ type zipEntry = struct {
 // total was checked only after every template was already in memory, and
 // templates were excluded from MaxExtractedBytes and the compression ratio.
 func TestTemplateQuotasApplyBeforeReading(t *testing.T) {
+	enableDynamicPages(t)
 	const dynamicManifest = `{"schema_version":1,"name":"Quota","backend":{"routes":"backend/routes.json"}}`
 	const routes = `{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"a","path":"/a/","template":"pages/a.html"}]}`
 
@@ -103,6 +104,7 @@ func issueCodes(report *Report) []string {
 // used to validate cleanly and only fail (or silently disappear) at request
 // time.
 func TestDynamicRoutesMustBeSatisfiable(t *testing.T) {
+	enableDynamicPages(t)
 	const manifest = `{"schema_version":1,"name":"Routes","backend":{"routes":"backend/routes.json"}}`
 	const engine = `"template_engine":"go-html-v1",`
 
