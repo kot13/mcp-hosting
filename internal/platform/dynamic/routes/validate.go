@@ -447,16 +447,20 @@ func topoCheck(deps map[string][]string) string {
 	return ""
 }
 
-// sitemapGateUnsupported reports whether a route is served only when a required
-// one query matches, which the sitemap enumeration cannot evaluate: it lists the
+// sitemapGateUnsupported reports whether a route is served only when a one
+// query matches, which the sitemap enumeration cannot evaluate: it lists the
 // route unconditionally, so SSR would answer 404 for the advertised page.
+//
+// "Required" must match SSR exactly: a one query with no required field is
+// required by default (resolver.resolveOne returns 404 for it), so checking only
+// an explicit true leaves the mismatch open (review P1).
 func sitemapGateUnsupported(queries map[string]Query, source string) bool {
 	for name, query := range queries {
 		if name == source {
 			// The source query is mapped per record; it does not gate the page.
 			continue
 		}
-		if query.Mode == "one" && query.Required != nil && *query.Required {
+		if query.Mode == "one" && (query.Required == nil || *query.Required) {
 			return true
 		}
 	}
@@ -509,6 +513,22 @@ func (v *semanticValidator) validateSitemap(r *Route, queries map[string]Query, 
 	for _, p := range routeParams {
 		if _, covered := r.Sitemap.Params[p]; !covered {
 			v.errorf("invalid_sitemap_binding", prefix+".sitemap.params", "route parameter %q is not covered by sitemap params", p)
+		}
+	}
+	// The enumerator substitutes the sitemap params per record and evaluates
+	// literal filters only: it skips any other binding. A filter bound to a
+	// query parameter or to another query is therefore ignored at enumeration
+	// while SSR applies it, so the sitemap would list pages SSR answers 404 for
+	// (review P1). Only route bindings mapped through sitemap.params survive.
+	for field, filter := range src.Filter {
+		if !filter.IsBinding {
+			continue
+		}
+		paramName, ok := strings.CutPrefix(filter.Binding.From, "route.")
+		if !ok || paramName == "" || r.Sitemap.Params[paramName] != field {
+			v.errorf("invalid_sitemap_binding", prefix+".sitemap.query",
+				"filter %q is bound to %q, which the sitemap enumerator cannot evaluate; only route parameters mapped in sitemap.params are supported",
+				field, filter.Binding.From)
 		}
 	}
 	// Each mapping target must name a projected public field.

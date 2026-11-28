@@ -266,3 +266,90 @@ func TestSitemapRejectsLiteralRouteWithRequiredOne(t *testing.T) {
 	}
 	t.Fatalf("expected invalid_sitemap_binding, got %v", codes)
 }
+
+// Review P1: SSR treats a one query with no required field as required, so the
+// sitemap validator must too. Checking only an explicit true left the mismatch
+// open: the route is listed while SSR answers 404 when the record is absent.
+func TestSitemapRejectsImplicitlyRequiredOne(t *testing.T) {
+	doc := `{"schema_version":1,"template_engine":"go-html-v1","routes":[{
+		"name":"home","path":"/","template":"pages/home.html","sitemap":true,
+		"queries":{"featured":{"collection":"products","mode":"one",
+			"filter":{"slug":"hero"},"fields":["title"]}}
+	}]}`
+	_, issues := Parse([]byte(doc), 1<<20)
+	for _, issue := range issues {
+		if issue.Severity == "error" && issue.Code == "invalid_sitemap_binding" {
+			return
+		}
+	}
+	t.Fatalf("a one query without required was treated as optional, but SSR requires it: %+v", issues)
+}
+
+// An explicitly optional one does not gate the page, so the sitemap may list it.
+func TestSitemapAcceptsOptionalOne(t *testing.T) {
+	doc := `{"schema_version":1,"template_engine":"go-html-v1","routes":[{
+		"name":"home","path":"/","template":"pages/home.html","sitemap":true,
+		"queries":{"featured":{"collection":"products","mode":"one","required":false,
+			"filter":{"slug":"hero"},"fields":["title"]}}
+	}]}`
+	for _, issue := range func() []struct{ Code, Severity string } {
+		_, issues := Parse([]byte(doc), 1<<20)
+		out := make([]struct{ Code, Severity string }, 0, len(issues))
+		for _, i := range issues {
+			out = append(out, struct{ Code, Severity string }{i.Code, i.Severity})
+		}
+		return out
+	}() {
+		if issue.Severity == "error" {
+			t.Fatalf("an optional one query was rejected: %+v", issue)
+		}
+	}
+}
+
+// Review P1: the enumerator skips every filter binding except the route
+// parameters it substitutes per record. A source query filtered by a query
+// parameter therefore enumerates a different set than SSR serves, so the
+// declaration must be rejected instead of producing 404 URLs.
+func TestSitemapRejectsQueryBoundSourceFilter(t *testing.T) {
+	doc := `{"schema_version":1,"template_engine":"go-html-v1","routes":[{
+		"name":"product","path":"/products/{slug}/","template":"pages/product.html",
+		"query_parameters":{"flag":{"type":"string"}},
+		"queries":{"product":{"collection":"products","mode":"one","required":true,
+			"filter":{"slug":{"from":"route.slug"},"published":{"from":"query.flag"}},"fields":["slug"]}},
+		"sitemap":{"query":"product","params":{"slug":"slug"}}
+	}]}`
+	for _, issue := range issuesOrEmpty(t, doc) {
+		if issue.Code == "invalid_sitemap_binding" {
+			return
+		}
+	}
+	t.Fatal("a query-bound sitemap source filter was accepted")
+}
+
+// The supported form — a route parameter mapped through sitemap.params — stays
+// valid, which the canonical catalogue depends on.
+func TestSitemapAcceptsRouteBoundSourceFilter(t *testing.T) {
+	doc := `{"schema_version":1,"template_engine":"go-html-v1","routes":[{
+		"name":"product","path":"/products/{slug}/","template":"pages/product.html",
+		"queries":{"product":{"collection":"products","mode":"one","required":true,
+			"filter":{"slug":{"from":"route.slug"}},"fields":["slug"]}},
+		"sitemap":{"query":"product","params":{"slug":"slug"}}
+	}]}`
+	for _, issue := range issuesOrEmpty(t, doc) {
+		if issue.Severity == "error" {
+			t.Fatalf("the supported route-bound form was rejected: %s %s", issue.Code, issue.Message)
+		}
+	}
+}
+
+func issuesOrEmpty(t *testing.T, doc string) []struct2 {
+	t.Helper()
+	_, issues := Parse([]byte(doc), 1<<20)
+	out := make([]struct2, 0, len(issues))
+	for _, i := range issues {
+		out = append(out, struct2{Code: i.Code, Severity: i.Severity, Message: i.Message})
+	}
+	return out
+}
+
+type struct2 struct{ Code, Severity, Message string }
