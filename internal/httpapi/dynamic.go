@@ -65,7 +65,7 @@ func (e *dynamicRequestError) Error() string { return e.reason }
 
 // dynamicSiteFor lazily builds and caches the compiled dynamic state of a
 // release. It returns nil when the release is static (no routes).
-func (s *Server) dynamicSiteFor(release *deploy.Release) (*dynamicSite, error) {
+func (s *Server) dynamicSiteFor(ctx context.Context, release *deploy.Release) (*dynamicSite, error) {
 	if len(release.RoutesJSON) == 0 {
 		return nil, nil
 	}
@@ -81,7 +81,7 @@ func (s *Server) dynamicSiteFor(release *deploy.Release) (*dynamicSite, error) {
 	if cached, ok := s.dynamicCache.load(release.DeploymentID); ok {
 		return cached, nil
 	}
-	return s.dynamicCache.getOrBuild(release.DeploymentID, func() (*dynamicSite, error) {
+	return s.dynamicCache.getOrBuild(ctx, release.DeploymentID, func() (*dynamicSite, error) {
 		return s.buildDynamicSite(release)
 	})
 }
@@ -119,7 +119,7 @@ func (s *Server) serveDynamic(w http.ResponseWriter, r *http.Request, release *d
 	if len(release.RoutesJSON) == 0 {
 		return false // static release
 	}
-	site, err := s.dynamicSiteFor(release)
+	site, err := s.dynamicSiteFor(r.Context(), release)
 	if err != nil {
 		// A dynamic release that cannot be compiled must fail closed, never
 		// fall through to a misleading static 404 (FR-269/273).

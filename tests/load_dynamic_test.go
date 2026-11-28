@@ -18,6 +18,7 @@ import (
 
 	"mcp-hosting/internal/platform/app"
 	"mcp-hosting/internal/platform/capabilities"
+	"mcp-hosting/internal/platform/config"
 	"mcp-hosting/internal/platform/content"
 )
 
@@ -29,6 +30,9 @@ import (
 //
 //	LOAD_DYN_PRODUCTS=10000 LOAD_DYN_CATEGORIES=100 LOAD_DYN_CONCURRENCY=16 \
 //	LOAD_DYN_SECONDS=10 go test -tags load ./tests -run TestLoadDynamicPages -v
+//
+// The reference catalogue exceeds the default 10000-URL sitemap limit, so the
+// scenario sets DYNAMIC_SITEMAP_MAX_URLS to 20000 (override: LOAD_DYN_SITEMAP_URLS).
 func TestLoadDynamicPages(t *testing.T) {
 	// Dynamic pages are held by default; the load scenario opts in explicitly,
 	// like the functional dynamic tests (review P2).
@@ -39,7 +43,12 @@ func TestLoadDynamicPages(t *testing.T) {
 	seconds := envInt("LOAD_DYN_SECONDS", 10)
 	warmupSeconds := envInt("LOAD_DYN_WARMUP", 3)
 
-	h := newHarnessWithOptions(t, app.Options{})
+	// A010-17 requires the merged sitemap to hold the reference catalogue
+	// (10000 products + 100 categories), which exceeds the 10000 default: the
+	// scenario configures the limit the way an operator would.
+	h := newHarnessWithOptions(t, app.Options{}, func(c *config.Config) {
+		c.DynamicSitemapMaxURLs = envInt("LOAD_DYN_SITEMAP_URLS", 20000)
+	})
 	admin := h.bootstrapAdmin()
 
 	// Two tenants with the same dynamic bundle plus one attacking tenant.

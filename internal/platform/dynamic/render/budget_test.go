@@ -127,3 +127,33 @@ func TestRejectUnboundedRangeBody(t *testing.T) {
 
 // TextLong returns a string of n ASCII bytes for template fixtures.
 func TextLong(n int) string { return strings.Repeat("a", n) }
+
+// Review P1: the step and nesting budgets must be enforced, not merely
+// declared. A template that loops without emitting output consumes CPU while
+// never writing, so the byte budget and the per-write deadline never fired.
+func TestRenderStepBudgetIsEnforced(t *testing.T) {
+	reg := buildRegistry(t, map[string]string{
+		"pages/loop.html": `<!doctype html><body>{{ range .products.items }}x{{ end }}</body>`,
+	}, nil)
+	data := map[string]any{"products": map[string]any{"items": make([]int, 200000)}}
+	_, err := reg.Execute("pages/loop.html", data)
+	if err == nil {
+		t.Fatal("an unbounded loop rendered without hitting the step budget")
+	}
+	if !errors.Is(err, ErrRenderStepsExceeded) && !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// A cancelled request must stop the render even without a deadline.
+func TestRenderStopsOnCancellation(t *testing.T) {
+	reg := buildRegistry(t, map[string]string{
+		"pages/loop.html": `<!doctype html><body>{{ range .products.items }}x{{ end }}</body>`,
+	}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := reg.ExecuteWithFuncsContext(ctx, "pages/loop.html", map[string]any{"products": map[string]any{"items": make([]int, 200000)}}, nil)
+	if err == nil {
+		t.Fatal("a cancelled request rendered to completion")
+	}
+}

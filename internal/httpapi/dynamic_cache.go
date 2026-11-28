@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"container/list"
+	"context"
 	"sync"
 )
 
@@ -99,7 +100,7 @@ func (c *dynamicCacheStore) storeLocked(key string, site *dynamicSite) {
 // getOrBuild returns the cached release, building it at most once per key even
 // when several requests race on the first access. Builds run under a bounded
 // semaphore. A failed build is not cached.
-func (c *dynamicCacheStore) getOrBuild(key string, build func() (*dynamicSite, error)) (*dynamicSite, error) {
+func (c *dynamicCacheStore) getOrBuild(ctx context.Context, key string, build func() (*dynamicSite, error)) (*dynamicSite, error) {
 	c.mu.Lock()
 	if site, ok := c.loadLocked(key); ok {
 		c.mu.Unlock()
@@ -107,15 +108,26 @@ func (c *dynamicCacheStore) getOrBuild(key string, build func() (*dynamicSite, e
 	}
 	if call, ok := c.inflight[key]; ok {
 		c.mu.Unlock()
-		<-call.done
-		return call.site, call.err
+		// Waiting for another request's build must be cancellable: a first cold
+		// compile takes seconds, and a client that gave up should release its
+		// slot instead of blocking on it (review P1).
+		select {
+		case <-call.done:
+			return call.site, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	call := &buildCall{done: make(chan struct{})}
 	c.inflight[key] = call
 	c.mu.Unlock()
 
 	site, err := func() (*dynamicSite, error) {
-		c.sem <- struct{}{}
+		select {
+		case c.sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		defer func() { <-c.sem }()
 		return build()
 	}()

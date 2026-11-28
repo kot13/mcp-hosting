@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // F3: the compiled-template cache must be bounded, must compile a release once
@@ -37,7 +40,7 @@ func TestDynamicCacheCompilesOnce(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			site, err := c.getOrBuild("dep_same", func() (*dynamicSite, error) {
+			site, err := c.getOrBuild(context.Background(), "dep_same", func() (*dynamicSite, error) {
 				atomic.AddInt64(&builds, 1)
 				return &dynamicSite{}, nil
 			})
@@ -61,7 +64,7 @@ func TestDynamicCacheCapsConcurrentCompiles(t *testing.T) {
 	for i := 0; i < 24; i++ {
 		go func(i int) {
 			defer inner.Done()
-			_, _ = c.getOrBuild(fmt.Sprintf("dep_%d", i), func() (*dynamicSite, error) {
+			_, _ = c.getOrBuild(context.Background(), fmt.Sprintf("dep_%d", i), func() (*dynamicSite, error) {
 				cur := atomic.AddInt64(&inFlight, 1)
 				for {
 					p := atomic.LoadInt64(&peak)
@@ -83,14 +86,49 @@ func TestDynamicCacheCapsConcurrentCompiles(t *testing.T) {
 // F3: a failed compile is not cached, but it must not poison later requests.
 func TestDynamicCacheFailedBuildNotCached(t *testing.T) {
 	c := newDynamicCacheStore(4)
-	if _, err := c.getOrBuild("dep_bad", func() (*dynamicSite, error) { return nil, fmt.Errorf("boom") }); err == nil {
+	if _, err := c.getOrBuild(context.Background(), "dep_bad", func() (*dynamicSite, error) { return nil, fmt.Errorf("boom") }); err == nil {
 		t.Fatal("expected build error")
 	}
 	calls := 0
-	if _, err := c.getOrBuild("dep_bad", func() (*dynamicSite, error) { calls++; return &dynamicSite{}, nil }); err != nil {
+	if _, err := c.getOrBuild(context.Background(), "dep_bad", func() (*dynamicSite, error) { calls++; return &dynamicSite{}, nil }); err != nil {
 		t.Fatalf("retry after failure: %v", err)
 	}
 	if calls != 1 {
 		t.Fatalf("expected a single successful retry, got %d", calls)
 	}
+}
+
+// Review P1: waiting for another request's cold compile must respect the
+// request's cancellation. It used to block on the in-flight build regardless,
+// holding the goroutine and its connection for the whole compile.
+func TestColdCompileWaitIsCancellable(t *testing.T) {
+	c := newDynamicCacheStore(16)
+	release := make(chan struct{})
+	started := make(chan struct{})
+	go func() {
+		_, _ = c.getOrBuild(context.Background(), "dep_cold", func() (*dynamicSite, error) {
+			close(started)
+			<-release
+			return &dynamicSite{}, nil
+		})
+	}()
+	<-started
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.getOrBuild(ctx, "dep_cold", func() (*dynamicSite, error) { return &dynamicSite{}, nil })
+		done <- err
+	}()
+	// The waiter must abandon the wait when the request is cancelled.
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("waiter error = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a cancelled request kept waiting for the cold compile")
+	}
+	close(release)
 }

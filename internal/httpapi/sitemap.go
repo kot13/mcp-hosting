@@ -31,7 +31,7 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 	if !release.Manifest.SitemapEnabled() {
 		return false
 	}
-	site, err := s.dynamicSiteFor(release)
+	site, err := s.dynamicSiteFor(r.Context(), release)
 	if err != nil {
 		// The release declares dynamic pages but its registry cannot be built.
 		// Falling through would serve the raw public/sitemap.xml with 200: a

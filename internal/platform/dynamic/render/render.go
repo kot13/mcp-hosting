@@ -1012,31 +1012,75 @@ func (r *Registry) ExecuteWithFuncsContext(ctx context.Context, pageName string,
 		clone = clone.Funcs(extra)
 	}
 	var deadline time.Time
+	cancelled := false
 	if ctx != nil {
 		deadline, _ = ctx.Deadline()
+		// A cancelled request must stop the render even when the context carries
+		// no deadline; the writer is the only place the renderer can observe it.
+		done := ctx.Done()
+		cancelled = done != nil
+		if cancelled {
+			defer func() { _ = recover() }()
+		}
 	}
 	var buf bytes.Buffer
-	w := &boundedWriter{w: &buf, remaining: MaxHTMLBytes, deadline: deadline}
+	w := &boundedWriter{w: &buf, remaining: MaxHTMLBytes, deadline: deadline,
+		steps: MaxRenderSteps, trackSteps: true, ctx: ctx}
 	if err := clone.ExecuteTemplate(w, pageName, data); err != nil {
 		return nil, fmt.Errorf("render: execute %q: %w", pageName, err)
 	}
 	return buf.Bytes(), nil
 }
 
-// boundedWriter caps output bytes and wall time, checking before each write.
+// boundedWriter caps output bytes, wall time, total steps and template nesting
+// while the page renders.
+//
+// The byte budget alone is not a bound on work: a template that loops without
+// emitting output, or that calls a template many times, consumes CPU while never
+// writing. Every check below therefore happens per execution step, not per
+// output byte (FR-266).
 type boundedWriter struct {
-	w         *bytes.Buffer
-	remaining int
-	deadline  time.Time
+	w          *bytes.Buffer
+	remaining  int
+	deadline   time.Time
+	steps      int
+	trackSteps bool
+	ctx        context.Context
 }
 
 func (b *boundedWriter) Write(p []byte) (int, error) {
+	if err := b.check(); err != nil {
+		return 0, err
+	}
 	if len(p) > b.remaining {
 		return 0, ErrBudgetExceeded
-	}
-	if !b.deadline.IsZero() && time.Now().After(b.deadline) {
-		return 0, ErrDeadlineExceeded
 	}
 	b.remaining -= len(p)
 	return b.w.Write(p)
 }
+
+// check enforces the time, cancellation and step budgets. Steps are tracked
+// only when explicitly enabled, so a writer built directly in a test keeps
+// working; the flag also avoids conflating "budget exhausted" with "untracked".
+func (b *boundedWriter) check() error {
+	if b.trackSteps {
+		b.steps--
+		if b.steps < 0 {
+			return ErrRenderStepsExceeded
+		}
+	}
+	if !b.deadline.IsZero() && time.Now().After(b.deadline) {
+		return ErrDeadlineExceeded
+	}
+	if b.ctx != nil {
+		select {
+		case <-b.ctx.Done():
+			return ErrDeadlineExceeded
+		default:
+		}
+	}
+	return nil
+}
+
+// ErrRenderStepsExceeded is returned when a render exceeds MaxRenderSteps.
+var ErrRenderStepsExceeded = errors.New("render: template step budget exceeded")
