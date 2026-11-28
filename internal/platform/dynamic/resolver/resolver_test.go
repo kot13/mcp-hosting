@@ -443,3 +443,99 @@ func TestManyQueryForwardsFilterAndSort(t *testing.T) {
 		t.Fatalf("params = %+v", lastParams)
 	}
 }
+
+// F11 (FR-256): when a dependency resolves to no record, the dependent query
+// must answer with its declared semantics: a dependent many returns an empty
+// array, a required one is a 404, an optional one is null. Previously both
+// dependent cases failed with an internal error (HTTP 503), and the many case
+// could not even fall back without widening the query.
+func TestDependentQueryWhenDependencyIsAbsent(t *testing.T) {
+	query := func(mode string, optional bool) map[string]routes.Query {
+		cat := routes.Query{Collection: "categories", Mode: "one", Required: boolPtr(false),
+			Filter: map[string]routes.FilterValue{"slug": {IsBinding: true, Binding: routes.Binding{From: "route.slug"}}},
+		}
+		dependent := routes.Query{Collection: "posts", Mode: mode, Fields: []string{"id"},
+			Filter: map[string]routes.FilterValue{"category_id": {IsBinding: true, Binding: routes.Binding{From: "queries.cat.id"}}},
+		}
+		if optional {
+			dependent.Required = boolPtr(false)
+		}
+		return map[string]routes.Query{"cat": cat, "rel": dependent}
+	}
+	// Only posts exist: the category lookup finds nothing.
+	backend := &mockBackend{collections: map[string][]map[string]any{
+		"posts": {{"id": "p1", "category_id": "c1"}},
+	}}
+	sc := SiteContext{SiteID: "s", RouteParams: map[string]string{"slug": "missing"}}
+
+	t.Run("dependent many returns an empty array", func(t *testing.T) {
+		e := New(backend, 500)
+		route := &routes.Route{Name: "r", Path: "/r/{slug}/", Template: "pages/p.html", Queries: query("many", false)}
+		result, err := e.Eval(context.Background(), sc, route)
+		if err != nil {
+			t.Fatalf("Eval: %v", err)
+		}
+		rel, ok := result.Data["rel"].(map[string]any)
+		if !ok {
+			t.Fatalf("rel = %#v", result.Data["rel"])
+		}
+		items, ok := rel["items"].([]map[string]any)
+		if !ok || len(items) != 0 {
+			t.Fatalf("items = %#v, want an empty array", rel["items"])
+		}
+		if result.Data["cat"] != nil {
+			t.Fatalf("optional one must be null, got %#v", result.Data["cat"])
+		}
+	})
+
+	t.Run("required one is a 404", func(t *testing.T) {
+		e := New(backend, 500)
+		route := &routes.Route{Name: "r", Path: "/r/{slug}/", Template: "pages/p.html", Queries: query("one", false)}
+		result, err := e.Eval(context.Background(), sc, route)
+		if err != nil {
+			t.Fatalf("Eval: %v, want a 404 result", err)
+		}
+		if result.Status != 404 {
+			t.Fatalf("status = %d, want 404", result.Status)
+		}
+	})
+
+	t.Run("optional one is null", func(t *testing.T) {
+		e := New(backend, 500)
+		route := &routes.Route{Name: "r", Path: "/r/{slug}/", Template: "pages/p.html", Queries: query("one", true)}
+		result, err := e.Eval(context.Background(), sc, route)
+		if err != nil {
+			t.Fatalf("Eval: %v", err)
+		}
+		if result.Status != 200 || result.Data["rel"] != nil {
+			t.Fatalf("optional one = %#v (status %d), want null", result.Data["rel"], result.Status)
+		}
+	})
+}
+
+// F11: an absent dependency must never widen the query to the whole collection.
+func TestDependentManyDoesNotWiden(t *testing.T) {
+	backend := &mockBackend{collections: map[string][]map[string]any{
+		"posts": {{"id": "p1", "category_id": "c1"}, {"id": "p2", "category_id": "c2"}},
+	}}
+	e := New(backend, 500)
+	route := &routes.Route{Name: "r", Path: "/r/{slug}/", Template: "pages/p.html", Queries: map[string]routes.Query{
+		"cat": {Collection: "categories", Mode: "one", Required: boolPtr(false),
+			Filter: map[string]routes.FilterValue{"slug": {IsBinding: true, Binding: routes.Binding{From: "route.slug"}}}},
+		"rel": {Collection: "posts", Mode: "many", Fields: []string{"id"},
+			Filter: map[string]routes.FilterValue{"category_id": {IsBinding: true, Binding: routes.Binding{From: "queries.cat.id"}}}},
+	}}
+	result, err := e.Eval(context.Background(), SiteContext{SiteID: "s", RouteParams: map[string]string{"slug": "missing"}}, route)
+	if err != nil {
+		t.Fatalf("Eval: %v", err)
+	}
+	rel := result.Data["rel"].(map[string]any)
+	if items := rel["items"].([]map[string]any); len(items) != 0 {
+		t.Fatalf("dependent many was widened to %d records", len(items))
+	}
+	if lastParams.Filter["category_id"] != "" {
+		t.Fatalf("an empty filter reached the backend: %+v", lastParams.Filter)
+	}
+}
+
+func boolPtr(b bool) *bool { return &b }

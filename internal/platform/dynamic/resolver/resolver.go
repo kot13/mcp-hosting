@@ -278,6 +278,10 @@ func (e *Evaluator) Eval(ctx context.Context, sc SiteContext, route *routes.Rout
 						return Result{Status: 404, NotFound: "required record not found"}, nil
 					}
 					data[alias] = nil
+					// Record the absent optional result so a dependent query can
+					// tell "dependency resolved to null" from "alias never
+					// examined" (FR-256).
+					resolved[alias] = nil
 					continue
 				}
 				return Result{}, err
@@ -341,8 +345,13 @@ func (e *Evaluator) resolveOne(ctx context.Context, sc SiteContext, route *route
 			return nil, err
 		}
 		if !present {
-			// A required binding for a unique one lookup must never be dropped.
 			if fv.IsBinding && !fv.Binding.Optional {
+				// The dependency resolved to no record (an optional one query
+				// returned null): this lookup cannot match anything, so the
+				// required one is a 404, not a malformed request (FR-256).
+				if dependentOnMissingQuery(fv) {
+					return nil, ErrNotFound
+				}
 				return nil, ErrBadRequest
 			}
 			continue
@@ -380,6 +389,12 @@ func (e *Evaluator) resolveMany(ctx context.Context, sc SiteContext, route *rout
 			return nil, err
 		}
 		if !present {
+			// A missing dependency must not broaden the query: an empty filter
+			// would return the whole collection. FR-256: a dependent many
+			// returns an empty array when its dependency is absent.
+			if dependentOnMissingQuery(fv) {
+				return emptyManyPage(), nil
+			}
 			// A missing optional binding must not broaden the query; a missing
 			// required binding is an error (validated by the router too).
 			if fv.IsBinding && !fv.Binding.Optional {
@@ -461,6 +476,32 @@ func (e *Evaluator) resolveMany(ctx context.Context, sc SiteContext, route *rout
 type manyPage struct {
 	Items      []map[string]any
 	Pagination map[string]any
+}
+
+// dependentOnMissingQuery reports whether a filter value is bound to a
+// queries.<alias>.<field> whose one query resolved to no record. Such a
+// binding can never produce a value, and the dependent query must answer
+// empty/null rather than widen (FR-256).
+func dependentOnMissingQuery(fv routes.FilterValue) bool {
+	if !fv.IsBinding {
+		return false
+	}
+	return strings.HasPrefix(fv.Binding.From, "queries.")
+}
+
+// emptyManyPage is the result of a many query whose dependency is absent: an
+// empty array with pagination metadata, never null and never an unfiltered
+// read.
+func emptyManyPage() *manyPage {
+	return &manyPage{
+		Items: []map[string]any{},
+		Pagination: map[string]any{
+			"page":         int64(1),
+			"page_size":    int64(0),
+			"has_next":     false,
+			"has_previous": false,
+		},
+	}
 }
 
 // bindFilter converts a filter value (literal or binding) to its string form
