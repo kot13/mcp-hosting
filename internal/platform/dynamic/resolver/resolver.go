@@ -103,6 +103,19 @@ const MaxBackendLimit = 100
 // public Data API offset window so a request outside it is a 400, not 503.
 const MaxPageOffset = 10000
 
+// pageWithinWindow reports whether page can be requested: its offset must stay
+// inside MaxPageOffset. The check is done before any multiplication so it can
+// never overflow.
+func pageWithinWindow(page, pageSize int64) bool {
+	if page < 1 {
+		return false
+	}
+	if pageSize <= 0 {
+		return true
+	}
+	return page-1 <= MaxPageOffset/pageSize
+}
+
 // ErrSitemapLimitExceeded signals the sitemap enumeration reached its bounded
 // budget without terminating (FR-277): the caller must return 503, never a
 // partial 200.
@@ -462,7 +475,7 @@ func (e *Evaluator) resolveMany(ctx context.Context, sc SiteContext, route *rout
 	// Reject a page whose offset leaves the supported window before computing
 	// it, so the multiplication cannot overflow and the client gets a 400
 	// instead of a storage error (F12).
-	if pageSize > 0 && page-1 > MaxPageOffset/int64(pageSize) {
+	if !pageWithinWindow(page, int64(pageSize)) {
 		return nil, ErrBadRequest
 	}
 	offset := (page - 1) * int64(pageSize)
@@ -496,6 +509,11 @@ func (e *Evaluator) resolveMany(ctx context.Context, sc SiteContext, route *rout
 		}
 		items = pageResp.Items
 		hasNext = pageResp.HasMore
+	}
+	// Never advertise a next page the request could not ask for: page+1 must
+	// stay inside the offset window, otherwise the "Next" link leads to a 400.
+	if hasNext && !pageWithinWindow(page+1, int64(pageSize)) {
+		hasNext = false
 	}
 	if page > 1 && len(items) == 0 {
 		return nil, ErrNotFound // an empty page beyond the first is a 404

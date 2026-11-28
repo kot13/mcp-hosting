@@ -614,3 +614,45 @@ func TestSitemapBudgetIsSharedAcrossRoutes(t *testing.T) {
 func templateWithName(doc, name string) string {
 	return strings.ReplaceAll(doc, "NAME", name)
 }
+
+// Review P2-6: "Next" must never point at a page the resolver would reject.
+// The last page inside the offset window must report has_next = false.
+func TestLastPageInWindowDoesNotOfferNext(t *testing.T) {
+	// Make the backend expand its limit ceiling so the "page_size at the cap"
+	// branch (which trusts the backend's own has_more) is exercised.
+	var records []map[string]any
+	for i := 0; i < MaxBackendLimit+5; i++ {
+		records = append(records, map[string]any{"id": "p", "title": "t"})
+	}
+	backend := &mockBackend{collections: map[string][]map[string]any{"products": records}}
+	e := New(backend, 500)
+	pageSize := int64(MaxBackendLimit) // lookahead > cap, so has_next = backend HasMore
+	route := &routes.Route{Name: "catalog", Path: "/catalog/", Template: "pages/c.html",
+		Queries: map[string]routes.Query{
+			"products": {Collection: "products", Mode: "many", Fields: []string{"id"},
+				Pagination: &routes.Pagination{Type: "page", PageSize: int(pageSize), Parameter: "page"}},
+		}}
+	maxPage := int64(MaxPageOffset/pageSize) + 1 // the furthest page the window allows
+	// Fill the collection so the pages in question actually carry records.
+	records = records[:0]
+	for i := 0; i < int(maxPage*pageSize)+1; i++ {
+		records = append(records, map[string]any{"id": "p", "title": "t"})
+	}
+	backend.collections["products"] = records
+
+	sc := SiteContext{SiteID: "s", QueryParams: map[string]QueryValue{"page": {Present: true, Value: maxPage}}}
+	result, err := e.Eval(context.Background(), sc, route)
+	if err != nil {
+		t.Fatalf("Eval: %v", err)
+	}
+	page := result.Data["products"].(map[string]any)["pagination"].(map[string]any)
+	if page["has_next"] != false {
+		t.Fatalf("last page in window offers next: %+v", page)
+	}
+	// One page further is a bad request, which is exactly why the link must not
+	// be offered.
+	sc.QueryParams["page"] = QueryValue{Present: true, Value: maxPage + 1}
+	if _, err := e.Eval(context.Background(), sc, route); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("page beyond window err = %v, want ErrBadRequest", err)
+	}
+}
