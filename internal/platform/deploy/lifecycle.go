@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"mcp-hosting/internal/platform/capabilities"
 	"os"
 	"path/filepath"
 
@@ -14,6 +15,21 @@ type RecoveryReport struct {
 	Failed              int
 	Repaired            int
 	SitesWithoutRelease int
+}
+
+// activatable reports whether a release may be selected as the site's active
+// release. Integrity is not enough: a dynamic release whose capability is
+// switched off would answer 503 for its pages, so recovery must prefer a
+// release that can actually be served (review P1).
+func (s *Service) activatable(dep model.Deployment) bool {
+	routesJSON, err := s.releaseRoutes(dep)
+	if err != nil {
+		return false
+	}
+	if len(routesJSON) == 0 {
+		return true
+	}
+	return capabilities.DynamicPagesAvailable()
 }
 
 // CleanupReport summarizes garbage collection.
@@ -118,7 +134,8 @@ func (s *Service) Recover(ctx context.Context) (RecoveryReport, error) {
 
 		if site.PreviousDeploymentID != "" {
 			previous, previousErr := s.store.GetDeploymentByID(ctx, site.PreviousDeploymentID)
-			if previousErr == nil && previous.SiteID == site.ID && materialized(previous.State) && s.verifyRelease(previous) == nil {
+			if previousErr == nil && previous.SiteID == site.ID && materialized(previous.State) &&
+				s.verifyRelease(previous) == nil && s.activatable(previous) {
 				if err := s.store.PatchSiteReleasePointers(ctx, site.ID, previous.ID, "", now); err == nil {
 					if depErr == nil {
 						_ = s.store.MarkFailed(ctx, dep.ID, dep.State, "release_corrupted",

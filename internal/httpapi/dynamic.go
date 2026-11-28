@@ -203,6 +203,7 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 	// moment the data is read: the renderer and the response never hold a
 	// connection or keep the read transaction open.
 	evaluator := resolver.NewWithLimits(backend, limits.MaxRows, int64(s.deps.Config.DataMaxOffset))
+	evaluator.SetBackendLimit(s.deps.Config.DataMaxLimit)
 	result, err := func() (resolver.Result, error) {
 		return evaluator.Eval(ctx, siteCtx, &cr.Route)
 	}()

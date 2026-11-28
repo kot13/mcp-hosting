@@ -50,6 +50,10 @@ var (
 	ErrUnsafeTemplate = errors.New("render: template uses a disallowed construct")
 	// ErrBudgetExceeded is returned when a template exceeds the work budget.
 	ErrBudgetExceeded = errors.New("render: template exceeds the render budget")
+	// ErrMissingData marks a helper error caused by a value the template's data
+	// does not have (a nil record field). It is what entry-point verification
+	// forgives: the defect, if any, is in the data, not the template.
+	ErrMissingData = errors.New("render: template data is missing")
 	// ErrDeadlineExceeded is returned when a render passes its wall-clock
 	// budget (FR-267).
 	ErrDeadlineExceeded = errors.New("render: template exceeded the render deadline")
@@ -694,8 +698,12 @@ func BaseFuncMap() template.FuncMap {
 		// render that somehow runs without the context map fails closed.
 		"mediaURL": func(any) string { return "" },
 		"assetURL": func(any) string { return "" },
-		"url":      func(string, ...any) (string, error) { return "", errors.New("render: url requires request context") },
-		"pageURL":  func(any, any) (string, error) { return "", errors.New("render: pageURL requires request context") },
+		"url": func(string, ...any) (string, error) {
+			return "", fmt.Errorf("%w: url requires request context", ErrMissingData)
+		},
+		"pageURL": func(any, any) (string, error) {
+			return "", fmt.Errorf("%w: pageURL requires request context", ErrMissingData)
+		},
 	}
 }
 
@@ -953,16 +961,20 @@ func verificationData() map[string]any {
 	}
 }
 
-// isDataDependentError reports whether an execution error comes from the empty
-// synthetic context rather than from the template structure.
+// isDataDependentError reports whether an execution error is caused by the
+// empty synthetic context rather than by the template itself.
+//
+// The distinction matters: `money` on an absent price is exactly what the
+// synthetic context produces, while {{ url "typo-route" }} is an unconditional
+// defect the author must fix. Everything else is treated as a page defect, so
+// the check errs towards reporting rather than towards silence.
 func isDataDependentError(err error) bool {
-	msg := err.Error()
-	for _, marker := range []string{"error calling", "requires request context", "nil pointer", "invalid memory address"} {
-		if strings.Contains(msg, marker) {
-			return true
-		}
+	if errors.Is(err, ErrMissingData) {
+		return true
 	}
-	return false
+	msg := err.Error()
+	// A nil dereference in a helper over missing values.
+	return strings.Contains(msg, "nil pointer") || strings.Contains(msg, "invalid memory address")
 }
 
 // Execute renders a page to a bounded buffer using the base (request-neutral)

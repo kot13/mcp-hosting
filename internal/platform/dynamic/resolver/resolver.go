@@ -95,6 +95,26 @@ var ErrNotFound = errors.New("resolver: not found")
 // ErrBadRequest is returned when a declared query parameter is missing/invalid.
 var ErrBadRequest = errors.New("resolver: invalid request")
 
+// pageParameterMax returns the declared maximum of the pagination parameter.
+func pageParameterMax(route *routes.Route, parameter string) (int64, bool) {
+	if route == nil || parameter == "" {
+		return 0, false
+	}
+	param, ok := route.QueryParameters[parameter]
+	if !ok || param.Max == nil {
+		return 0, false
+	}
+	return *param.Max, true
+}
+
+// maxLimit is the backend's configured maximum list limit.
+func (e *Evaluator) maxLimit() int {
+	if e.backendLimit > 0 {
+		return e.backendLimit
+	}
+	return MaxBackendLimit
+}
+
 // MaxBackendLimit is the highest per-query limit the public Data API accepts
 // (DATA_MAX_LIMIT default). The resolver must never request more than this.
 const MaxBackendLimit = 100
@@ -267,6 +287,8 @@ type Evaluator struct {
 	backend ReadBackend
 	// maxRows bounds the total materialized rows across all queries of a page.
 	maxRows int
+	// backendLimit is the operator's public list limit (DATA_MAX_LIMIT).
+	backendLimit int
 	// maxOffset is the operator's public offset window. Navigation must use it,
 	// not the built-in default, or "Next" can point past what the backend
 	// accepts when DATA_MAX_OFFSET is configured lower (review P2).
@@ -278,7 +300,8 @@ func New(backend ReadBackend, maxRows int) *Evaluator {
 	return NewWithLimits(backend, maxRows, MaxPageOffset)
 }
 
-// NewWithLimits creates an evaluator with the operator's effective limits.
+// NewWithLimits creates an evaluator with the operator's effective offset
+// window; the list limit keeps the documented default until SetBackendLimit.
 func NewWithLimits(backend ReadBackend, maxRows int, maxOffset int64) *Evaluator {
 	if maxRows <= 0 {
 		maxRows = 500
@@ -286,7 +309,15 @@ func NewWithLimits(backend ReadBackend, maxRows int, maxOffset int64) *Evaluator
 	if maxOffset <= 0 {
 		maxOffset = MaxPageOffset
 	}
-	return &Evaluator{backend: backend, maxRows: maxRows, maxOffset: maxOffset}
+	return &Evaluator{backend: backend, maxRows: maxRows, maxOffset: maxOffset, backendLimit: MaxBackendLimit}
+}
+
+// SetBackendLimit sets the operator's configured public list limit, which
+// bounds the lookahead request.
+func (e *Evaluator) SetBackendLimit(limit int) {
+	if limit > 0 {
+		e.backendLimit = limit
+	}
 }
 
 // siteContextKey builds the reserved .site map.
@@ -495,14 +526,20 @@ func (e *Evaluator) resolveMany(ctx context.Context, sc SiteContext, route *rout
 		return nil, ErrBadRequest
 	}
 
+	// The declared page parameter may cap the page itself; a page beyond its max
+	// is out of range even when the offset window would allow it (review P2).
+	if max, ok := pageParameterMax(route, parameter); ok && page > max {
+		return nil, ErrBadRequest
+	}
+
 	// Lookahead one row to detect the next page. The backend caps the limit at
-	// its configured maximum (DATA_MAX_LIMIT, default 100); when page_size is
-	// already at that cap we must not request page_size+1, so has_next falls
-	// back to the backend's own truncation signal.
+	// its configured maximum; when page_size is already at that cap we must not
+	// request page_size+1, so has_next falls back to the backend's own
+	// truncation signal. The cap is the operator's data limit, not a constant.
 	lookahead := pageSize + 1
 	hasNext := false
 	items := []map[string]any(nil)
-	if lookahead <= MaxBackendLimit {
+	if lookahead <= e.maxLimit() {
 		pageResp, err := e.backend.List(ctx, sc.SiteID, q.Collection,
 			ListParams{Filter: filters, Sort: q.Sort, Limit: lookahead, Offset: int(offset), Fields: q.Fields})
 		if err != nil {
@@ -526,6 +563,11 @@ func (e *Evaluator) resolveMany(ctx context.Context, sc SiteContext, route *rout
 	// stay inside the offset window, otherwise the "Next" link leads to a 400.
 	if hasNext && !pageWithinWindow(page+1, int64(pageSize), e.maxOffset) {
 		hasNext = false
+	}
+	if hasNext {
+		if max, ok := pageParameterMax(route, parameter); ok && page+1 > max {
+			hasNext = false
+		}
 	}
 	if page > 1 && len(items) == 0 {
 		return nil, ErrNotFound // an empty page beyond the first is a 404

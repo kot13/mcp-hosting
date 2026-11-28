@@ -690,3 +690,34 @@ func TestNavigationHonoursConfiguredOffsetWindow(t *testing.T) {
 		t.Fatalf("page beyond the configured window: %v, want ErrBadRequest", err)
 	}
 }
+
+// Review P2: the declared page parameter may cap the page itself, and the
+// lookahead must respect the operator's list limit rather than a constant.
+func TestPaginationHonoursPageParameterMax(t *testing.T) {
+	maxPage := int64(3)
+	var records []map[string]any
+	for i := 0; i < 10*60; i++ {
+		records = append(records, map[string]any{"id": "p", "title": "t"})
+	}
+	backend := &mockBackend{collections: map[string][]map[string]any{"products": records}}
+	e := New(backend, 500)
+	route := &routes.Route{Name: "catalog", Path: "/catalog/", Template: "pages/c.html",
+		QueryParameters: map[string]routes.QueryParameter{"page": {Type: "integer", Max: &maxPage}},
+		Queries: map[string]routes.Query{
+			"products": {Collection: "products", Mode: "many", Fields: []string{"id"},
+				Pagination: &routes.Pagination{Type: "page", PageSize: 20, Parameter: "page"}},
+		}}
+	sc := SiteContext{SiteID: "s", QueryParams: map[string]QueryValue{"page": {Present: true, Value: int64(3)}}}
+	result, err := e.Eval(context.Background(), sc, route)
+	if err != nil {
+		t.Fatalf("page 3: %v", err)
+	}
+	pagination := result.Data["products"].(map[string]any)["pagination"].(map[string]any)
+	if pagination["has_next"] != false {
+		t.Fatalf("next offered beyond the declared page max: %+v", pagination)
+	}
+	sc.QueryParams["page"] = QueryValue{Present: true, Value: int64(4)}
+	if _, err := e.Eval(context.Background(), sc, route); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("page beyond the declared max: %v, want ErrBadRequest", err)
+	}
+}

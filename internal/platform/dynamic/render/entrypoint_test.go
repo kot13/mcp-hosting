@@ -39,11 +39,19 @@ func TestVerifyPageAllowsHelpers(t *testing.T) {
 	if err := reg.VerifyPage("pages/absent.html", helpers); err == nil {
 		t.Fatal("an unknown page must be rejected")
 	}
-	// A helper call that is structurally wrong (unknown route) is not masked.
+	// An unconditional defect (an unknown route name) is a page defect, not a
+	// data problem: it must be reported, not swallowed (review P2).
 	bad := buildRegistry(t, map[string]string{
 		"pages/c.html": `<!doctype html><body><a href="{{ url "missing-route" }}">x</a></body>`,
 	}, nil)
-	if err := bad.VerifyPage("pages/c.html", helpers); err != nil {
-		t.Fatalf("a missing route is a data problem, not a page defect: %v", err)
+	if err := bad.VerifyPage("pages/c.html", helpers); err == nil {
+		t.Fatal("a reference to an unknown route must be rejected")
+	}
+	// A data-dependent helper failure (money on an absent value) is forgiven.
+	forgiving := buildRegistry(t, map[string]string{
+		"pages/d.html": `<!doctype html><body>{{ money .product.price_minor "RUB" }}</body>`,
+	}, nil)
+	if err := forgiving.VerifyPage("pages/d.html", helpers); err != nil {
+		t.Fatalf("an absent record value is not a page defect: %v", err)
 	}
 }

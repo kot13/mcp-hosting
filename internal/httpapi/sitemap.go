@@ -82,6 +82,7 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 	// success path still closes the session before building XML.
 	defer closeBackend()
 	evaluator := resolver.NewWithLimits(backend, limits.SitemapMaxURLs, int64(s.deps.Config.DataMaxOffset))
+	evaluator.SetBackendLimit(s.deps.Config.DataMaxLimit)
 
 	// One budget for the whole document (FR-277): every route, and the static
 	// and literal entries charged below, draw from it.

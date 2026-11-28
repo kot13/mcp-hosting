@@ -2,6 +2,8 @@ package tests
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -96,5 +98,64 @@ func TestActiveDynamicReleaseIsNotServedWhileOnHold(t *testing.T) {
 	// Static content of the same release keeps working.
 	if static := setup.h.publicGet(setup.slug, "/about/"); static.Status != http.StatusOK {
 		t.Fatalf("static page after hold: %d", static.Status)
+	}
+}
+
+// Review P1: startup recovery must not select a dynamic previous release while
+// the capability is held. It chose by state and integrity only, so a site could
+// be pointed at a release whose pages answer 503, with no static fallback.
+func TestRecoveryDoesNotSelectDynamicReleaseUnderHold(t *testing.T) {
+	enableDynamicPages(t)
+	h := newHarnessWithOptions(t, app.Options{})
+	admin := h.bootstrapAdmin()
+	const slug = "recovery-hold"
+	siteID := h.newSite(admin, "Recovery Hold", slug)
+
+	// First release: dynamic. Second: static (so it becomes active and the
+	// dynamic one becomes "previous").
+	dynamicID := h.prepareAndUpload(admin, siteID, dynamicHelperBundle(t, false))
+	if validated := h.validateDeployment(admin, siteID, dynamicID); validated.Status != http.StatusOK {
+		t.Fatalf("validate dynamic: %s", validated)
+	}
+	if published := h.publishDeployment(admin, siteID, dynamicID, ""); published.Status != http.StatusOK {
+		t.Fatalf("publish dynamic: %s", published)
+	}
+	// A static release cannot be published to a site whose manifest carries a
+	// backend declaration; use a plain fixture instead.
+	h.deployBundle(admin, siteID, zipFixture(t, "plain"))
+
+	var active, previous string
+	if err := h.cfgStore().QueryRowContext(t.Context(),
+		`SELECT COALESCE(active_deployment_id,''), COALESCE(previous_deployment_id,'') FROM sites WHERE id = ?`, siteID).
+		Scan(&active, &previous); err != nil {
+		t.Fatal(err)
+	}
+	if previous != dynamicID {
+		t.Skipf("fixture did not produce a dynamic previous release (previous=%q dynamic=%q)", previous, dynamicID)
+	}
+
+	// Break the active release on disk so recovery repairs it.
+	var publicPath string
+	if err := h.cfgStore().QueryRowContext(t.Context(),
+		`SELECT public_path FROM deployments WHERE id = ?`, active).Scan(&publicPath); err != nil {
+		t.Fatal(err)
+	}
+	indexPath := filepath.Join(h.cfg.DataDir, "sites", siteID, filepath.Dir(filepath.FromSlash(publicPath)), "files.json")
+	if err := os.WriteFile(indexPath, []byte(`{"version":1,"files":{}}`), 0o640); err != nil {
+		t.Fatalf("break index: %v", err)
+	}
+
+	// With the capability held, recovery must not fall back to the dynamic
+	// release.
+	capabilities.DynamicPagesStatus = capabilities.StatusPlanned
+	h.restart()
+
+	var repaired string
+	if err := h.cfgStore().QueryRowContext(t.Context(),
+		`SELECT COALESCE(active_deployment_id,'') FROM sites WHERE id = ?`, siteID).Scan(&repaired); err != nil {
+		t.Fatal(err)
+	}
+	if repaired == dynamicID {
+		t.Fatal("recovery activated a dynamic release while the capability is held")
 	}
 }

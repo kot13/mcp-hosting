@@ -295,7 +295,7 @@ func (h *HelperContext) FuncMap() map[string]any {
 func money(minor any, currency any) (string, error) {
 	amount, ok := toInt64Any(minor)
 	if !ok {
-		return "", errors.New("render: money requires an integer minor amount")
+		return "", fmt.Errorf("%w: money requires an integer minor amount", ErrMissingData)
 	}
 	code, ok := currency.(string)
 	if !ok {
@@ -352,7 +352,7 @@ func number(v any) (string, error) {
 		body := strings.TrimPrefix(t, "-")
 		whole, frac, hasFrac := strings.Cut(body, ".")
 		if !isDigits(whole) || (hasFrac && !isDigits(frac)) {
-			return "", errors.New("render: number requires an integer or decimal string")
+			return "", fmt.Errorf("%w: number requires an integer or decimal string", ErrMissingData)
 		}
 		out := groupThousands(whole)
 		if hasFrac {
@@ -363,7 +363,7 @@ func number(v any) (string, error) {
 		}
 		return out, nil
 	default:
-		return "", errors.New("render: number requires an integer or decimal string")
+		return "", fmt.Errorf("%w: number requires an integer or decimal string", ErrMissingData)
 	}
 }
 
