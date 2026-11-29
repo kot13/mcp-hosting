@@ -467,6 +467,36 @@ func sitemapGateUnsupported(queries map[string]Query, source string) bool {
 	return false
 }
 
+// validateSitemapQueryParameters rejects a listed route whose SSR resolution
+// needs a query parameter that the URL cannot carry. source is the sitemap
+// source query when the route uses the object form, or "" for boolean true; the
+// source query is resolved per record and does not gate the listed page.
+func (v *semanticValidator) validateSitemapQueryParameters(r *Route, queries map[string]Query, source, prefix string) {
+	for alias, q := range queries {
+		if alias == source {
+			continue
+		}
+		for _, fv := range q.Filter {
+			if !fv.IsBinding || fv.Binding.Optional {
+				continue
+			}
+			name, ok := strings.CutPrefix(fv.Binding.From, "query.")
+			if !ok {
+				continue
+			}
+			param, declared := r.QueryParameters[name]
+			if !declared {
+				continue // reported by the binding checks
+			}
+			if param.Default == nil {
+				v.errorf("invalid_sitemap_binding", prefix,
+					"query %q filters on parameter %q, which has no default; a sitemap URL cannot supply it, so the page would answer 400",
+					alias, name)
+			}
+		}
+	}
+}
+
 func (v *semanticValidator) validateSitemap(r *Route, queries map[string]Query, prefix string) {
 	if r.Sitemap == nil {
 		return
@@ -485,9 +515,14 @@ func (v *semanticValidator) validateSitemap(r *Route, queries map[string]Query, 
 				v.errorf("invalid_sitemap_binding", prefix+".sitemap",
 					"the route is gated by a required one query the sitemap enumerator cannot evaluate")
 			}
+			v.validateSitemapQueryParameters(r, queries, "", prefix+".sitemap")
 		}
 		return
 	}
+	// A sitemap URL carries no query string, so every query parameter the SSR
+	// resolution requires must have a default — for BOTH sitemap forms, since
+	// boolean true lists the route just as eagerly (review P1).
+	v.validateSitemapQueryParameters(r, queries, r.Sitemap.Query, prefix+".sitemap")
 	// The sitemap enumerates route pages, so the route must be reachable for
 	// every record it advertises. A required query that the enumerator cannot
 	// evaluate makes SSR answer 404 while the sitemap lists the page.
@@ -513,31 +548,6 @@ func (v *semanticValidator) validateSitemap(r *Route, queries map[string]Query, 
 	for _, p := range routeParams {
 		if _, covered := r.Sitemap.Params[p]; !covered {
 			v.errorf("invalid_sitemap_binding", prefix+".sitemap.params", "route parameter %q is not covered by sitemap params", p)
-		}
-	}
-	// A sitemap URL carries no query string, so any query parameter the SSR
-	// resolution requires must have a default. Without one, resolving the listed
-	// page answers 400 and every URL in the sitemap is dead (review P1).
-	for alias, q := range queries {
-		if alias == r.Sitemap.Query {
-			continue
-		}
-		for field, fv := range q.Filter {
-			if !fv.IsBinding || fv.Binding.Optional {
-				continue
-			}
-			name, ok := strings.CutPrefix(fv.Binding.From, "query.")
-			if !ok {
-				continue
-			}
-			param, declared := r.QueryParameters[name]
-			if !declared {
-				continue // reported by the binding checks
-			}
-			if param.Default == nil {
-				v.errorf("invalid_sitemap_binding", prefix+".queries."+alias+".filter."+field,
-					"filter is bound to query parameter %q, which has no default; a sitemap URL cannot supply it, so the page would answer 400", name)
-			}
 		}
 	}
 	// The enumerator substitutes the sitemap params per record and evaluates

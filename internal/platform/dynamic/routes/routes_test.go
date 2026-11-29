@@ -391,3 +391,21 @@ func TestSitemapAcceptsQueryParameterWithDefault(t *testing.T) {
 		}
 	}
 }
+
+// Review P1: the required-parameter check applied only to the object form.
+// A literal route with boolean sitemap:true whose other query needs a parameter
+// without a default still publishes a URL that answers 400.
+func TestSitemapBooleanFormRejectsQueryParameterWithoutDefault(t *testing.T) {
+	doc := `{"schema_version":1,"template_engine":"go-html-v1","routes":[{
+		"name":"catalog","path":"/catalog/","template":"pages/catalog.html","sitemap":true,
+		"query_parameters":{"category":{"type":"string"}},
+		"queries":{"products":{"collection":"products","mode":"many","fields":["id"],
+			"filter":{"category_id":{"from":"query.category"}}}}
+	}]}`
+	for _, issue := range issuesOrEmpty(t, doc) {
+		if issue.Code == "invalid_sitemap_binding" {
+			return
+		}
+	}
+	t.Fatal("a boolean sitemap route was allowed to require a query parameter it cannot supply")
+}

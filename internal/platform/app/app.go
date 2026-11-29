@@ -244,15 +244,10 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("app: deployment service: %w", err)
 	}
-	if !opts.SkipRecovery {
-		if recovery, recoverErr := deployments.Recover(ctx); recoverErr != nil {
-			logger.Error("deployment_recovery_failed", "error", recoverErr.Error())
-		} else if recovery.Expired+recovery.Failed+recovery.Repaired+recovery.SitesWithoutRelease > 0 {
-			logger.Warn("deployment_recovered",
-				"expired", recovery.Expired, "failed", recovery.Failed,
-				"repaired", recovery.Repaired, "sites_without_release", recovery.SitesWithoutRelease)
-		}
-	}
+	// Deployment recovery runs AFTER the schema integrator is attached. It used to
+	// run before, so every journal decision in it was silently skipped (the
+	// integrator was still nil) and an open journal could survive a restart,
+	// blocking schema changes until the next startup (review P1).
 
 	siteDatabases, err := sitedb.NewManager(sitedb.Options{
 		DataDir:     cfg.DataDir,
@@ -282,6 +277,15 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 	}
 	deployments.SetSchemaIntegrator(contentService)
 	deployments.SetDynamicChecker(dynamicChecker{content: contentService})
+	if !opts.SkipRecovery {
+		if recovery, recoverErr := deployments.Recover(ctx); recoverErr != nil {
+			logger.Error("deployment_recovery_failed", "error", recoverErr.Error())
+		} else if recovery.Expired+recovery.Failed+recovery.Repaired+recovery.SitesWithoutRelease > 0 {
+			logger.Warn("deployment_recovered",
+				"expired", recovery.Expired, "failed", recovery.Failed,
+				"repaired", recovery.Repaired, "sites_without_release", recovery.SitesWithoutRelease)
+		}
+	}
 
 	dataService, err := dataapi.New(dataapi.Config{
 		Manager:   siteDatabases,

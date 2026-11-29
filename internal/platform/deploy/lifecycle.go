@@ -193,18 +193,32 @@ func (s *Service) SweepOrphanJournals(ctx context.Context, sites []model.Site) {
 		if len(openIDs) == 0 {
 			continue
 		}
-		failed := make([]string, 0, len(openIDs))
+		// The committed switch decides each journal's outcome, not the
+		// deployment's state:
+		//   - the journal's release IS the active one: the switch happened, so the
+		//     transition completes (a later rollback may have left it superseded);
+		//   - any other release: the switch never happened here, so the candidate
+		//     is rolled back.
+		// A journal with no deployment row is left alone: that is not proof of a
+		// failed publish, and A003-05 requires an interrupted one to be preserved.
+		var toAbandon, toComplete []string
 		for _, id := range openIDs {
-			dep, err := s.store.GetDeploymentByID(ctx, id)
-			if err != nil {
-				// No row: not proof of a failed publish, leave it alone.
+			if _, err := s.store.GetDeploymentByID(ctx, id); err != nil {
 				continue
 			}
-			if dep.State == model.DeploymentStateFailed {
-				failed = append(failed, id)
+			if site.ActiveDeploymentID == id {
+				toComplete = append(toComplete, id)
+				continue
+			}
+			toAbandon = append(toAbandon, id)
+		}
+		for _, id := range toComplete {
+			if err := s.integrator.CompleteSchemaTransition(ctx, site.ID, id); err != nil {
+				s.logger.Warn("schema_transition_complete_failed", "site_id", site.ID,
+					"deployment_id", id, "error", err.Error())
 			}
 		}
-		abandoned, err := s.integrator.AbandonOrphanJournals(ctx, site.ID, failed)
+		abandoned, err := s.integrator.AbandonOrphanJournals(ctx, site.ID, toAbandon)
 		if err != nil {
 			s.logger.Warn("schema_journal_sweep_failed", "site_id", site.ID, "error", err.Error())
 			continue

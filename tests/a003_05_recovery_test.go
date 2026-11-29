@@ -710,3 +710,45 @@ func TestA003_05_SecondTransitionIsRefusedWhileOneIsOpen(t *testing.T) {
 		t.Fatal("a second schema transition was accepted while the first is open")
 	}
 }
+
+// Review P1: when the switch DID commit before the crash, the restart must
+// complete the journal rather than abandon it.
+func TestA003_05_RestartCompletesJournalOfSwitchedRelease(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	siteID := h.newSite(admin, "Switched", "switched-release")
+	h.applySchema(admin, siteID, collectionSchema(""))
+
+	if err := h.app.Content.ApplyBundleSchema(context.Background(), siteID, "dep_switched",
+		[]byte(collectionSchema(`,
+			{"name":"reviews","fields":{"rating":{"type":"integer","required":true}},"access":{}}`))); err != nil {
+		t.Fatalf("open journal: %v", err)
+	}
+	// The crash happened after the switch: the site points at this release.
+	if _, err := h.cfgStore().ExecContext(context.Background(),
+		`INSERT INTO deployments (id, site_id, state, requested_size_bytes, requested_sha256,
+		    uploaded_size_bytes, uploaded_sha256, upload_max_bytes, bundle_path, created_at, updated_at,
+		    manifest_name, last_step)
+		 VALUES ('dep_switched', ?, 'active', 10, 'x', 10, 'x', 1048576, '', '2026-01-02T00:00:00.000Z',
+		    '2026-01-02T00:00:00.000Z', 'manifest.json', 'active')`, siteID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cfgStore().ExecContext(context.Background(),
+		`UPDATE sites SET active_deployment_id = 'dep_switched' WHERE id = ?`, siteID); err != nil {
+		t.Fatal(err)
+	}
+
+	h.restart()
+
+	open, err := h.app.Content.OpenSchemaJournals(context.Background(), siteID)
+	if err != nil {
+		t.Fatalf("list journals: %v", err)
+	}
+	if len(open) != 0 {
+		t.Fatalf("the journal was not completed after the committed switch: %v", open)
+	}
+	// The activated schema, including its collection, is effective.
+	if !liveSchemaHasField(t, h, siteID, "reviews", "rating") {
+		t.Fatal("the switched release's schema was not applied after restart")
+	}
+}
