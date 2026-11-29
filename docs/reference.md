@@ -382,6 +382,9 @@ Precedence: **defaults < `CONFIG_FILE` (JSON) < env**. Валидация при
 | `SITEDB_QUOTA_BYTES` | 1 GiB | квота данных сайта (файл + WAL) |
 | `MEDIA_QUOTA_BYTES` / `MEDIA_MAX_BYTES` | 1 GiB / 25 MiB | квота медиа на сайт / размер объекта |
 | `DATA_QUERY_TIMEOUT` / `DATA_MAX_LIMIT` / `DATA_MAX_OFFSET` | 2s / 100 / 10000 | лимиты публичных запросов |
+| `DYNAMIC_SITEMAP_MAX_URLS` | 10000 | предел URL в объединённом sitemap (до 50000) |
+| `RENDER_WORKER_PATH` | — | путь к `render-worker`: рендер в управляемом дочернем процессе с жёстким kill по дедлайну; без значения рендер идёт в процессе |
+| `RENDER_WORKERS` | 2 | одновременных процессов рендера |
 | `MCP_ENABLED` | true | включить `/mcp` |
 | `MCP_MAX_REQUEST_BYTES` / `MCP_MAX_RESPONSE_BYTES` | 1 MiB / 256 KiB | лимиты MCP-сообщений |
 | `MCP_TOOL_TIMEOUT` / `MCP_PAGE_SIZE` | 30s / 50 | таймаут tool call / страница списков |
