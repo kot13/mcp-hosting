@@ -80,6 +80,12 @@ type Config struct {
 	// DynamicSitemapMaxURLs bounds the merged sitemap document (A010-17 needs
 	// up to 20000 URLs, so this is configurable, not a constant).
 	DynamicSitemapMaxURLs int
+	// RenderWorkerPath is the supervised render worker binary. Empty keeps the
+	// in-process renderer, whose deadline cannot interrupt a computing template
+	// (ADR-0033 §3, A010-10).
+	RenderWorkerPath string
+	// RenderWorkers bounds simultaneous render processes.
+	RenderWorkers int
 
 	// Stage 004 (MCP): endpoint limits and confirmation tokens.
 	MCPEnabled          bool
@@ -189,6 +195,7 @@ func Default() Config {
 		DataMaxLimit:              100,
 		DataMaxOffset:             10000,
 		DynamicSitemapMaxURLs:     10000,
+		RenderWorkers:             2,
 		MCPEnabled:                true,
 		MCPMaxRequestBytes:        1 << 20,
 		MCPToolTimeout:            30 * time.Second,
@@ -277,6 +284,8 @@ type fileConfig struct {
 	DataMaxLimit              *int      `json:"data_max_limit"`
 	DataMaxOffset             *int      `json:"data_max_offset"`
 	DynamicSitemapMaxURLs     *int      `json:"dynamic_sitemap_max_urls"`
+	RenderWorkerPath          *string   `json:"render_worker_path"`
+	RenderWorkers             *int      `json:"render_workers"`
 	MCPEnabled                *bool     `json:"mcp_enabled"`
 	MCPMaxRequestBytes        *int64    `json:"mcp_max_request_bytes"`
 	MCPToolTimeoutMS          *int      `json:"mcp_tool_timeout_ms"`
@@ -433,6 +442,12 @@ func applyFile(cfg *Config) error {
 	}
 	if fc.DynamicSitemapMaxURLs != nil {
 		cfg.DynamicSitemapMaxURLs = *fc.DynamicSitemapMaxURLs
+	}
+	if fc.RenderWorkerPath != nil {
+		cfg.RenderWorkerPath = *fc.RenderWorkerPath
+	}
+	if fc.RenderWorkers != nil {
+		cfg.RenderWorkers = *fc.RenderWorkers
 	}
 	if fc.MCPEnabled != nil {
 		cfg.MCPEnabled = *fc.MCPEnabled
@@ -612,6 +627,7 @@ func applyEnv(cfg *Config, getenv func(string) (string, bool)) error {
 	str("BACKUP_KEY", &cfg.BackupKey)
 	str("BACKUP_EXTERNAL_DIR", &cfg.BackupExternalDir)
 	str("DATA_DIR", &cfg.DataDir)
+	str("RENDER_WORKER_PATH", &cfg.RenderWorkerPath)
 	str("HTTP_ADDR", &cfg.HTTPAddr)
 	str("OPERATOR_ADDR", &cfg.OperatorAddr)
 	list("MANAGEMENT_HOSTS", &cfg.ManagementHosts)
@@ -660,6 +676,7 @@ func applyEnv(cfg *Config, getenv func(string) (string, bool)) error {
 		intVal("DATA_MAX_LIMIT", &cfg.DataMaxLimit),
 		intVal("DATA_MAX_OFFSET", &cfg.DataMaxOffset),
 		intVal("DYNAMIC_SITEMAP_MAX_URLS", &cfg.DynamicSitemapMaxURLs),
+		intVal("RENDER_WORKERS", &cfg.RenderWorkers),
 		intVal("BUNDLE_MAX_FILES", &cfg.BundleMaxFiles),
 		intVal("BUNDLE_MAX_COMPRESSION_RATIO", &cfg.BundleMaxCompressionRatio),
 		intVal("DEPLOYMENT_RETENTION", &cfg.DeploymentRetention),

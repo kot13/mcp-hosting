@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -170,5 +171,41 @@ func TestPoolBoundsConcurrency(t *testing.T) {
 		if err := <-errors; err != nil {
 			t.Fatalf("concurrent render: %v", err)
 		}
+	}
+}
+
+// Helpers must work inside the child: it has no access to the release or the
+// site, so everything they need travels in the frame.
+func TestPoolRendersWithRequestHelpers(t *testing.T) {
+	pool := newTestPool(t, 10*time.Second)
+	req := Request{
+		Templates: []Template{{Path: "pages/p.html", Body: `<!doctype html><body>{{ mediaURL "med_abcdefghij" }}|{{ pageURL 2 -1 }}</body>`}},
+		Page:      "pages/p.html",
+		Helpers: Helpers{
+			RouteName:       "product",
+			Routes:          []RouteRef{{Name: "product", Path: "/products/{slug}/"}},
+			PublicMedia:     []string{"med_abcdefghij"},
+			PaginationParam: "page",
+			RouteParams:     map[string]string{"slug": "bike"},
+		},
+	}
+	html, err := pool.Render(context.Background(), req)
+	if err != nil {
+		t.Fatalf("render with helpers: %v", err)
+	}
+	if !strings.Contains(string(html), "/_media/med_abcdefghij") {
+		t.Fatalf("mediaURL did not resolve in the worker: %s", html)
+	}
+	if !strings.Contains(string(html), "/products/bike/") {
+		t.Fatalf("pageURL did not resolve the route path in the worker: %s", html)
+	}
+	// A media id outside the allowlist must stay empty in the child too.
+	req.Templates[0].Body = `<!doctype html><body>{{ mediaURL "med_zzzzzzzzzz" }}</body>`
+	html, err = pool.Render(context.Background(), req)
+	if err != nil {
+		t.Fatalf("render private media: %v", err)
+	}
+	if strings.Contains(string(html), "med_zzzzzzzzzz") {
+		t.Fatalf("the worker leaked a non-public media id: %s", html)
 	}
 }

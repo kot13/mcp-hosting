@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"mcp-hosting/internal/platform/app"
+	"mcp-hosting/internal/platform/config"
 	"mcp-hosting/internal/platform/content"
 	"mcp-hosting/internal/platform/deploy"
 )
@@ -96,8 +98,18 @@ func dynamicHelperBundle(t *testing.T, sitemap bool) []byte {
 
 func setupDynamicSite(t *testing.T, sitemap bool) dynamicSiteSetup {
 	t.Helper()
+	return setupDynamicSiteWithOptions(t, nil, sitemap)
+}
+
+// setupDynamicSiteWithOptions is setupDynamicSite with extra configuration.
+func setupDynamicSiteWithOptions(t *testing.T, mutate func(*config.Config), sitemap bool) dynamicSiteSetup {
+	t.Helper()
 	enableDynamicPages(t)
-	h := newHarnessWithOptions(t, app.Options{})
+	var options []func(*config.Config)
+	if mutate != nil {
+		options = append(options, mutate)
+	}
+	h := newHarnessWithOptions(t, app.Options{}, options...)
 	admin := h.bootstrapAdmin()
 	const slug = "helpers"
 	siteID := h.newSite(admin, "Helpers", slug)
@@ -436,4 +448,45 @@ func TestBundledSitemapDoesNotBypassMerge(t *testing.T) {
 	if !strings.Contains(body, "/catalog/") || !strings.Contains(body, "/about/") {
 		t.Fatalf("the merged document was bypassed by the bundled file:\n%s", body)
 	}
+}
+
+// A010-10: with a supervised render worker configured, dynamic pages must render
+// exactly as before (helpers, media allowlist, pagination), because the child
+// gets everything through the frame and has no access to the site.
+func TestDynamicPagesRenderInWorkerPool(t *testing.T) {
+	worker := buildRenderWorker(t)
+	setup := setupDynamicSiteWithOptions(t, func(c *config.Config) {
+		c.RenderWorkerPath = worker
+		c.RenderWorkers = 2
+	}, true)
+
+	response := setup.h.publicGet(setup.slug, "/products/bike/")
+	if response.Status != http.StatusOK {
+		t.Fatalf("product page via worker: %d %s", response.Status, response.Body)
+	}
+	body := string(response.Body)
+	if !strings.Contains(body, "Bike") {
+		t.Fatalf("the worker lost the record data: %s", body)
+	}
+	if !strings.Contains(body, "/_media/") {
+		t.Fatalf("the worker lost the media allowlist: %s", body)
+	}
+	// The merged sitemap and the many-page still work.
+	if catalog := setup.h.publicGet(setup.slug, "/catalog/"); catalog.Status != http.StatusOK {
+		t.Fatalf("catalog via worker: %d", catalog.Status)
+	}
+}
+
+// buildRenderWorker compiles the supervised render worker once per test.
+func buildRenderWorker(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "render-worker")
+	// The test binary runs with the package directory (tests/) as its working
+	// directory, so the module root is one level up.
+	cmd := exec.Command("go", "build", "-o", path, "../cmd/render-worker")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build render worker: %v\n%s", err, output)
+	}
+	return path
 }

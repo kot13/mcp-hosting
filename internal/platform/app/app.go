@@ -29,6 +29,7 @@ import (
 	"mcp-hosting/internal/platform/dataapi"
 	"mcp-hosting/internal/platform/deploy"
 	"mcp-hosting/internal/platform/domain"
+	"mcp-hosting/internal/platform/dynamic/renderworker"
 	"mcp-hosting/internal/platform/dynamic/routes"
 	"mcp-hosting/internal/platform/formsapi"
 	"mcp-hosting/internal/platform/identity"
@@ -526,8 +527,20 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		return nil, fmt.Errorf("app: mcp service: %w", err)
 	}
 
+	// A supervised render worker is used when configured: it is the only way a
+	// template that computes without output can be stopped (ADR-0033 §3).
+	var renderPool *renderworker.Pool
+	if cfg.RenderWorkerPath != "" {
+		renderPool, err = renderworker.NewPool(cfg.RenderWorkerPath, httpapi.DefaultDynamicPagesLimits().RequestTimeout, cfg.RenderWorkers)
+		if err != nil {
+			_ = siteDatabases.Close()
+			_ = store.Close()
+			return nil, fmt.Errorf("app: render worker pool: %w", err)
+		}
+	}
 	server, err := httpapi.New(httpapi.Deps{
 		Config:        cfg,
+		RenderPool:    renderPool,
 		Sites:         sites,
 		Deployments:   deployments,
 		Content:       contentService,

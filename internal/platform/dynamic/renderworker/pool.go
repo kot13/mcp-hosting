@@ -50,15 +50,32 @@ type Template struct {
 	Body string `json:"body"`
 }
 
-// Helpers are the request-scoped values helpers need.
+// Helpers are the request-scoped values the template helpers need. The child has
+// no access to the release, the site or the database, so everything a helper may
+// read travels in the frame.
 type Helpers struct {
-	SiteBaseURL string            `json:"site_base_url"`
-	RouteName   string            `json:"route_name"`
-	RoutePath   string            `json:"route_path"`
+	// SiteLanguage drives locale-sensitive formatting.
+	SiteLanguage string `json:"site_language,omitempty"`
+	// RouteName is the current route.
+	RouteName string `json:"route_name,omitempty"`
+	// Routes is the release route registry, used by url().
+	Routes []RouteRef `json:"routes,omitempty"`
+	// PublicMedia is the confirmed public media id allowlist.
+	PublicMedia []string `json:"public_media,omitempty"`
+	// PreviewPrefix is the signed preview path prefix ("" in production).
+	PreviewPrefix string `json:"preview_prefix,omitempty"`
+	// PaginationParam is the route's pagination parameter ("" when absent).
+	PaginationParam string `json:"pagination_param,omitempty"`
+	// QueryValues are the validated declared query parameters.
+	QueryValues map[string]string `json:"query_values,omitempty"`
+	// RouteParams are the validated path parameters.
 	RouteParams map[string]string `json:"route_params,omitempty"`
-	PublicMedia []string          `json:"public_media,omitempty"`
-	PublicBase  string            `json:"public_base"`
-	Routes      json.RawMessage   `json:"routes,omitempty"`
+}
+
+// RouteRef is the part of a route definition url() needs.
+type RouteRef struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
 }
 
 // Response is the single frame written to stdout.

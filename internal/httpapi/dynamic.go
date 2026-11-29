@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"html/template"
 	"io/fs"
 	"net/http"
 	"os"
@@ -49,6 +48,9 @@ type dynamicSite struct {
 	table     *planner.Table
 	registry  *render.Registry
 	routesDoc routes.Doc
+	// sources are the release templates as shipped, sent to a render worker
+	// when one is configured.
+	sources []render.Source
 }
 
 // errDynamicUnavailable marks a dynamic release that cannot be served because
@@ -109,7 +111,7 @@ func (s *Server) buildDynamicSite(release *deploy.Release) (*dynamicSite, error)
 	if err != nil {
 		return nil, err
 	}
-	return &dynamicSite{table: table, registry: registry, routesDoc: doc}, nil
+	return &dynamicSite{table: table, registry: registry, routesDoc: doc, sources: sources}, nil
 }
 
 // serveDynamic attempts to serve a dynamic route for the request path. It
@@ -243,7 +245,7 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 		QueryValues:     rawQueryValues(queryValues),
 		RouteParams:     params,
 	}
-	html, err := site.registry.ExecuteWithFuncsContext(ctx, cr.Template, result.Data, template.FuncMap(helper.FuncMap()))
+	html, err := s.renderDynamicHTML(ctx, site, cr.Template, result.Data, helper)
 	if err != nil {
 		logDynamicFailure(s.deps.Logger, dynamicFailure{
 			Event: eventRenderFailed, RequestID: requestIDFrom(r.Context()),
