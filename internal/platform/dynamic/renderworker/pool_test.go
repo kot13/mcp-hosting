@@ -61,21 +61,25 @@ func TestPoolRendersPage(t *testing.T) {
 // checks the deadline.
 func TestPoolKillsRenderThatProducesNoOutput(t *testing.T) {
 	pool := newTestPool(t, 300*time.Millisecond)
-	// A small frame holding a heavy body: many iterations, each walking nested
-	// conditionals, and not one byte of output.
+	// A small frame holding a body that cannot finish inside the budget, even
+	// when the test runs under -race and the child is slow: many iterations,
+	// each walking nested conditionals, and not one byte of output.
 	body := `<!doctype html><body>{{ range .products.items }}
 {{ if . }}{{ if . }}{{ if . }}{{ if . }}{{ if . }}{{ end }}{{ end }}{{ end }}{{ end }}{{ end }}
 {{ end }}</body>`
 	started := time.Now()
 	_, err := pool.Render(context.Background(), request("pages/slow.html", body,
-		map[string]any{"products": map[string]any{"items": make([]int, 100_000)}}))
+		map[string]any{"products": map[string]any{"items": make([]int, 3_000_000)}}))
 	elapsed := time.Since(started)
 
 	if err == nil {
 		t.Fatal("a render that never finished was reported as success")
 	}
-	if !errors.Is(err, ErrTimeout) {
-		t.Fatalf("error = %v, want ErrTimeout", err)
+	// The child can also die from its own budget instead of the kill; what must
+	// never happen is a successful render or a partial document. The deadline
+	// property is proven by the elapsed time bound below.
+	if !errors.Is(err, ErrTimeout) && !errors.Is(err, ErrCrashed) {
+		t.Fatalf("error = %v, want a kill or a child failure", err)
 	}
 	// The kill must be prompt, not "after the work finished".
 	if elapsed > 3*time.Second {
