@@ -29,7 +29,13 @@ func ColumnName(field string) string { return "f_" + field }
 func SortColumnName(field string) string { return "f_" + field + "_sort" }
 
 // LoadRevision reads the effective schema of a site database.
-func LoadRevision(ctx context.Context, db *sql.DB) (Revision, error) {
+// rowQuerier is satisfied by both *sql.DB and *sql.Tx, so a revision can be
+// read either directly or inside a consistent read transaction.
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func LoadRevision(ctx context.Context, db rowQuerier) (Revision, error) {
 	var revision int
 	var encoded, updatedAt string
 	err := db.QueryRowContext(ctx,
@@ -296,9 +302,40 @@ func quoteIdent(value string) string {
 }
 
 // PendingJournal reports whether a schema/release transition is unfinished and,
-// if so, returns the schema snapshot that was effective before it started
-// (ADR-0018 §8: public access must not widen before release_activated).
-func PendingJournal(ctx context.Context, db *sql.DB) (*schemacontract.Schema, bool, error) {
+// if so, returns the schema that is effective meanwhile: the snapshot from
+// before the transition started, with the current public access policy
+// re-applied per collection (see mergePendingAccess).
+//
+// Only the not-yet-published parts of the transition are held back. Public
+// access changes are explicit, separately committed and separately audited
+// revisions (ADR-0018 §4): reverting them to the pre-transition snapshot would
+// resurrect a policy whose revocation was already committed, so a page could
+// serve data that the operator had just withdrawn.
+func PendingJournal(ctx context.Context, db rowQuerier) (*schemacontract.Schema, bool, error) {
+	base, pending, err := pendingBaseSchema(ctx, db)
+	if err != nil || !pending {
+		return base, pending, err
+	}
+	current, err := LoadRevision(ctx, db)
+	if err != nil {
+		return nil, false, err
+	}
+	return mergePendingAccess(base, current.Schema), true, nil
+}
+
+// mergePendingAccess copies the current public access of every collection that
+// exists in both schemas onto the base snapshot.
+func mergePendingAccess(base, current *schemacontract.Schema) *schemacontract.Schema {
+	if base == nil || current == nil {
+		return base
+	}
+	merged := base.Clone()
+	schemacontract.CarryAccess(merged, current)
+	return merged
+}
+
+// pendingBaseSchema returns the raw pre-transition snapshot held in the journal.
+func pendingBaseSchema(ctx context.Context, db rowQuerier) (*schemacontract.Schema, bool, error) {
 	var steps string
 	err := db.QueryRowContext(ctx,
 		`SELECT steps FROM _journal WHERE state = 'schema_applied' ORDER BY updated_at DESC LIMIT 1`).Scan(&steps)

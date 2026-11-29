@@ -90,6 +90,7 @@ func TestParseManifest(t *testing.T) {
 		"unknown field":      `{"schema_version":1,"name":"x","build_command":"npm build"}`,
 		"unknown public_dir": `{"schema_version":1,"name":"x","public_dir":"dist"}`,
 		"unsafe not_found":   `{"schema_version":1,"name":"x","routing":{"not_found":"../secret"}}`,
+		"bad routes path":    `{"schema_version":1,"name":"x","backend":{"routes":"backend/wrong.json"}}`,
 		"two objects":        `{"schema_version":1,"name":"x"}{"schema_version":1,"name":"y"}`,
 		"trailing garbage":   `{"schema_version":1,"name":"x"} garbage`,
 		"wrong type":         `{"schema_version":"1","name":"x"}`,
@@ -100,6 +101,7 @@ func TestParseManifest(t *testing.T) {
 		"unknown field":      "unsupported_field",
 		"unknown public_dir": "unsupported_field",
 		"unsafe not_found":   "manifest_invalid",
+		"bad routes path":    "unsupported_field",
 		"two objects":        "manifest_invalid",
 		"trailing garbage":   "manifest_invalid",
 		"wrong type":         "invalid JSON",
@@ -238,6 +240,229 @@ func TestValidateAndExtract(t *testing.T) {
 	// A second extraction into the same directory must not overwrite files.
 	if _, err := Extract(path, publicDir, plan, defaultLimits()); err == nil {
 		t.Fatal("duplicate extraction overwrote existing files")
+	}
+}
+
+// dynamicEntries builds a valid dynamic bundle: static home absent, / served by
+// a dynamic route, plus templates/ and backend/routes.json.
+func dynamicEntries() []struct {
+	Name string
+	Body []byte
+	Mode os.FileMode
+} {
+	return []struct {
+		Name string
+		Body []byte
+		Mode os.FileMode
+	}{
+		{Name: "manifest.json", Body: []byte(`{"schema_version":1,"name":"Unit","public_dir":"public","backend":{"collections":"backend/collections.json","routes":"backend/routes.json"}}`)},
+		{Name: "backend/collections.json", Body: []byte(`{"schema_version":1,"collections":[{"name":"products","fields":{"slug":{"type":"string","required":true,"unique":true},"title":{"type":"string"},"published":{"type":"boolean","default":false}},"access":{"public_read":{"fields":["id","slug","title"],"where":{"published":true},"filterable":["slug"],"sortable":["title"]}}}]}`)},
+		{Name: "backend/routes.json", Body: []byte(`{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"home","path":"/","template":"pages/home.html"},{"name":"product","path":"/products/{slug}/","template":"pages/product.html","queries":{"product":{"collection":"products","mode":"one","fields":["id","slug","title"],"filter":{"slug":{"from":"route.slug"}}}}}]}`)},
+		{Name: "templates/pages/home.html", Body: []byte(`<!doctype html><h1>{{ .site.title }}</h1>`)},
+		{Name: "templates/pages/product.html", Body: []byte(`<!doctype html><h1>{{ .product.title }}</h1>`)},
+		{Name: "templates/partials/header.html", Body: []byte(`{{ define "header" }}<header>x</header>{{ end }}`)},
+		{Name: "public/404.html", Body: []byte("<!doctype html><h1>404</h1>")},
+	}
+}
+
+func TestValidateDynamicBundle(t *testing.T) {
+	enableDynamicPages(t)
+	path := writeArchive(t, archiveBytes(t, dynamicEntries()))
+	report, plan, err := ValidateArchive(path, defaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Valid {
+		t.Fatalf("dynamic bundle should be valid, errors=%+v", report.Errors)
+	}
+	if !report.RoutesRoot {
+		t.Fatal("RoutesRoot should be true for a / dynamic route")
+	}
+	if len(report.Templates) != 3 || plan == nil || len(plan.Templates) != 3 {
+		t.Fatalf("templates = %d, plan.Templates = %d", len(report.Templates), len(plan.Templates))
+	}
+	if len(plan.Routes) == 0 {
+		t.Fatal("plan.Routes should carry the routes declaration")
+	}
+	if !bytes.Contains(plan.Routes, []byte(`"path":"/"`)) {
+		t.Fatalf("routes = %s", plan.Routes)
+	}
+	// Templates are sorted by path.
+	if plan.Templates[0].Path != "pages/home.html" || plan.Templates[1].Path != "pages/product.html" {
+		t.Fatalf("template order = %+v", plan.Templates)
+	}
+}
+
+func TestValidateDynamicBundleNegative(t *testing.T) {
+	enableDynamicPages(t)
+	cases := map[string]struct {
+		transform func([]struct {
+			Name string
+			Body []byte
+			Mode os.FileMode
+		}) []struct {
+			Name string
+			Body []byte
+			Mode os.FileMode
+		}
+		wantCode string
+	}{
+		"dynamic / and index.html": {
+			transform: func(entries []struct {
+				Name string
+				Body []byte
+				Mode os.FileMode
+			}) []struct {
+				Name string
+				Body []byte
+				Mode os.FileMode
+			} {
+				return append(entries, struct {
+					Name string
+					Body []byte
+					Mode os.FileMode
+				}{Name: "public/index.html", Body: []byte("<h1>x</h1>")})
+			},
+			wantCode: "route_conflict",
+		},
+		"templates without routes": {
+			transform: func(entries []struct {
+				Name string
+				Body []byte
+				Mode os.FileMode
+			}) []struct {
+				Name string
+				Body []byte
+				Mode os.FileMode
+			} {
+				// remove routes.json + drop the backend.routes manifest ref
+				var out []struct {
+					Name string
+					Body []byte
+					Mode os.FileMode
+				}
+				for _, e := range entries {
+					if e.Name == "backend/routes.json" {
+						continue
+					}
+					if e.Name == "manifest.json" {
+						e.Body = []byte(`{"schema_version":1,"name":"Unit","public_dir":"public","backend":{"collections":"backend/collections.json"}}`)
+					}
+					out = append(out, e)
+				}
+				return out
+			},
+			wantCode: "routes_missing",
+		},
+		"bad template path": {
+			transform: func(entries []struct {
+				Name string
+				Body []byte
+				Mode os.FileMode
+			}) []struct {
+				Name string
+				Body []byte
+				Mode os.FileMode
+			} {
+				return append(entries, struct {
+					Name string
+					Body []byte
+					Mode os.FileMode
+				}{Name: "templates/layouts/evil.html", Body: []byte("<h1>x</h1>")})
+			},
+			wantCode: "invalid_template",
+		},
+		"template traversal": {
+			transform: func(entries []struct {
+				Name string
+				Body []byte
+				Mode os.FileMode
+			}) []struct {
+				Name string
+				Body []byte
+				Mode os.FileMode
+			} {
+				return append(entries, struct {
+					Name string
+					Body []byte
+					Mode os.FileMode
+				}{Name: "templates/pages/../../evil.html", Body: []byte("<h1>x</h1>")})
+			},
+			wantCode: "zip_slip",
+		},
+		"overlapping routes": {
+			transform: func(entries []struct {
+				Name string
+				Body []byte
+				Mode os.FileMode
+			}) []struct {
+				Name string
+				Body []byte
+				Mode os.FileMode
+			} {
+				for i := range entries {
+					if entries[i].Name == "backend/routes.json" {
+						entries[i].Body = []byte(`{"schema_version":1,"template_engine":"go-html-v1","routes":[{"name":"home","path":"/","template":"pages/home.html"},{"name":"a","path":"/products/{slug}/","template":"pages/product.html"},{"name":"b","path":"/products/{id}/","template":"pages/product.html"}]}`)
+					}
+				}
+				return entries
+			},
+			wantCode: "route_conflict",
+		},
+		"unsafe template": {
+			transform: func(entries []struct {
+				Name string
+				Body []byte
+				Mode os.FileMode
+			}) []struct {
+				Name string
+				Body []byte
+				Mode os.FileMode
+			} {
+				for i := range entries {
+					if entries[i].Name == "templates/pages/product.html" {
+						entries[i].Body = []byte(`<h1>{{ printf "%v" .product.title }}</h1>`)
+					}
+				}
+				return entries
+			},
+			wantCode: "invalid_template",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			entries := tc.transform(dynamicEntries())
+			path := writeArchive(t, archiveBytes(t, entries))
+			report, _, err := ValidateArchive(path, defaultLimits())
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, is := range report.Errors {
+				if is.Code == tc.wantCode {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected %q, got %+v", tc.wantCode, report.Errors)
+			}
+		})
+	}
+}
+
+func TestCheckTemplatePath(t *testing.T) {
+	valid := []string{"pages/home.html", "pages/catalog/index.html", "partials/header.html"}
+	for _, p := range valid {
+		if code := checkTemplatePath(p); code != "" {
+			t.Errorf("checkTemplatePath(%q) = %q, want ok", p, code)
+		}
+	}
+	invalid := []string{"", "home.html", "pages/home.js", "layouts/evil.html", "pages/../evil.html", "pages/.hidden.html", "pages/a\\b.html", "/pages/x.html"}
+	for _, p := range invalid {
+		if code := checkTemplatePath(p); code == "" {
+			t.Errorf("checkTemplatePath(%q) should be rejected", p)
+		}
 	}
 }
 

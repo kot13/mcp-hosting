@@ -51,6 +51,13 @@ const (
 	TopicErrors          TopicID = "errors"
 	TopicVerification    TopicID = "verification"
 	TopicExamples        TopicID = "examples"
+	TopicDynamicPages    TopicID = "dynamic-pages"
+	TopicTemplateSyntax  TopicID = "template-syntax"
+	TopicRouteConfig     TopicID = "route-configuration"
+	TopicQueryBindings   TopicID = "query-bindings"
+	TopicTemplateFuncs   TopicID = "template-functions"
+	TopicPagination      TopicID = "pagination"
+	TopicDynamicSEO      TopicID = "dynamic-seo"
 )
 
 // BootstrapTopics is the default set returned when a caller requests no topics.
@@ -85,6 +92,13 @@ var topicOrder = []TopicID{
 	TopicErrors,
 	TopicVerification,
 	TopicExamples,
+	TopicDynamicPages,
+	TopicTemplateSyntax,
+	TopicRouteConfig,
+	TopicQueryBindings,
+	TopicTemplateFuncs,
+	TopicPagination,
+	TopicDynamicSEO,
 }
 
 var topics = map[TopicID]topic{
@@ -152,6 +166,55 @@ var topics = map[TopicID]topic{
 		description: "Minimal plain HTML, Astro and Vite examples.",
 		mime:        "text/markdown",
 		render:      (*Package).renderExamples,
+	},
+	TopicDynamicPages: {
+		id:          TopicDynamicPages,
+		title:       "Dynamic pages",
+		description: "Declarative server-side rendering of collections: when to use it and what it guarantees.",
+		mime:        "text/markdown",
+		file:        "dynamic-pages.md",
+	},
+	TopicTemplateSyntax: {
+		id:          TopicTemplateSyntax,
+		title:       "Template syntax (go-html-v1)",
+		description: "Context variables, allowed constructs, rejected constructs and escaping.",
+		mime:        "text/markdown",
+		file:        "template-syntax.md",
+	},
+	TopicRouteConfig: {
+		id:          TopicRouteConfig,
+		title:       "Route configuration",
+		description: "backend/routes.json: paths, parameters, templates, conflicts and request handling.",
+		mime:        "text/markdown",
+		file:        "route-configuration.md",
+	},
+	TopicQueryBindings: {
+		id:          TopicQueryBindings,
+		title:       "Queries and bindings",
+		description: "one/many queries, projections, filters, bindings and pagination metadata.",
+		mime:        "text/markdown",
+		file:        "query-bindings.md",
+	},
+	TopicTemplateFuncs: {
+		id:          TopicTemplateFuncs,
+		title:       "Template functions",
+		description: "Builtins, formatting helpers and link/asset helpers.",
+		mime:        "text/markdown",
+		file:        "template-functions.md",
+	},
+	TopicPagination: {
+		id:          TopicPagination,
+		title:       "Pagination",
+		description: "Declaring a page parameter, rendering navigation and edge cases.",
+		mime:        "text/markdown",
+		file:        "pagination.md",
+	},
+	TopicDynamicSEO: {
+		id:          TopicDynamicSEO,
+		title:       "Dynamic SEO",
+		description: "Canonical URLs, metadata, JSON-LD and the merged dynamic sitemap.",
+		mime:        "text/markdown",
+		file:        "dynamic-seo.md",
 	},
 }
 

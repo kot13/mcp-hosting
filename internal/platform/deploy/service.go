@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mcp-hosting/internal/platform/capabilities"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -44,6 +45,12 @@ var (
 	ErrPreviewInvalid   = errors.New("deploy: invalid preview token")
 	ErrIntegrity        = errors.New("deploy: release integrity check failed")
 	ErrInvalidRequest   = errors.New("deploy: invalid request")
+	// ErrDynamicUnavailable is returned when a dynamic release is published or
+	// rolled back while the dynamic_pages capability is not wired.
+	ErrDynamicUnavailable = errors.New("deploy: dynamic_pages is not available")
+	// ErrDynamicIncompatible marks a rollback whose dynamic routes no longer fit
+	// the current schema or access policy (FR-273).
+	ErrDynamicIncompatible = errors.New("deploy: dynamic routes are incompatible with the current schema")
 )
 
 // Store is the persistence port of the deployment service.
@@ -109,11 +116,36 @@ type Config struct {
 type SchemaIntegrator interface {
 	CheckBundleSchema(ctx context.Context, siteID string, desired []byte) error
 	CheckBundleForms(ctx context.Context, siteID string, desiredSchema, desiredForms []byte) error
-	ApplyBundleForms(ctx context.Context, siteID, deploymentID string, desired []byte) ([]byte, error)
+	ApplyBundleForms(ctx context.Context, siteID, deploymentID, activeDeploymentID string, desired []byte) ([]byte, error)
 	RestoreForms(ctx context.Context, siteID, deploymentID string, payload []byte) error
+	// StoreReleaseForms records a release's forms declaration without activating
+	// anything.
+	StoreReleaseForms(ctx context.Context, siteID, deploymentID string, payload []byte) error
 	ApplyBundleSchema(ctx context.Context, siteID, deploymentID string, desired []byte) error
 	CompleteSchemaTransition(ctx context.Context, siteID, deploymentID string) error
 	AbandonSchemaTransition(ctx context.Context, siteID, deploymentID string) error
+	// AbandonOrphanJournals abandons the open journals of terminal deployments,
+	// so a failed publish cannot block schema changes forever.
+	AbandonOrphanJournals(ctx context.Context, siteID string, deploymentIDs []string) ([]string, error)
+	// OpenSchemaJournals lists the deployment ids that still own an open schema
+	// journal. Cleanup starts from this list: a deployment row must not be
+	// deleted while its journal exists, because the row is the only link
+	// recovery has back to it.
+	OpenSchemaJournals(ctx context.Context, siteID string) ([]string, error)
+}
+
+// DynamicChecker re-validates the declarative dynamic routes of a release
+// (backend/routes.json + templates) against the site's CURRENT effective schema
+// and public access policy. It is consulted at publish and rollback so a
+// release that no longer fits the schema/ACL is rejected (or fails closed)
+// instead of serving a broken page (FR-270, FR-272, FR-273).
+type DynamicChecker interface {
+	// CheckRoutes returns a non-nil error describing the first incompatibility,
+	// or nil when the routes/queries/templates are valid for the current state.
+	// desiredSchema, when non-empty, is the bundle's collections declaration:
+	// validation must check against the schema that will be effective after
+	// publish (FR-270), not only the current one.
+	CheckRoutes(ctx context.Context, siteID string, routes, desiredSchema []byte) error
 }
 
 type Service struct {
@@ -125,6 +157,7 @@ type Service struct {
 	uploads    chan struct{}
 	opMu       sync.Mutex
 	integrator SchemaIntegrator
+	dynamic    DynamicChecker
 
 	releasesMu sync.Mutex
 	releases   map[string]*Release
@@ -178,6 +211,33 @@ func New(store Store, signer *preview.Signer, cfg Config) (*Service, error) {
 // services exist (app wiring order: deploy, then content).
 func (s *Service) SetSchemaIntegrator(integrator SchemaIntegrator) {
 	s.integrator = integrator
+}
+
+// SetDynamicChecker installs the port that re-validates dynamic routes against
+// the current schema/ACL at publish and rollback.
+func (s *Service) SetDynamicChecker(checker DynamicChecker) {
+	s.dynamic = checker
+}
+
+// checkDynamicRoutes validates a release's routes against the current schema
+// when the port is installed. A dynamic release is refused when the runtime
+// switch is closed or the port is missing (fail closed).
+//
+// The switch is checked here, not only in bundle validation, because publish
+// and rollback can act on a release prepared before the switch was closed
+// (review P1): a dynamic release must never be activated while the capability
+// is not available, even if it was validated earlier.
+func (s *Service) checkDynamicRoutes(ctx context.Context, siteID string, routesJSON, desiredSchema []byte) error {
+	if len(routesJSON) == 0 {
+		return nil
+	}
+	if !capabilities.DynamicPagesAvailable() {
+		return ErrDynamicUnavailable
+	}
+	if s.dynamic == nil {
+		return ErrDynamicUnavailable
+	}
+	return s.dynamic.CheckRoutes(ctx, siteID, routesJSON, desiredSchema)
 }
 
 // Idempotency carries the idempotency contract into the domain layer.
@@ -486,9 +546,64 @@ func (s *Service) Validate(ctx context.Context, actor security.Principal, siteID
 		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "release could not be materialized", report, siteDir)
 		return ValidateResult{}, err
 	}
+	// Dynamic templates and routes are part of the immutable release (FR-246,
+	// FR-247): templates materialize into a private dir, routes into a sibling
+	// file, both re-verified on load and never served via HTTP.
+	if len(plan.Templates) > 0 {
+		templatesDir := filepath.Join(releaseDir, "templates")
+		if _, err := bundle.ExtractTemplates(templatesDir, plan); err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "template materialization failed", report, siteDir)
+			return ValidateResult{}, err
+		}
+		// Record the template hashes with the release so load and rollback can
+		// verify that the private templates are the ones that were validated
+		// (F5). Without it a mixed release could lose its templates unnoticed.
+		hashes, err := templateHashes(templatesDir)
+		if err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "template hashing failed", report, siteDir)
+			return ValidateResult{}, err
+		}
+		if err := writeTemplateIndex(releaseDir, hashes); err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "template index could not be written", report, siteDir)
+			return ValidateResult{}, err
+		}
+	}
+	if len(plan.Routes) > 0 {
+		routesPath := filepath.Join(releaseDir, releaseRoutesFilename)
+		if err := os.WriteFile(routesPath, plan.Routes, 0o640); err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "routes materialization failed", report, siteDir)
+			return ValidateResult{}, err
+		}
+	}
 	bundlePath := filepath.Join(releaseDir, "bundle.zip")
 	if err := os.Rename(uploadPath, bundlePath); err != nil {
 		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "original bundle could not be preserved", report, siteDir)
+		return ValidateResult{}, err
+	}
+	// Record what the private part of the release must contain and hash it, so
+	// verification never has to guess whether a missing file means "static"
+	// (review R5). The manifest hash joins the file index checksum below.
+	integrity := releaseIntegrity{Dynamic: len(plan.Routes) > 0}
+	if integrity.Dynamic {
+		hash, size, err := hashFile(filepath.Join(releaseDir, releaseRoutesFilename))
+		if err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "routes could not be hashed", report, siteDir)
+			return ValidateResult{}, err
+		}
+		integrity.RoutesHash, integrity.RoutesSize = hash, size
+	}
+	if len(plan.Templates) > 0 {
+		indexHash, _, err := hashFile(filepath.Join(releaseDir, templateIndexFilename))
+		if err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "template index could not be hashed", report, siteDir)
+			return ValidateResult{}, err
+		}
+		integrity.TemplatesHash = indexHash
+		integrity.TemplateCount = len(plan.Templates)
+	}
+	manifestHash, err := writeIntegrityManifest(releaseDir, integrity)
+	if err != nil {
+		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "integrity manifest could not be written", report, siteDir)
 		return ValidateResult{}, err
 	}
 	checksum, err := bundle.WriteFileIndex(releaseDir, index)
@@ -496,7 +611,14 @@ func (s *Service) Validate(ctx context.Context, actor security.Principal, siteID
 		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "storage_error", "release index could not be written", report, siteDir)
 		return ValidateResult{}, err
 	}
-	if err := bundle.VerifyRelease(publicDir, index); err != nil {
+	// Only a dynamic release folds the manifest into the recorded checksum: it
+	// carries a private part that must be covered. A static release keeps the
+	// bare files.json hash that v0.1.8 recorded and compares, so an older binary
+	// can still run startup recovery over this data directory (rollback).
+	if integrity.Dynamic || integrity.TemplateCount > 0 {
+		checksum = sha256OfChecksum(checksum, manifestHash)
+	}
+	if err := bundle.VerifyDynamicRelease(publicDir, index, report.RoutesRoot); err != nil {
 		s.failDeployment(ctx, dep, model.DeploymentStateValidating, "integrity_failed", "release integrity check failed", report, siteDir)
 		return ValidateResult{}, err
 	}
@@ -516,6 +638,19 @@ func (s *Service) Validate(ctx context.Context, actor security.Principal, siteID
 			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "forms_conflict",
 				"bundle forms declaration is invalid for the effective schema", report, siteDir)
 			return ValidateResult{Deployment: s.reload(ctx, dep.ID), Report: *report}, err
+		}
+	}
+	// Dynamic routes are validated against the effective schema/ACL so the
+	// agent gets a diagnostic report before publish (FR-270).
+	if len(report.DesiredRoutes) > 0 {
+		if err := s.checkDynamicRoutes(ctx, dep.SiteID, report.DesiredRoutes, report.DesiredSchema); err != nil {
+			report.Errors = append(report.Errors, model.ValidationIssue{
+				Code: "query_not_public", Path: "backend/routes.json",
+				Message: "dynamic routes are incompatible with the effective schema or access policy", Severity: "error"})
+			report.Valid = false
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "dynamic_incompatible",
+				"dynamic routes are incompatible with the effective schema", report, siteDir)
+			return ValidateResult{Deployment: s.reload(ctx, dep.ID), Report: *report}, nil
 		}
 	}
 

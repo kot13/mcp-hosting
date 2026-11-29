@@ -10,6 +10,11 @@ import _ "embed"
 //go:embed bundle-v1.json
 var BundleSchema string
 
+// RoutesSchema is schemas/routes/v1.schema.json.
+//
+//go:embed routes-v1.json
+var RoutesSchema string
+
 // CollectionsSchema is schemas/collections/v1.schema.json.
 //
 //go:embed collections-v1.json

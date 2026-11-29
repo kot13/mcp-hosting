@@ -51,6 +51,11 @@ type ListQuery struct {
 	Limit   int
 	Offset  int
 	Fields  []string // projection; nil means all schema fields
+	// AfterID enables stable keyset pagination: only rows with id greater than
+	// AfterID (in byte order) are returned, ordered by id ascending. It takes
+	// precedence over Sort/Desc/Offset so a sitemap iterator stays stable under
+	// concurrent writes (FR-258).
+	AfterID string
 }
 
 // ErrInvalidPredicate means the stored access policy cannot be enforced.
@@ -399,7 +404,14 @@ func List(ctx context.Context, q queryer, collection *schemacontract.Collection,
 	}
 
 	orderBy := `"id" ASC`
-	if query.Sort != "" {
+	offset := query.Offset
+	if query.AfterID != "" {
+		// Keyset pagination: stable id ordering, no offset, cursor as a lower bound.
+		conditions = append(conditions, `"id" > ?`)
+		args = append(args, query.AfterID)
+		orderBy = `"id" ASC`
+		offset = 0
+	} else if query.Sort != "" {
 		field, ok := collection.Fields[query.Sort]
 		if ok {
 			column := quoteIdent(ColumnName(query.Sort))
@@ -419,7 +431,7 @@ func List(ctx context.Context, q queryer, collection *schemacontract.Collection,
 		statement += " WHERE " + strings.Join(conditions, " AND ")
 	}
 	statement += " ORDER BY " + orderBy + " LIMIT ? OFFSET ?"
-	args = append(args, query.Limit, query.Offset)
+	args = append(args, query.Limit, offset)
 
 	rows, err := q.QueryContext(ctx, statement, args...)
 	if err != nil {

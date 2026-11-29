@@ -326,6 +326,35 @@ hosting backup restore --id bak_... --target-dir /srv/restored
 - **Эксплуатация**: `GET /management/v1/usage`, `GET /sites/{id}/logs`, MCP
   `get_usage`, `get_logs`.
 
+## Динамические страницы (010)
+
+Опциональная capability `core.dynamic_pages`: серверный рендеринг HTML из коллекций
+по декларативному описанию маршрутов. Пользовательский код не исполняется; см.
+[ADR-0033](adr/0033-dynamic-pages-declarative-ssr.md).
+
+- **Bundle**: `manifest.json` → `"backend": {"routes": "backend/routes.json"}`;
+  приватные шаблоны в `templates/pages/*.html` и `templates/partials/*.html`.
+  `templates/` и `backend/` не отдаются по HTTP.
+- **Маршруты**: `schemas/routes/v1.schema.json`, `template_engine: "go-html-v1"`.
+  Путь — канонический `/segment/{param}/.../`; slug `[A-Za-z0-9_-]{1,128}`;
+  ≤8 сегментов и ≤4 параметров; пересечения маршрутов и reserved-путей запрещены.
+- **Запросы**: `one`/`many`, проекция из `public_read.fields`, фильтры только
+  публичные и `filterable`, сортировка — `sortable`, `one` требует уникальный
+  поиск. Bindings `route.*`/`query.*`/`queries.<alias>.<field>` образуют DAG.
+- **Шаблоны**: позитивный AST-allowlist; запрещены `call`, `printf`, `html`, `js`,
+  `urlquery`, присваивание, `break/continue`, вложенные `range`, рекурсия,
+  динамические имена шаблонов. Экранирование контекстное, raw-HTML из данных нет.
+- **Функции**: `money`, `number`, `date`, `upper`, `lower`, `truncate`, `default`,
+  `mediaURL`, `assetURL`, `url`, `pageURL` + безопасные builtins.
+- **Home page**: либо `public/index.html`, либо один маршрут `/` — ровно одно.
+- **HTTP**: только GET/HEAD (`405` иначе), `301` на канонический путь, `400` для
+  неверных query-параметров, `no-store`, непротекающий 404.
+- **Sitemap**: `/sitemap.xml` объединяет static и dynamic записи из живых данных;
+  переполнение — `503`.
+- **Публикация**: маршруты перепроверяются против действующей схемы и публичной
+  политики; несовместимость → `dynamic_incompatible`, несовместимый rollback
+  отклоняется.
+
 ---
 
 ## Конфигурация
@@ -353,6 +382,9 @@ Precedence: **defaults < `CONFIG_FILE` (JSON) < env**. Валидация при
 | `SITEDB_QUOTA_BYTES` | 1 GiB | квота данных сайта (файл + WAL) |
 | `MEDIA_QUOTA_BYTES` / `MEDIA_MAX_BYTES` | 1 GiB / 25 MiB | квота медиа на сайт / размер объекта |
 | `DATA_QUERY_TIMEOUT` / `DATA_MAX_LIMIT` / `DATA_MAX_OFFSET` | 2s / 100 / 10000 | лимиты публичных запросов |
+| `DYNAMIC_SITEMAP_MAX_URLS` | 10000 | предел URL в объединённом sitemap (до 50000) |
+| `RENDER_WORKER_PATH` | — | путь к `render-worker`: рендер в управляемом дочернем процессе с жёстким kill по дедлайну; без значения рендер идёт в процессе |
+| `RENDER_WORKERS` | 2 | одновременных процессов рендера |
 | `MCP_ENABLED` | true | включить `/mcp` |
 | `MCP_MAX_REQUEST_BYTES` / `MCP_MAX_RESPONSE_BYTES` | 1 MiB / 256 KiB | лимиты MCP-сообщений |
 | `MCP_TOOL_TIMEOUT` / `MCP_PAGE_SIZE` | 30s / 50 | таймаут tool call / страница списков |

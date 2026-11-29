@@ -29,6 +29,8 @@ import (
 	"mcp-hosting/internal/platform/dataapi"
 	"mcp-hosting/internal/platform/deploy"
 	"mcp-hosting/internal/platform/domain"
+	"mcp-hosting/internal/platform/dynamic/renderworker"
+	"mcp-hosting/internal/platform/dynamic/routes"
 	"mcp-hosting/internal/platform/formsapi"
 	"mcp-hosting/internal/platform/identity"
 	"mcp-hosting/internal/platform/ids"
@@ -38,6 +40,7 @@ import (
 	"mcp-hosting/internal/platform/notify"
 	"mcp-hosting/internal/platform/ops"
 	"mcp-hosting/internal/platform/preview"
+	"mcp-hosting/internal/platform/schemacontract"
 	"mcp-hosting/internal/platform/seo"
 	"mcp-hosting/internal/platform/site"
 	"mcp-hosting/internal/platform/sitedb"
@@ -242,15 +245,10 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("app: deployment service: %w", err)
 	}
-	if !opts.SkipRecovery {
-		if recovery, recoverErr := deployments.Recover(ctx); recoverErr != nil {
-			logger.Error("deployment_recovery_failed", "error", recoverErr.Error())
-		} else if recovery.Expired+recovery.Failed+recovery.Repaired+recovery.SitesWithoutRelease > 0 {
-			logger.Warn("deployment_recovered",
-				"expired", recovery.Expired, "failed", recovery.Failed,
-				"repaired", recovery.Repaired, "sites_without_release", recovery.SitesWithoutRelease)
-		}
-	}
+	// Deployment recovery runs AFTER the schema integrator is attached. It used to
+	// run before, so every journal decision in it was silently skipped (the
+	// integrator was still nil) and an open journal could survive a restart,
+	// blocking schema changes until the next startup (review P1).
 
 	siteDatabases, err := sitedb.NewManager(sitedb.Options{
 		DataDir:     cfg.DataDir,
@@ -279,6 +277,16 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		return nil, fmt.Errorf("app: content service: %w", err)
 	}
 	deployments.SetSchemaIntegrator(contentService)
+	deployments.SetDynamicChecker(dynamicChecker{content: contentService})
+	if !opts.SkipRecovery {
+		if recovery, recoverErr := deployments.Recover(ctx); recoverErr != nil {
+			logger.Error("deployment_recovery_failed", "error", recoverErr.Error())
+		} else if recovery.Expired+recovery.Failed+recovery.Repaired+recovery.SitesWithoutRelease > 0 {
+			logger.Warn("deployment_recovered",
+				"expired", recovery.Expired, "failed", recovery.Failed,
+				"repaired", recovery.Repaired, "sites_without_release", recovery.SitesWithoutRelease)
+		}
+	}
 
 	dataService, err := dataapi.New(dataapi.Config{
 		Manager:   siteDatabases,
@@ -454,6 +462,13 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Content: contentService,
 		Now:     now,
 		MaxBody: cfg.FormsMaxBody,
+		ActiveDeployment: func(ctx context.Context, siteID string) string {
+			site, err := store.GetSite(ctx, siteID)
+			if err != nil {
+				return ""
+			}
+			return site.ActiveDeploymentID
+		},
 		Audit: func(ctx context.Context, siteID, form, submissionID, requestID string) {
 			_ = store.InsertAudit(ctx, model.AuditEvent{
 				OccurredAt: now().UTC(), SiteID: siteID, Action: "form.submitted",
@@ -512,8 +527,20 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		return nil, fmt.Errorf("app: mcp service: %w", err)
 	}
 
+	// A supervised render worker is used when configured: it is the only way a
+	// template that computes without output can be stopped (ADR-0033 §3).
+	var renderPool *renderworker.Pool
+	if cfg.RenderWorkerPath != "" {
+		renderPool, err = renderworker.NewPool(cfg.RenderWorkerPath, httpapi.DefaultDynamicPagesLimits().RequestTimeout, cfg.RenderWorkers)
+		if err != nil {
+			_ = siteDatabases.Close()
+			_ = store.Close()
+			return nil, fmt.Errorf("app: render worker pool: %w", err)
+		}
+	}
 	server, err := httpapi.New(httpapi.Deps{
 		Config:        cfg,
+		RenderPool:    renderPool,
 		Sites:         sites,
 		Deployments:   deployments,
 		Content:       contentService,
@@ -733,4 +760,42 @@ func (a *App) Close() error {
 		_ = a.Analytics.Close()
 	}
 	return a.Store.Close()
+}
+
+// dynamicChecker re-validates a release's declarative routes against the site's
+// current effective schema and public access policy (FR-270/272/273).
+type dynamicChecker struct {
+	content *content.Service
+}
+
+func (c dynamicChecker) CheckRoutes(ctx context.Context, siteID string, body, desiredSchema []byte) error {
+	doc, issues := routes.Parse(body, 64<<10)
+	for _, issue := range issues {
+		if issue.Severity == "error" {
+			return fmt.Errorf("dynamic routes are invalid: %s", issue.Code)
+		}
+	}
+	// Validation checks against the schema that becomes effective at publish
+	// (the bundle declaration) when one is supplied; otherwise the current
+	// effective schema (FR-270).
+	var schema *schemacontract.Schema
+	if len(desiredSchema) > 0 {
+		parsed, problems := schemacontract.Parse(desiredSchema)
+		if len(problems) > 0 {
+			return fmt.Errorf("dynamic routes: bundle schema is invalid")
+		}
+		schema = parsed
+	} else {
+		revision, err := c.content.Schema(ctx, siteID)
+		if err != nil {
+			return fmt.Errorf("dynamic routes: effective schema unavailable: %w", err)
+		}
+		schema = revision.Schema
+	}
+	for _, issue := range routes.CheckAgainstSchema(doc, schema) {
+		if issue.Severity == "error" {
+			return fmt.Errorf("dynamic routes are incompatible: %s", issue.Code)
+		}
+	}
+	return nil
 }

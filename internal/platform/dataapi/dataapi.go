@@ -39,6 +39,31 @@ type Service struct {
 	cfg Config
 }
 
+// txReader adapts an open transaction to reader. A snapshot never opens a
+// nested transaction, so BeginTx here is an error.
+type txReader struct{ tx *sql.Tx }
+
+func (r txReader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return r.tx.QueryRowContext(ctx, query, args...)
+}
+
+func (r txReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return r.tx.QueryContext(ctx, query, args...)
+}
+
+func (r txReader) BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error) {
+	return nil, fmt.Errorf("dataapi: nested transaction is not allowed")
+}
+
+// reader is the minimal query surface shared by *sql.DB and an in-flight
+// transaction, so one implementation of every public read serves both the
+// stateless API and a page-wide Snapshot (FR-254).
+type reader interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
+
 // New creates the service.
 func New(cfg Config) (*Service, error) {
 	if cfg.Manager == nil {
@@ -66,6 +91,11 @@ type Params struct {
 	Sort    string
 	Desc    bool
 	Filters map[string]string
+	// Fields narrows the projection to the public fields the caller actually
+	// needs (FR-254). It can only subset public_read.fields: an empty list means
+	// the full public projection, and an unknown or non-public name is rejected
+	// rather than silently ignored.
+	Fields []string
 }
 
 // Page is the public envelope.
@@ -83,7 +113,12 @@ type Pagination struct {
 
 // CORSOrigins returns the allowed origins of a public collection.
 func (s *Service) CORSOrigins(ctx context.Context, siteID, collection string) []string {
-	schema, _, err := s.publicSchema(ctx, siteID, collection)
+	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
+	if err != nil {
+		return nil
+	}
+	defer handle.Release()
+	schema, _, err := s.publicSchema(ctx, handle.DB, siteID, collection)
 	if err != nil {
 		return nil
 	}
@@ -96,19 +131,13 @@ func (s *Service) CORSOrigins(ctx context.Context, siteID, collection string) []
 
 // publicSchema loads the schema visible to the public API. While a schema/release
 // transition is unfinished the previous snapshot is used.
-func (s *Service) publicSchema(ctx context.Context, siteID, collection string) (*schemacontract.Schema, *schemacontract.Collection, error) {
-	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
-	if err != nil {
-		return nil, nil, mapError(err)
-	}
-	defer handle.Release()
-
-	revision, err := sitedb.LoadRevision(ctx, handle.DB)
+func (s *Service) publicSchema(ctx context.Context, r reader, siteID, collection string) (*schemacontract.Schema, *schemacontract.Collection, error) {
+	revision, err := sitedb.LoadRevision(ctx, r)
 	if err != nil {
 		return nil, nil, err
 	}
 	schema := revision.Schema
-	if base, pending, err := sitedb.PendingJournal(ctx, handle.DB); err == nil && pending {
+	if base, pending, err := sitedb.PendingJournal(ctx, r); err == nil && pending {
 		schema = base
 	}
 	declared, ok := schema.Find(collection)
@@ -125,8 +154,29 @@ func (s *Service) publicSchema(ctx context.Context, siteID, collection string) (
 func (s *Service) List(ctx context.Context, siteID, collectionName string, params Params) (Page, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
+	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
+	if err != nil {
+		return Page{}, mapError(err)
+	}
+	defer handle.Release()
+	tx, err := handle.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Page{}, mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	sn := &Snapshot{svc: s, siteID: siteID, tx: tx, ctx: ctx}
+	return s.listIn(ctx, sn, siteID, collectionName, params)
+}
 
-	_, collection, err := s.publicSchema(ctx, siteID, collectionName)
+// listIn implements List against an open read session.
+func (s *Service) listIn(ctx context.Context, r reader, siteID, collectionName string, params Params) (Page, error) {
+	return s.listInto(ctx, r, siteID, collectionName, params, nil)
+}
+
+// listInto is listIn with an optional collector for the ids of the public media
+// referenced by the returned records.
+func (s *Service) listInto(ctx context.Context, r reader, siteID, collectionName string, params Params, media *MediaVisibility) (Page, error) {
+	_, collection, err := s.publicSchema(ctx, r, siteID, collectionName)
 	if err != nil {
 		return Page{}, err
 	}
@@ -144,7 +194,12 @@ func (s *Service) List(ctx context.Context, siteID, collectionName string, param
 		return Page{}, fmt.Errorf("%w: offset must be between 0 and %d", ErrInvalidPagination, s.cfg.MaxOffset)
 	}
 
-	allowedFilters := toSet(read.Filterable)
+	publicFields := toSet(read.Fields)
+	projection, err := projectionFor(read.Fields, params.Fields, publicFields)
+	if err != nil {
+		return Page{}, err
+	}
+	allowedFilters := usableListFields(read.Filterable, publicFields)
 	filters := make([]sitedb.Filter, 0, len(params.Filters))
 	names := make([]string, 0, len(params.Filters))
 	for name := range params.Filters {
@@ -172,18 +227,19 @@ func (s *Service) List(ctx context.Context, siteID, collectionName string, param
 
 	sortField := params.Sort
 	if sortField != "" {
-		if _, ok := toSet(read.Sortable)[sortField]; !ok {
+		if _, ok := usableListFields(read.Sortable, publicFields)[sortField]; !ok {
 			return Page{}, fmt.Errorf("%w: %s", ErrUnknownSort, sortField)
 		}
 	}
 
-	items, err := s.readRecords(ctx, siteID, collection, sitedb.ListQuery{
+	items, err := s.readRecordsInto(ctx, r, siteID, collection, sitedb.ListQuery{
 		Filters: filters,
 		Sort:    sortField,
 		Desc:    params.Desc,
 		Limit:   limit + 1,
 		Offset:  offset,
-	})
+		Fields:  projection,
+	}, media)
 	if err != nil {
 		return Page{}, err
 	}
@@ -194,16 +250,151 @@ func (s *Service) List(ctx context.Context, siteID, collectionName string, param
 	return Page{Items: items, Pagination: Pagination{Limit: limit, Offset: offset, HasMore: hasMore}}, nil
 }
 
+// KeysetRecord is one projected public record plus its stable id, used by the
+// dynamic sitemap iterator (FR-258).
+type KeysetRecord struct {
+	ID     string
+	Values map[string]any
+}
+
+// ListKeyset returns a bounded, stable-ordered page of public records starting
+// after a cursor id. It applies the same predicate, projection and public media
+// policy as List, but uses keyset (stable id) pagination rather than offset so
+// a sitemap enumeration stays stable under concurrent writes. The projection is
+// the full public allowlist; callers further subset to a route's declared
+// fields.
+func (s *Service) ListKeyset(ctx context.Context, siteID, collectionName string, filter map[string]string, afterID string, limit int) ([]KeysetRecord, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
+	defer cancel()
+	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer handle.Release()
+	tx, err := handle.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	sn := &Snapshot{svc: s, siteID: siteID, tx: tx, ctx: ctx}
+	return s.listKeysetIn(ctx, sn, siteID, collectionName, filter, afterID, limit)
+}
+
+// listKeysetIn implements ListKeyset against an open read session.
+func (s *Service) listKeysetIn(ctx context.Context, r reader, siteID, collectionName string, filter map[string]string, afterID string, limit int) ([]KeysetRecord, error) {
+	schema, collection, err := s.publicSchema(ctx, r, siteID, collectionName)
+	if err != nil {
+		return nil, err
+	}
+	_ = schema
+	read := collection.Access.PublicRead
+
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > s.cfg.MaxLimit {
+		return nil, fmt.Errorf("%w: limit must not exceed %d", ErrInvalidPagination, s.cfg.MaxLimit)
+	}
+
+	publicFields := toSet(read.Fields)
+	allowedFilters := usableListFields(read.Filterable, publicFields)
+	filters := make([]sitedb.Filter, 0, len(filter))
+	names := make([]string, 0, len(filter))
+	for name := range filter {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if _, ok := allowedFilters[name]; !ok {
+			return nil, fmt.Errorf("%w: %s", ErrUnknownFilter, name)
+		}
+		field, ok := collection.Fields[name]
+		if !ok {
+			if name == "id" {
+				filters = append(filters, sitedb.Filter{Field: name, Value: filter[name]})
+				continue
+			}
+			return nil, fmt.Errorf("%w: %s", ErrUnknownFilter, name)
+		}
+		value, problem := schemacontract.ParseFilterValue(field, filter[name])
+		if problem != nil {
+			return nil, fmt.Errorf("%w: %s", ErrFilterValue, name)
+		}
+		filters = append(filters, sitedb.Filter{Field: name, Value: value})
+	}
+
+	fields := make([]string, 0, len(read.Fields))
+	for _, name := range read.Fields {
+		if name == "id" || name == "created_at" || name == "updated_at" {
+			continue
+		}
+		if _, ok := collection.Fields[name]; !ok {
+			continue
+		}
+		fields = append(fields, name)
+	}
+
+	query := sitedb.ListQuery{
+		Filters: filters,
+		Where:   read.Where,
+		Limit:   limit,
+		AfterID: afterID,
+		Fields:  fields,
+	}
+	records, err := sitedb.List(ctx, r, collection, query)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
+	out := make([]KeysetRecord, 0, len(records))
+	fileIDs := make([]string, 0)
+	for _, record := range records {
+		for name, value := range record.Values {
+			if collection.Fields[name].Type == schemacontract.TypeFile {
+				if id, ok := value.(string); ok && id != "" {
+					fileIDs = append(fileIDs, id)
+				}
+			}
+		}
+	}
+	publicFiles, err := s.publicFiles(ctx, r, fileIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, record := range records {
+		out = append(out, KeysetRecord{
+			ID:     record.ID,
+			Values: project(record.Values, collection, read.Fields, publicFiles),
+		})
+	}
+	return out, nil
+}
+
 // Get returns one public record, 404 when it is hidden or absent.
 func (s *Service) Get(ctx context.Context, siteID, collectionName, recordID string) (map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
 
-	_, collection, err := s.publicSchema(ctx, siteID, collectionName)
+	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer handle.Release()
+	tx, err := handle.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return s.getIn(ctx, txReader{tx: tx}, siteID, collectionName, recordID)
+}
+
+// getIn implements Get against an open read session.
+func (s *Service) getIn(ctx context.Context, r reader, siteID, collectionName, recordID string) (map[string]any, error) {
+	_, collection, err := s.publicSchema(ctx, r, siteID, collectionName)
 	if err != nil {
 		return nil, err
 	}
-	items, err := s.readRecords(ctx, siteID, collection, sitedb.ListQuery{
+	items, err := s.readRecordsIn(ctx, r, siteID, collection, sitedb.ListQuery{
 		Filters: []sitedb.Filter{{Field: "id", Value: recordID}},
 		Limit:   1,
 	})
@@ -217,22 +408,47 @@ func (s *Service) Get(ctx context.Context, siteID, collectionName, recordID stri
 }
 
 // readRecords applies the same policy and field projection to every public query.
-func (s *Service) readRecords(ctx context.Context, siteID string, collection *schemacontract.Collection, query sitedb.ListQuery) ([]map[string]any, error) {
-	handle, err := s.cfg.Manager.Acquire(ctx, siteID)
-	if err != nil {
-		return nil, mapError(err)
-	}
-	defer handle.Release()
+func (s *Service) readRecordsIn(ctx context.Context, r reader, siteID string, collection *schemacontract.Collection, query sitedb.ListQuery) ([]map[string]any, error) {
+	return s.readRecordsInto(ctx, r, siteID, collection, query, nil)
+}
 
+// readRecordsInto is readRecordsIn with a collector for public media ids.
+func (s *Service) readRecordsInto(ctx context.Context, r reader, siteID string, collection *schemacontract.Collection, query sitedb.ListQuery, media *MediaVisibility) ([]map[string]any, error) {
 	read := collection.Access.PublicRead
 	query.Where = read.Where
+	// The effective projection is the caller's declared subset of the public
+	// allowlist; without a requested subset it is the whole public projection.
+	// The allowlist always applies first, so a request can only narrow it.
+	requested := query.Fields
+	narrowed := false
+	var response []string
 	query.Fields = make([]string, 0, len(read.Fields))
 	for _, name := range read.Fields {
 		if _, ok := collection.Fields[name]; ok {
 			query.Fields = append(query.Fields, name)
 		}
 	}
-	records, err := sitedb.List(ctx, handle.DB, collection, query)
+	if requested != nil {
+		narrowed = true
+		allowed := toSet(query.Fields)
+		// The response set keeps every requested name, including the system
+		// fields (id, created_at, updated_at) that project() serves from the
+		// record itself: a query that declares them must receive them.
+		response = make([]string, 0, len(requested))
+		columns := make([]string, 0, len(requested))
+		for _, name := range requested {
+			if _, ok := allowed[name]; ok {
+				response = append(response, name)
+				columns = append(columns, name)
+				continue
+			}
+			if isSystemField(name) {
+				response = append(response, name)
+			}
+		}
+		query.Fields = columns
+	}
+	records, err := sitedb.List(ctx, r, collection, query)
 	if err != nil {
 		if errors.Is(err, sitedb.ErrInvalidPredicate) {
 			return nil, ErrNotFound
@@ -249,13 +465,27 @@ func (s *Service) readRecords(ctx context.Context, siteID string, collection *sc
 			}
 		}
 	}
-	publicFiles, err := s.publicFiles(ctx, handle.DB, fileIDs)
+	publicFiles, err := s.publicFiles(ctx, r, fileIDs)
 	if err != nil {
 		return nil, err
 	}
+	if media != nil {
+		for id := range publicFiles {
+			media.add(id)
+		}
+	}
+	// Build the result with the same field set the SQL read used: narrowing the
+	// columns but projecting read.Fields still exposed undeclared system fields
+	// (id, created_at, updated_at) to the template (review P1). The public HTTP
+	// API passes no subset and keeps its full projection, including the system
+	// fields it always answered with.
+	projection := read.Fields
+	if narrowed {
+		projection = response
+	}
 	items := make([]map[string]any, 0, len(records))
 	for _, record := range records {
-		items = append(items, project(record.API(), collection, read.Fields, publicFiles))
+		items = append(items, project(record.API(), collection, projection, publicFiles))
 	}
 	return items, nil
 }
@@ -297,7 +527,7 @@ func project(values map[string]any, collection *schemacontract.Collection, field
 	return out
 }
 
-func (s *Service) publicFiles(ctx context.Context, db *sql.DB, ids []string) (map[string]struct{}, error) {
+func (s *Service) publicFiles(ctx context.Context, r reader, ids []string) (map[string]struct{}, error) {
 	out := make(map[string]struct{}, len(ids))
 	if len(ids) == 0 {
 		return out, nil
@@ -320,7 +550,7 @@ func (s *Service) publicFiles(ctx context.Context, db *sql.DB, ids []string) (ma
 		placeholders += "?"
 		args = append(args, id)
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id FROM _media WHERE public = 1 AND id IN (`+placeholders+`)`, args...)
+	rows, err := r.QueryContext(ctx, `SELECT id FROM _media WHERE public = 1 AND id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -333,6 +563,55 @@ func (s *Service) publicFiles(ctx context.Context, db *sql.DB, ids []string) (ma
 		out[id] = struct{}{}
 	}
 	return out, rows.Err()
+}
+
+// projectionFor narrows the public projection to the caller's declared fields.
+// An empty request keeps the full public projection; anything outside it is an
+// error, because a caller asking for a non-public field must be told so rather
+// than silently receiving a different shape.
+func projectionFor(publicFields, requested []string, allowed map[string]struct{}) ([]string, error) {
+	if len(requested) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(requested)+1)
+	seen := make(map[string]struct{}, len(requested))
+	for _, name := range requested {
+		if _, ok := allowed[name]; !ok {
+			return nil, fmt.Errorf("%w: %s", ErrUnknownFilter, name)
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out, nil
+}
+
+// isSystemField reports whether a name is a record system field rather than a
+// declared column of the collection.
+func isSystemField(name string) bool {
+	switch name {
+	case "id", "created_at", "updated_at":
+		return true
+	default:
+		return false
+	}
+}
+
+// usableListFields returns the fields of a set that are also in the current
+// public projection. A stored policy may name a field that is no longer in
+// public_read.fields: those must not be filterable, sortable or projected,
+// because that would re-expose a field whose publication was withdrawn
+// (FR-254). The current policy wins over the stored list.
+func usableListFields(values []string, public map[string]struct{}) map[string]struct{} {
+	out := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		if _, ok := public[value]; ok {
+			out[value] = struct{}{}
+		}
+	}
+	return out
 }
 
 func toSet(values []string) map[string]struct{} {

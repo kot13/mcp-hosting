@@ -6,6 +6,7 @@ package content
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,12 +23,15 @@ import (
 
 // Service errors.
 var (
-	ErrNotFound        = errors.New("content: not found")
-	ErrStaleRevision   = errors.New("content: stale schema revision")
-	ErrPlanInvalid     = errors.New("content: plan is unknown, expired or does not match")
-	ErrNoChanges       = errors.New("content: no changes")
-	ErrQuotaExceeded   = errors.New("content: site database quota exceeded")
-	ErrDestroyedChange = errors.New("content: destructive schema change is not allowed")
+	ErrNotFound      = errors.New("content: not found")
+	ErrStaleRevision = errors.New("content: stale schema revision")
+	// ErrSchemaTransitionOpen is returned when a publish owns the schema: its
+	// journal is open until the release activates or is abandoned.
+	ErrSchemaTransitionOpen = errors.New("content: a release is applying a schema change")
+	ErrPlanInvalid          = errors.New("content: plan is unknown, expired or does not match")
+	ErrNoChanges            = errors.New("content: no changes")
+	ErrQuotaExceeded        = errors.New("content: site database quota exceeded")
+	ErrDestroyedChange      = errors.New("content: destructive schema change is not allowed")
 	// ErrAccessChange means the declaration changes public access, which needs
 	// an explicit, separately audited call (ADR-0021 §3).
 	ErrAccessChange = errors.New("content: public access must be changed explicitly")
@@ -280,6 +284,60 @@ func (s *Service) PlanChange(ctx context.Context, siteID string, expectedRevisio
 	return plan, nil
 }
 
+// requireAccessValidAfterRollback checks a new access policy against the schema
+// that remains if every open publish journal is abandoned. It is a no-op when no
+// publish is in flight.
+func (s *Service) requireAccessValidAfterRollback(ctx context.Context, db *sql.DB, effective *schemacontract.Schema, collectionName string, read *schemacontract.PublicRead) error {
+	var steps string
+	err := db.QueryRowContext(ctx,
+		`SELECT steps FROM _journal WHERE state = 'schema_applied' ORDER BY updated_at DESC LIMIT 1`).Scan(&steps)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("content: read schema journal: %w", err)
+	}
+	var payload struct {
+		BaseSchema json.RawMessage `json:"base_schema"`
+	}
+	if err := json.Unmarshal([]byte(steps), &payload); err != nil || len(payload.BaseSchema) == 0 {
+		return nil
+	}
+	var base schemacontract.Schema
+	if err := json.Unmarshal(payload.BaseSchema, &base); err != nil {
+		return nil
+	}
+	// The restored schema carries the current access, so the predicate is the
+	// only thing that can dangle: validate it against the restored structure.
+	restored := base.Clone()
+	schemacontract.CarryAccess(restored, effective)
+	if _, problem := schemacontract.ApplyAccess(restored, collectionName, read); problem != nil {
+		if problem.Code == "unknown_collection" {
+			return fmt.Errorf("%w: collection %q exists only in the pending publish", ErrStaleRevision, collectionName)
+		}
+		return fmt.Errorf("%w: the policy is not valid against the schema that survives an aborted publish: %s",
+			ErrStaleRevision, problem.Message)
+	}
+	return nil
+}
+
+// sameAccessSchema returns the plan's desired schema with the access policy that
+// is in force now, so applying a plan never changes access. If the plan's
+// declaration would change access relative to the current schema, the plan is
+// stale: it was built against a policy that has since been changed.
+func sameAccessSchema(desired, current *schemacontract.Schema) (*schemacontract.Schema, error) {
+	if desired == nil || current == nil {
+		return desired, nil
+	}
+	diff := schemacontract.DiffSchemas(current, desired)
+	if len(diff.AccessChanges) > 0 {
+		return nil, fmt.Errorf("%w: access changed since the plan was created", ErrStaleRevision)
+	}
+	updated := desired.Clone()
+	schemacontract.CarryAccess(updated, current)
+	return updated, nil
+}
+
 func describeAccess(diff schemacontract.Diff) string {
 	parts := make([]string, 0, len(diff.AccessChanges))
 	for _, change := range diff.AccessChanges {
@@ -341,6 +399,22 @@ func (s *Service) ApplyPlan(ctx context.Context, siteID, planID string, expected
 	if current.Revision != plan.BaseRevision {
 		return sitedb.Revision{}, schemacontract.Diff{}, fmt.Errorf("%w: expected %d, current %d", ErrStaleRevision, plan.BaseRevision, current.Revision)
 	}
+	// A publish that is in flight owns the schema until it activates or is
+	// abandoned: its rollback restores the pre-publish structure, which would
+	// erase a change committed here in the meantime (review P1).
+	if _, pending, err := sitedb.PendingJournal(ctx, handle.DB); err != nil {
+		return sitedb.Revision{}, schemacontract.Diff{}, err
+	} else if pending {
+		return sitedb.Revision{}, schemacontract.Diff{}, ErrSchemaTransitionOpen
+	}
+	// The revision alone is not enough to make a plan current: a transition
+	// that was rolled back restores a schema while moving forward, so the plan's
+	// declaration may disagree with the access policy now in force (review P1).
+	// Access is applied explicitly and is never part of a schema plan.
+	desired, err := sameAccessSchema(plan.Desired, current.Schema)
+	if err != nil {
+		return sitedb.Revision{}, schemacontract.Diff{}, err
+	}
 
 	tx, err := handle.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -348,13 +422,13 @@ func (s *Service) ApplyPlan(ctx context.Context, siteID, planID string, expected
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := sitedb.ApplySchemaTx(ctx, tx, current.Schema, plan.Desired); err != nil {
+	if err := sitedb.ApplySchemaTx(ctx, tx, current.Schema, desired); err != nil {
 		if errors.Is(err, sitedb.ErrDuplicate) {
 			return sitedb.Revision{}, schemacontract.Diff{}, fmt.Errorf("%w: unique index would be violated", ErrDestroyedChange)
 		}
 		return sitedb.Revision{}, schemacontract.Diff{}, err
 	}
-	encoded, err := plan.Desired.Encode()
+	encoded, err := desired.Encode()
 	if err != nil {
 		return sitedb.Revision{}, schemacontract.Diff{}, err
 	}
@@ -402,6 +476,13 @@ func (s *Service) SetAccess(ctx context.Context, siteID, collectionName string, 
 
 	current, err := sitedb.LoadRevision(ctx, handle.DB)
 	if err != nil {
+		return sitedb.Revision{}, err
+	}
+	// While a publish's journal is open, the schema that will actually survive a
+	// failure of that publish is the pre-publish one. Validating against the
+	// temporary schema accepted predicates on fields the abort then removed,
+	// leaving the collection permanently unusable (review P1).
+	if err := s.requireAccessValidAfterRollback(ctx, handle.DB, current.Schema, collectionName, read); err != nil {
 		return sitedb.Revision{}, err
 	}
 	updated, problem := schemacontract.ApplyAccess(current.Schema, collectionName, read)

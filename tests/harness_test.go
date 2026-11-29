@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -107,6 +108,10 @@ func (h *harness) start(migrationsFS fs.FS) {
 
 // restart closes and reopens the whole stack on the same data directory,
 // proving persistence (A001-04).
+// cfgStore is the platform store of the running app, used by upgrade tests to
+// rewrite rows into shapes produced by earlier releases.
+func (h *harness) cfgStore() *sql.DB { return h.app.Store.DB() }
+
 func (h *harness) restart() {
 	h.t.Helper()
 	h.server.Close()

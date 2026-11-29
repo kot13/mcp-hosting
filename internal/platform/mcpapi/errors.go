@@ -102,6 +102,18 @@ func toAPIError(err error, requestID string) apiError {
 	case errors.Is(err, deploy.ErrIntegrity):
 		base.Code = "integrity_failed"
 		base.Message = "release integrity check failed"
+	case errors.Is(err, deploy.ErrDynamicUnavailable):
+		base.Code = "capability_unavailable"
+		base.Message = "declarative dynamic pages are not available in this build"
+		base.Details = map[string]any{"capability": "core.dynamic_pages"}
+	case errors.Is(err, deploy.ErrDynamicIncompatible):
+		// A rollback whose dynamic routes no longer fit the current schema or
+		// access policy (FR-273) (F15).
+		base.Code = "dynamic_incompatible"
+		base.Message = "the release's dynamic routes are incompatible with the current schema or access policy"
+		base.Details = map[string]any{
+			"hint": "make the bundle's routes match the effective schema and public policy, then re-deploy",
+		}
 	case errors.Is(err, deploy.ErrTooLarge):
 		base.Code = "too_large"
 		base.Message = "the artifact exceeds the configured limit"
@@ -129,9 +141,16 @@ func toAPIError(err error, requestID string) apiError {
 		base.Code = "access_change_requires_explicit_apply"
 		base.Message = "public access changes require an explicit access call, not a schema migration"
 		base.Details = map[string]any{"hint": "use the management API access endpoint"}
+	case errors.Is(err, content.ErrSchemaTransitionOpen):
+		base.Code = "invalid_state"
+		base.Message = "a release is applying a schema change; wait for it to finish or be abandoned"
+		base.Details = map[string]any{"reason": "schema_transition_open"}
+		base.Retryable = true
 	case errors.Is(err, content.ErrStaleRevision):
+		// Covers both a moved revision and a policy that no longer fits the
+		// schema; either way the change must be planned again.
 		base.Code = "stale_schema_revision"
-		base.Message = "the schema revision changed; re-plan the change"
+		base.Message = "the schema changed; plan the change again"
 		base.Retryable = true
 	case errors.Is(err, content.ErrPlanInvalid):
 		base.Code = "plan_invalid"
@@ -183,7 +202,8 @@ func httpStatusOf(code string) int {
 	case "unauthorized":
 		return http.StatusUnauthorized
 	case "conflict", "invalid_state", "stale_active_deployment", "stale_schema_revision",
-		"plan_invalid", "checksum_mismatch", "media_referenced", "schema_conflict":
+		"plan_invalid", "checksum_mismatch", "media_referenced", "schema_conflict",
+		"dynamic_incompatible", "capability_unavailable":
 		return http.StatusConflict
 	case "validation_failed", "unsupported_change", "access_change_requires_explicit_apply",
 		"confirmation_required", "confirmation_invalid", "unsupported_media_type":

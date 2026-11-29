@@ -26,15 +26,16 @@ type ErrorCode string
 
 // Stable error codes. Message text may change; codes may not.
 const (
-	CodeValidation   ErrorCode = "validation_failed"
-	CodeUnauthorized ErrorCode = "unauthorized"
-	CodeForbidden    ErrorCode = "forbidden"
-	CodeNotFound     ErrorCode = "not_found"
-	CodeConflict     ErrorCode = "conflict"
-	CodeTooLarge     ErrorCode = "too_large"
-	CodeRateLimit    ErrorCode = "rate_limit"
-	CodeUnavailable  ErrorCode = "unavailable"
-	CodeInternal     ErrorCode = "internal"
+	CodeValidation            ErrorCode = "validation_failed"
+	CodeUnauthorized          ErrorCode = "unauthorized"
+	CodeForbidden             ErrorCode = "forbidden"
+	CodeNotFound              ErrorCode = "not_found"
+	CodeConflict              ErrorCode = "conflict"
+	CodeTooLarge              ErrorCode = "too_large"
+	CodeRateLimit             ErrorCode = "rate_limit"
+	CodeUnavailable           ErrorCode = "unavailable"
+	CodeCapabilityUnavailable ErrorCode = "capability_unavailable"
+	CodeInternal              ErrorCode = "internal"
 
 	// Stage 003 data codes.
 	CodeStaleSchemaRevision  ErrorCode = "stale_schema_revision"
@@ -42,6 +43,7 @@ const (
 	CodeUnsupportedChange    ErrorCode = "unsupported_change"
 	CodeAccessChange         ErrorCode = "access_change_requires_explicit_apply"
 	CodeSchemaConflict       ErrorCode = "schema_conflict"
+	CodeDynamicIncompatible  ErrorCode = "dynamic_incompatible"
 	CodeMediaReferenced      ErrorCode = "media_referenced"
 	CodeMediaQuotaExceeded   ErrorCode = "media_quota_exceeded"
 	CodeUnsupportedMediaType ErrorCode = "unsupported_media_type"
@@ -161,6 +163,24 @@ func mapError(err error) *APIError {
 		return newAPIError(http.StatusConflict, CodeStaleActive, "active deployment changed; refresh and retry")
 	case errors.Is(err, deploy.ErrIntegrity):
 		return newAPIError(http.StatusConflict, CodeIntegrity, "release integrity check failed")
+	case errors.Is(err, deploy.ErrDynamicUnavailable):
+		// The runtime switch is closed: the same code the bundle validator and
+		// the capability catalog report, so an agent sees one answer everywhere.
+		e := newAPIError(http.StatusConflict, CodeCapabilityUnavailable,
+			"declarative dynamic pages are not available in this build")
+		e.Details = map[string]any{"capability": "core.dynamic_pages"}
+		return e
+	case errors.Is(err, deploy.ErrDynamicIncompatible):
+		// A rollback whose dynamic routes no longer fit the current schema or
+		// access policy (FR-273): a conflict the operator must resolve, never a
+		// generic internal error (F15).
+		e := newAPIError(http.StatusConflict, CodeDynamicIncompatible,
+			"the release's dynamic routes are incompatible with the current schema or access policy")
+		e.Details = map[string]any{
+			"reason": "dynamic_incompatible",
+			"hint":   "make the bundle's routes match the effective schema and public policy, then re-deploy",
+		}
+		return e
 	case errors.Is(err, deploy.ErrTooLarge):
 		return errTooLarge()
 	case errors.Is(err, deploy.ErrUploadExpired):
@@ -193,6 +213,17 @@ func mapError(err error) *APIError {
 		return e
 	case errors.Is(err, content.ErrAccessChange):
 		return newAPIError(http.StatusUnprocessableEntity, CodeAccessChange, "public access must be changed explicitly")
+	case errors.Is(err, content.ErrStaleRevision):
+		// A plan or policy built against a schema that no longer applies.
+		e := newAPIError(http.StatusConflict, CodeInvalidState,
+			"the change was built against a schema that no longer applies; plan it again")
+		e.Details = map[string]any{"reason": "stale_revision"}
+		return e
+	case errors.Is(err, content.ErrSchemaTransitionOpen):
+		e := newAPIError(http.StatusConflict, CodeInvalidState,
+			"a release is applying a schema change; wait for it to finish or be abandoned")
+		e.Details = map[string]any{"reason": "schema_transition_open"}
+		return e
 	case errors.Is(err, content.ErrStaleRevision):
 		return newAPIError(http.StatusConflict, CodeStaleSchemaRevision, "the schema revision changed; re-plan the change")
 	case errors.Is(err, content.ErrPlanInvalid):

@@ -61,7 +61,8 @@ func (s *Server) formsSubmissionHandler() http.Handler {
 			s.writeError(w, r, errNotFound("resource not found"))
 			return
 		}
-		definition, _, err := s.deps.Content.Forms(r.Context(), siteID)
+		active := s.activeDeploymentID(r.Context(), siteID)
+		definition, _, err := s.deps.Content.Forms(r.Context(), siteID, active)
 		if err != nil {
 			s.writeError(w, r, errNotFound("resource not found"))
 			return
@@ -204,7 +205,7 @@ func (s *Server) handleListForms(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	definition, deploymentID, err := s.deps.Content.Forms(r.Context(), siteID)
+	definition, deploymentID, err := s.deps.Content.Forms(r.Context(), siteID, s.activeDeploymentID(r.Context(), siteID))
 	if err != nil {
 		if errors.Is(err, content.ErrFormsUnavailable) {
 			s.writeJSON(w, r, http.StatusOK, map[string]any{"site_id": siteID, "deployment_id": "", "items": []any{}})
@@ -232,7 +233,7 @@ func (s *Server) handleListSubmissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(r.PathValue("form"))
-	definition, _, err := s.deps.Content.Forms(r.Context(), siteID)
+	definition, _, err := s.deps.Content.Forms(r.Context(), siteID, s.activeDeploymentID(r.Context(), siteID))
 	if err != nil {
 		s.writeError(w, r, errNotFound("resource not found"))
 		return

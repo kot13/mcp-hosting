@@ -21,6 +21,7 @@ import (
 	"mcp-hosting/internal/platform/dataapi"
 	"mcp-hosting/internal/platform/deploy"
 	"mcp-hosting/internal/platform/domain"
+	"mcp-hosting/internal/platform/dynamic/renderworker"
 	"mcp-hosting/internal/platform/formsapi"
 	"mcp-hosting/internal/platform/identity"
 	"mcp-hosting/internal/platform/mcpapi"
@@ -32,16 +33,19 @@ import (
 
 // Deps are the dependencies of the HTTP adapter.
 type Deps struct {
-	Config        config.Config
-	Sites         *site.Service
-	Deployments   *deploy.Service
-	Content       *content.Service
-	DataAPI       *dataapi.Service
-	Media         *media.Service
-	MCP           *mcpapi.Service
-	Identity      *identity.Service
-	OAuth         *identity.OAuth
-	Forms         *formsapi.Service
+	Config      config.Config
+	Sites       *site.Service
+	Deployments *deploy.Service
+	Content     *content.Service
+	DataAPI     *dataapi.Service
+	Media       *media.Service
+	MCP         *mcpapi.Service
+	Identity    *identity.Service
+	OAuth       *identity.OAuth
+	Forms       *formsapi.Service
+	// RenderPool renders pages in supervised child processes. Nil keeps the
+	// in-process renderer (A010-10 not satisfied).
+	RenderPool    *renderworker.Pool
 	Domains       *domain.Service
 	Analytics     *analytics.Service
 	Backup        *backup.Service
@@ -76,6 +80,11 @@ type Server struct {
 	formLimiters map[string]*rateLimiter
 	now          func() time.Time
 	routes       []Route
+	// renderPool renders pages in supervised child processes; nil keeps the
+	// in-process renderer (A010-10).
+	renderPool *renderworker.Pool
+	// dynamicCache holds compiled dynamic releases (bounded LRU, F3).
+	dynamicCache *dynamicCacheStore
 }
 
 // New builds the adapter. It fails on invalid host policy configuration rather
@@ -105,6 +114,8 @@ func New(deps Deps) (*Server, error) {
 		limiter:      newRateLimiter(deps.Config.RateLimitPerMinute, time.Minute, deps.Now),
 		formLimiters: make(map[string]*rateLimiter),
 		now:          deps.Now,
+		dynamicCache: newDynamicCacheStore(dynamicCacheCapacity),
+		renderPool:   deps.RenderPool,
 	}
 	s.routes = []Route{
 		{Method: http.MethodGet, Pattern: "/healthz", Description: "Liveness probe."},

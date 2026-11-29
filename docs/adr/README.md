@@ -36,5 +36,6 @@
 | [0030](./0030-certmagic-in-core.md) | CertMagic в Core, отказ от внешнего TLS-прокси как runtime-зависимости | принято |
 | [0031](./0031-agent-knowledge-and-contract.md) | Единая база знаний агента и расширение development contract | предлагается |
 | [0032](./0032-one-public-domain-per-site.md) | Один сайт — один публичный домен (slug-хост или custom-домен) | принято |
+| [0033](./0033-dynamic-pages-declarative-ssr.md) | Динамические страницы: декларативный SSR на коллекциях, go-html-v1, bounded execution | предлагается |
 
 План и задачи этапа: [docs/plans](../plans/).
