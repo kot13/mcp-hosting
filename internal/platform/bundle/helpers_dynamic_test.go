@@ -19,8 +19,13 @@ func enableDynamicPages(t *testing.T) {
 // deploy path, not only reported by the catalog: a bundle that declares
 // backend.routes is refused with the same capability_unavailable code.
 func TestDynamicBundlesAreRefusedWhileOnHold(t *testing.T) {
+	// The capability ships available from 0.2.0; the switch must still be able
+	// to hold the feature, so the hold is applied explicitly for this test.
+	previous := capabilities.DynamicPagesStatus
+	capabilities.DynamicPagesStatus = capabilities.StatusPlanned
+	t.Cleanup(func() { capabilities.DynamicPagesStatus = previous })
 	if capabilities.DynamicPagesAvailable() {
-		t.Fatal("the default build must keep dynamic pages on hold")
+		t.Fatal("holding dynamic pages did not take effect")
 	}
 	entries := []zipEntry{
 		{Name: "manifest.json", Body: []byte(`{"schema_version":1,"name":"Hold","backend":{"routes":"backend/routes.json"}}`)},

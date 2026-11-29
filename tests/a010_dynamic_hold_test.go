@@ -11,8 +11,10 @@ import (
 	"mcp-hosting/internal/platform/capabilities"
 )
 
-// The integration harness must opt in explicitly: the default build refuses
-// dynamic bundles (see the hold test in the bundle package).
+// enableDynamicPages makes the dependency of a test on the switch explicit.
+// The capability ships available from 0.2.0, so this is a no-op in practice; it
+// stays so a test states what it needs and keeps working if the feature is ever
+// held again.
 func enableDynamicPages(t *testing.T) {
 	t.Helper()
 	previous := capabilities.DynamicPagesStatus
@@ -20,9 +22,21 @@ func enableDynamicPages(t *testing.T) {
 	t.Cleanup(func() { capabilities.DynamicPagesStatus = previous })
 }
 
+// holdDynamicPages closes the switch for one test, proving the hold still works
+// now that the feature ships available.
+func holdDynamicPages(t *testing.T) {
+	t.Helper()
+	previous := capabilities.DynamicPagesStatus
+	capabilities.DynamicPagesStatus = capabilities.StatusPlanned
+	t.Cleanup(func() { capabilities.DynamicPagesStatus = previous })
+}
+
 // Review R1: publishing a dynamic bundle must fail in the running app while
-// the feature is held, not only in the capability catalog.
+// the feature is held, not only in the capability catalog. The capability ships
+// available, so the hold is applied explicitly here: the switch must still work
+// in both directions after 0.2.0.
 func TestDynamicPublishIsRefusedWhileOnHold(t *testing.T) {
+	holdDynamicPages(t)
 	h := newHarnessWithOptions(t, app.Options{})
 	admin := h.bootstrapAdmin()
 	const slug = "held"

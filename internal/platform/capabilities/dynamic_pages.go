@@ -6,11 +6,13 @@ package capabilities
 // feature is available while a bundle with routes is rejected — or published
 // without a guard.
 //
-// Stage 010 is on hold: the security review found that a runaway render cannot
-// yet be interrupted (a worker pool is the chosen design, ADR-0033 §3) and the
-// review of the remaining findings is still open. A bundle that declares
-// backend.routes is rejected at validation, before any template is compiled.
-var DynamicPagesStatus = StatusPlanned
+// Stage 010 ships available from 0.2.0: the security review findings are
+// closed, including ADR-0033 §3 — a render that computes without emitting
+// output is killed by a supervised child process (renderworker, enabled with
+// RENDER_WORKER_PATH). The switch is kept, not deleted: it is how a future
+// defect can hold the feature without a code change, and every path that can
+// activate or serve a dynamic release honours it.
+var DynamicPagesStatus = StatusAvailable
 
 // DynamicPagesAvailable reports whether this build serves dynamic pages.
 func DynamicPagesAvailable() bool { return DynamicPagesStatus == StatusAvailable }
@@ -22,6 +24,5 @@ func DynamicPagesHoldReason() string {
 		return ""
 	}
 	return "hold: creating a bundle with backend.routes is not supported by this build; " +
-		"declarative dynamic pages are held out of the release until the security review " +
-		"closes (ADR-0033 §3)"
+		"declarative dynamic pages have been held out of this release (ADR-0033)"
 }

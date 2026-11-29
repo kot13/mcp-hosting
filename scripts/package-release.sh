@@ -21,9 +21,16 @@ cp "$ROOT/LICENSE" "$ROOT/LICENSE-APACHE-2.0" "$ROOT/NOTICE" "$BUNDLE/"
 cp "$ROOT"/docs/runbooks/*.md "$BUNDLE/docs/runbooks/"
 
 for arch in amd64 arm64; do
-  for cmd in server cli; do
-    name=hosting
-    [[ "$cmd" == "server" ]] && name=hosting-server
+  # Three binaries: hosting (CLI), hosting-server (Core) and
+  # hosting-render-worker (supervised SSR renderer, ADR-0033 §3). The renderer is
+  # separate on purpose: it must be killable without touching Core, and
+  # RENDER_WORKER_PATH points at it.
+  for cmd in server cli render-worker; do
+    case "$cmd" in
+      server) name=hosting-server ;;
+      cli) name=hosting ;;
+      *) name=hosting-render-worker ;;
+    esac
     GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false \
       -ldflags "-s -w -X mcp-hosting/internal/platform/buildinfo.Version=$VERSION -X mcp-hosting/internal/platform/buildinfo.Commit=$COMMIT" \
       -o "$BUNDLE/bin/linux-$arch/$name" "$ROOT/cmd/$cmd"
@@ -65,7 +72,8 @@ cat > "$BUNDLE/verify.md" <<'VERIFY'
 2. From the unpacked bundle run `sha256sum -c SHA256SUMS`.
 3. If signatures were published: `cosign verify-blob --signature SHA256SUMS.sig --key <public key> SHA256SUMS`.
 4. Inspect `sbom.json` for the module inventory.
-5. Install with the two binaries and the systemd unit from docs/runbooks/bare-metal.md.
+5. Install with the three binaries (hosting, hosting-server, hosting-render-worker)
+   and the systemd unit from docs/runbooks/bare-metal.md.
 VERIFY
 
 (cd "$BUNDLE" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
