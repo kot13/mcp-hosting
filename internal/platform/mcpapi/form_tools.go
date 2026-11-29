@@ -32,7 +32,7 @@ func (s *Service) registerFormTools(server *mcp.Server, principal security.Princ
 		if _, err := s.authorizeSite(ctx, principal, in.SiteID); err != nil {
 			return nil, err
 		}
-		definition, deploymentID, err := s.deps.Content.Forms(ctx, in.SiteID)
+		definition, deploymentID, err := s.deps.Content.Forms(ctx, in.SiteID, s.activeDeploymentID(ctx, principal, in.SiteID))
 		if err != nil {
 			if strings.Contains(err.Error(), "forms are not active") {
 				return map[string]any{"site_id": in.SiteID, "deployment_id": "", "items": []any{}}, nil
@@ -57,7 +57,7 @@ func (s *Service) registerFormTools(server *mcp.Server, principal security.Princ
 		if _, err := s.authorizeSite(ctx, principal, in.SiteID); err != nil {
 			return nil, err
 		}
-		definition, _, err := s.deps.Content.Forms(ctx, in.SiteID)
+		definition, _, err := s.deps.Content.Forms(ctx, in.SiteID, s.activeDeploymentID(ctx, principal, in.SiteID))
 		if err != nil {
 			return nil, newError("not_found", "no forms are active for this site")
 		}
@@ -97,4 +97,14 @@ func (s *Service) registerFormTools(server *mcp.Server, principal security.Princ
 			"pagination": map[string]any{"limit": limit, "offset": in.Offset, "total": total},
 		}, nil
 	})
+}
+
+// activeDeploymentID returns the site's active release id, which the public
+// form set follows.
+func (s *Service) activeDeploymentID(ctx context.Context, principal security.Principal, siteID string) string {
+	site, err := s.deps.Sites.Get(ctx, principal, siteID, "")
+	if err != nil {
+		return ""
+	}
+	return site.ActiveDeploymentID
 }

@@ -133,7 +133,9 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 	previousForms := []byte(nil)
 	formsApplied := false
 	if len(desiredForms) > 0 && s.integrator != nil {
-		previous, err := s.integrator.ApplyBundleForms(ctx, siteID, dep.ID, desiredForms)
+		// The previous declaration is the one the currently active release
+		// carries: expectedActive is the pointer this publish is racing against.
+		previous, err := s.integrator.ApplyBundleForms(ctx, siteID, dep.ID, expectedActive, desiredForms)
 		if err != nil {
 			if len(desiredSchema) > 0 {
 				s.abandonSchemaTransition(siteID, dep.ID)
@@ -265,8 +267,11 @@ func (s *Service) Rollback(ctx context.Context, actor security.Principal, siteID
 			return model.Deployment{}, model.Site{}, fmt.Errorf("%w: %v", ErrDynamicIncompatible, err)
 		}
 	}
+	// The rollback target's forms are already stored per release, so switching
+	// the active pointer is enough: nothing is written before the switch, which
+	// is why a rejected rollback can no longer change public forms (review P1).
 	if s.integrator != nil && len(rollbackForms) > 0 {
-		if _, err := s.integrator.ApplyBundleForms(ctx, siteID, dep.ID, rollbackForms); err != nil {
+		if err := s.integrator.StoreReleaseForms(ctx, siteID, dep.ID, rollbackForms); err != nil {
 			return model.Deployment{}, model.Site{}, err
 		}
 	}
@@ -274,12 +279,9 @@ func (s *Service) Rollback(ctx context.Context, actor security.Principal, siteID
 	if err := s.store.ActivateDeployment(ctx, siteID, dep.ID, expectedActive, current, event, s.now().UTC()); err != nil {
 		return model.Deployment{}, model.Site{}, s.mapStoreError(err)
 	}
-	// A release without a forms declaration removes public form endpoints. This
-	// is part of the rollback's effect on a live site, so it must not be lost when
-	// the request is cancelled after the switch.
-	if s.integrator != nil && len(rollbackForms) == 0 {
-		s.restoreForms(siteID, nil)
-	}
+	// A release without a forms declaration exposes no form endpoints: the active
+	// release has no stored declaration, so nothing is served. No cleanup write is
+	// needed, and none can be lost to a cancelled request.
 	if s.cfg.SEO != nil {
 		if release, releaseErr := s.releaseFor(dep); releaseErr == nil {
 			if seoErr := s.cfg.SEO(ctx, siteID, *release); seoErr != nil {

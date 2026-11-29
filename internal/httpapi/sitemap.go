@@ -320,3 +320,15 @@ func staticSitemapExists(release *deploy.Release) bool {
 }
 
 var _ = context.Background
+
+// activeDeploymentID returns the site's active release id, which the public
+// form set follows. A lookup failure yields no active release, so no form is
+// served rather than a stale one.
+func (s *Server) activeDeploymentID(ctx context.Context, siteID string) string {
+	// A site with no active release has no public forms.
+	release, err := s.deps.Deployments.ResolveActive(ctx, siteID)
+	if err != nil {
+		return ""
+	}
+	return release.DeploymentID
+}

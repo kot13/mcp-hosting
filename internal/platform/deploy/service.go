@@ -116,8 +116,11 @@ type Config struct {
 type SchemaIntegrator interface {
 	CheckBundleSchema(ctx context.Context, siteID string, desired []byte) error
 	CheckBundleForms(ctx context.Context, siteID string, desiredSchema, desiredForms []byte) error
-	ApplyBundleForms(ctx context.Context, siteID, deploymentID string, desired []byte) ([]byte, error)
+	ApplyBundleForms(ctx context.Context, siteID, deploymentID, activeDeploymentID string, desired []byte) ([]byte, error)
 	RestoreForms(ctx context.Context, siteID, deploymentID string, payload []byte) error
+	// StoreReleaseForms records a release's forms declaration without activating
+	// anything.
+	StoreReleaseForms(ctx context.Context, siteID, deploymentID string, payload []byte) error
 	ApplyBundleSchema(ctx context.Context, siteID, deploymentID string, desired []byte) error
 	CompleteSchemaTransition(ctx context.Context, siteID, deploymentID string) error
 	AbandonSchemaTransition(ctx context.Context, siteID, deploymentID string) error

@@ -394,6 +394,11 @@ func ensureServiceTables(ctx context.Context, db *sql.DB) error {
 			created_at TEXT NOT NULL,
 			published_at TEXT
 		)`,
+		`CREATE TABLE IF NOT EXISTS _release_forms (
+			deployment_id TEXT PRIMARY KEY,
+			forms_json TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS _forms (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			deployment_id TEXT NOT NULL DEFAULT '',

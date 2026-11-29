@@ -38,6 +38,9 @@ type Config struct {
 	MaxBody int64
 	// Audit records form submissions without payload content.
 	Audit func(ctx context.Context, siteID, form, submissionID, requestID string)
+	// ActiveDeployment returns the site's active release id. The public form set
+	// follows it, so this is how a submission knows which declarations apply.
+	ActiveDeployment func(ctx context.Context, siteID string) string
 }
 
 // Service accepts public submissions.
@@ -66,7 +69,11 @@ type Result struct {
 // Submit validates and stores one submission. idemKey may be empty, in which
 // case duplicate protection is not promised (FR-085).
 func (s *Service) Submit(ctx context.Context, siteID, formName string, values map[string]string, idemKey, requestID string) (Result, error) {
-	definition, _, err := s.cfg.Content.Forms(ctx, siteID)
+	active := ""
+	if s.cfg.ActiveDeployment != nil {
+		active = s.cfg.ActiveDeployment(ctx, siteID)
+	}
+	definition, _, err := s.cfg.Content.Forms(ctx, siteID, active)
 	if err != nil {
 		if errors.Is(err, content.ErrFormsUnavailable) {
 			return Result{}, ErrFormNotFound

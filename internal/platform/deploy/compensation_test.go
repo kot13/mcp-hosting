@@ -21,8 +21,11 @@ func (r *recordingIntegrator) CheckBundleSchema(context.Context, string, []byte)
 func (r *recordingIntegrator) CheckBundleForms(context.Context, string, []byte, []byte) error {
 	return nil
 }
-func (r *recordingIntegrator) ApplyBundleForms(context.Context, string, string, []byte) ([]byte, error) {
+func (r *recordingIntegrator) ApplyBundleForms(context.Context, string, string, string, []byte) ([]byte, error) {
 	return nil, nil
+}
+func (r *recordingIntegrator) StoreReleaseForms(context.Context, string, string, []byte) error {
+	return nil
 }
 func (r *recordingIntegrator) RestoreForms(ctx context.Context, _, _ string, payload []byte) error {
 	r.mu.Lock()

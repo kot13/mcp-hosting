@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -750,5 +751,42 @@ func TestA003_05_RestartCompletesJournalOfSwitchedRelease(t *testing.T) {
 	// The activated schema, including its collection, is effective.
 	if !liveSchemaHasField(t, h, siteID, "reviews", "rating") {
 		t.Fatal("the switched release's schema was not applied after restart")
+	}
+}
+
+// Review P1: public forms must follow the active release. Forms were stored as
+// one row written BEFORE the release switch, so a rollback rejected with 409
+// still replaced them with the target release's declaration while the active
+// release stayed in place.
+func TestA003_05_RejectedRollbackDoesNotChangeForms(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	const slug = "forms-pointer"
+	siteID := h.newSite(admin, "Forms Pointer", slug)
+
+	// First release: form v1.
+	first, _ := h.deployBundle(admin, siteID, demoBundle(t, demoForms))
+	// Second release: form v2.
+	second, _ := h.deployBundle(admin, siteID, demoBundle(t, strings.Replace(demoForms, `"name": "demo_request"`, `"name": "demo_request_v2"`, 1)))
+
+	active := h.activeDeployment(admin, siteID)
+	if active == "" {
+		t.Fatal("no active deployment")
+	}
+	// A rollback of the FIRST release with a stale expected_active is rejected.
+	if response := h.rollbackDeployment(admin, siteID, first.ID, "dep_stale_pointer"); response.Status != http.StatusConflict {
+		t.Fatalf("rollback with a stale expected active: want 409, got %s", response)
+	}
+	// The active release did not change...
+	if current := h.activeDeployment(admin, siteID); current != second.ID {
+		t.Fatalf("active deployment changed: %s -> %s", second.ID, current)
+	}
+	// ...so the public forms must not have changed either.
+	response := h.request(http.MethodGet, managementHost, "/management/v1/sites/"+siteID+"/forms", nil, withToken(admin))
+	if response.Status != http.StatusOK {
+		t.Fatalf("read forms: %s", response)
+	}
+	if !strings.Contains(string(response.Body), "demo_request_v2") {
+		t.Fatalf("a rejected rollback changed the public forms: %s", response.Body)
 	}
 }

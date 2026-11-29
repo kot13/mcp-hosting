@@ -461,6 +461,13 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Content: contentService,
 		Now:     now,
 		MaxBody: cfg.FormsMaxBody,
+		ActiveDeployment: func(ctx context.Context, siteID string) string {
+			site, err := store.GetSite(ctx, siteID)
+			if err != nil {
+				return ""
+			}
+			return site.ActiveDeploymentID
+		},
 		Audit: func(ctx context.Context, siteID, form, submissionID, requestID string) {
 			_ = store.InsertAudit(ctx, model.AuditEvent{
 				OccurredAt: now().UTC(), SiteID: siteID, Action: "form.submitted",
