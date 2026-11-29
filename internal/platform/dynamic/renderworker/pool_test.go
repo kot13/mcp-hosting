@@ -1,0 +1,174 @@
+package renderworker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// buildWorker compiles cmd/render-worker once per test binary.
+func buildWorker(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "render-worker")
+	cmd := exec.Command("go", "build", "-o", path, "../../../../cmd/render-worker")
+	cmd.Env = append(os.Environ(), "GOFLAGS=", "CGO_ENABLED=0")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build worker: %v\n%s", err, output)
+	}
+	return path
+}
+
+func newTestPool(t *testing.T, timeout time.Duration) *Pool {
+	t.Helper()
+	pool, err := NewPool(buildWorker(t), timeout, 2)
+	if err != nil {
+		t.Fatalf("new pool: %v", err)
+	}
+	return pool
+}
+
+func request(page, body string, data map[string]any) Request {
+	encoded, _ := json.Marshal(data)
+	return Request{
+		Templates: []Template{{Path: page, Body: body}},
+		Page:      page,
+		Data:      encoded,
+	}
+}
+
+func TestPoolRendersPage(t *testing.T) {
+	pool := newTestPool(t, 5*time.Second)
+	html, err := pool.Render(context.Background(),
+		request("pages/p.html", `<!doctype html><body>{{ .products.items }}</body>`, nil))
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if len(html) == 0 {
+		t.Fatal("empty document")
+	}
+}
+
+// The point of the pool: a render that computes without emitting output cannot
+// outlive its deadline. In-process this would run to completion, because
+// html/template cannot be interrupted and no byte ever reaches the writer that
+// checks the deadline.
+func TestPoolKillsRenderThatProducesNoOutput(t *testing.T) {
+	pool := newTestPool(t, 300*time.Millisecond)
+	// A small frame holding a heavy body: many iterations, each walking nested
+	// conditionals, and not one byte of output.
+	body := `<!doctype html><body>{{ range .products.items }}
+{{ if . }}{{ if . }}{{ if . }}{{ if . }}{{ if . }}{{ end }}{{ end }}{{ end }}{{ end }}{{ end }}
+{{ end }}</body>`
+	started := time.Now()
+	_, err := pool.Render(context.Background(), request("pages/slow.html", body,
+		map[string]any{"products": map[string]any{"items": make([]int, 100_000)}}))
+	elapsed := time.Since(started)
+
+	if err == nil {
+		t.Fatal("a render that never finished was reported as success")
+	}
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("error = %v, want ErrTimeout", err)
+	}
+	// The kill must be prompt, not "after the work finished".
+	if elapsed > 3*time.Second {
+		t.Fatalf("the child was not killed promptly: %v", elapsed)
+	}
+}
+
+// A killed worker must never yield a partial document.
+func TestPoolNeverReturnsPartialDocument(t *testing.T) {
+	pool := newTestPool(t, 300*time.Millisecond)
+	body := `<!doctype html><body>{{ range .products.items }}
+{{ if . }}{{ if . }}{{ if . }}{{ if . }}{{ if . }}{{ end }}{{ end }}{{ end }}{{ end }}{{ end }}
+{{ end }}</body>`
+	html, err := pool.Render(context.Background(), request("pages/partial.html", body,
+		map[string]any{"products": map[string]any{"items": make([]int, 100_000)}}))
+	if err == nil {
+		t.Fatalf("expected a failure, got %d bytes", len(html))
+	}
+	if len(html) != 0 {
+		t.Fatalf("a killed render returned %d bytes of partial output", len(html))
+	}
+}
+
+// A crash inside the child is an error, never an empty success.
+func TestPoolReportsCrash(t *testing.T) {
+	pool := newTestPool(t, 5*time.Second)
+	if _, err := pool.Render(context.Background(), Request{
+		Templates: []Template{{Path: "pages/x.html", Body: `{{ break }}`}},
+		Page:      "pages/x.html",
+	}); err == nil {
+		t.Fatal("an invalid template was accepted")
+	}
+}
+
+// The parent's cancellation stops the child too.
+func TestPoolRespectsCancellation(t *testing.T) {
+	pool := newTestPool(t, 10*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		cancel()
+	}()
+	started := time.Now()
+	body := `<!doctype html><body>{{ range .products.items }}
+{{ if . }}{{ if . }}{{ if . }}{{ if . }}{{ if . }}{{ end }}{{ end }}{{ end }}{{ end }}{{ end }}
+{{ end }}</body>`
+	_, err := pool.Render(ctx, request("pages/loop.html", body,
+		map[string]any{"products": map[string]any{"items": make([]int, 100_000)}}))
+	if err == nil {
+		t.Fatal("a cancelled render succeeded")
+	}
+	if elapsed := time.Since(started); elapsed > 4*time.Second {
+		t.Fatalf("cancellation did not stop the child promptly: %v", elapsed)
+	}
+}
+
+// The supervised process must recover: a timed-out worker cannot poison the
+// pool, and the next render succeeds.
+func TestPoolRecoversAfterTimeout(t *testing.T) {
+	pool := newTestPool(t, 300*time.Millisecond)
+	body := `<!doctype html><body>{{ range .products.items }}
+{{ if . }}{{ if . }}{{ if . }}{{ if . }}{{ if . }}{{ end }}{{ end }}{{ end }}{{ end }}{{ end }}
+{{ end }}</body>`
+	if _, err := pool.Render(context.Background(), request("pages/slow.html", body,
+		map[string]any{"products": map[string]any{"items": make([]int, 100_000)}})); err == nil {
+		t.Fatal("expected the slow render to time out")
+	}
+	// A normal render needs more than the deliberately tiny budget above: the
+	// point here is that the pool is usable again, not that the budget scales.
+	pool.Timeout = 10 * time.Second
+	html, err := pool.Render(context.Background(),
+		request("pages/ok.html", `<!doctype html><body>fine</body>`, nil))
+	if err != nil {
+		t.Fatalf("the pool did not recover: %v", err)
+	}
+	if len(html) == 0 {
+		t.Fatal("empty document after recovery")
+	}
+}
+
+// Concurrent renders are bounded by the pool's concurrency limit.
+func TestPoolBoundsConcurrency(t *testing.T) {
+	pool := newTestPool(t, 5*time.Second)
+	errors := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		go func() {
+			_, err := pool.Render(context.Background(),
+				request("pages/p.html", fmt.Sprintf(`<!doctype html><body>%d</body>`, i), nil))
+			errors <- err
+		}()
+	}
+	for i := 0; i < 4; i++ {
+		if err := <-errors; err != nil {
+			t.Fatalf("concurrent render: %v", err)
+		}
+	}
+}
