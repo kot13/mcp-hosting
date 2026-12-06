@@ -79,10 +79,12 @@ type Config struct {
 	DataMaxOffset     int
 	// DynamicSitemapMaxURLs bounds the merged sitemap document (A010-17 needs
 	// up to 20000 URLs, so this is configurable, not a constant).
-	DynamicSitemapMaxURLs int
-	// RenderWorkerPath is the supervised render worker binary. Empty keeps the
-	// in-process renderer, whose deadline cannot interrupt a computing template
-	// (ADR-0033 §3, A010-10).
+	DynamicSitemapMaxURLs       int
+	DynamicRequestTimeout       time.Duration
+	DynamicSitemapMaxBytes      int
+	DynamicMaxConcurrentPerSite int
+	// RenderWorkerPath is retained for legacy config compatibility and tests.
+	// hosting-server always starts its own isolated worker.
 	RenderWorkerPath string
 	// RenderWorkers bounds simultaneous render processes.
 	RenderWorkers int
@@ -173,54 +175,57 @@ func Default() Config {
 		HTTPMaxBodyBytes:   256 * 1024,
 		RateLimitPerMinute: 600,
 
-		BundleMaxBytes:            100 << 20, // 100 MiB ZIP
-		BundleMaxExtractedBytes:   500 << 20, // 500 MiB extracted
-		BundleMaxFiles:            20000,
-		BundleMaxFileBytes:        100 << 20,
-		BundleMaxCompressionRatio: 100,
-		UploadTTL:                 time.Hour,
-		PreviewTTL:                30 * time.Minute,
-		DeploymentRetention:       10,
-		DeploymentCleanupGrace:    0,
-		MaxConcurrentUploads:      4,
-		DiskFreeReserveBytes:      1 << 30, // 1 GiB reserve
-		SiteDBMaxOpen:             16,
-		SiteDBIdleTimeout:         5 * time.Minute,
-		SiteDBBusyTimeout:         5 * time.Second,
-		SiteDBQuotaBytes:          1 << 30,
-		MediaQuotaBytes:           1 << 30,
-		MediaMaxBytes:             25 << 20,
-		MediaUploadTTL:            time.Hour,
-		DataQueryTimeout:          2 * time.Second,
-		DataMaxLimit:              100,
-		DataMaxOffset:             10000,
-		DynamicSitemapMaxURLs:     10000,
-		RenderWorkers:             2,
-		MCPEnabled:                true,
-		MCPMaxRequestBytes:        1 << 20,
-		MCPToolTimeout:            30 * time.Second,
-		MCPMaxResponseBytes:       256 << 10,
-		MCPConfirmTTL:             5 * time.Minute,
-		MCPPageSize:               50,
-		OAuthIssuer:               "http://localhost:8080",
-		OAuthResource:             "http://localhost:8080/mcp",
-		AccountRegistration:       "invite",
-		FormsMaxBody:              64 << 10,
-		BackupRetention:           7,
-		BackupInterval:            24 * time.Hour,
-		TLSAskHosts:               []string{"core"},
-		TLSEnable:                 false,
-		TLSListenAddr:             "0.0.0.0:443",
-		HTTPListenAddr:            "0.0.0.0:80",
-		ACMECA:                    "https://acme-v02.api.letsencrypt.org/directory",
-		JobsWorkers:               2,
-		JobsLease:                 60 * time.Second,
-		JobsPollInterval:          time.Second,
-		JobsRetryBase:             10 * time.Second,
-		SQLiteBusyTimeout:         5 * time.Second,
-		SQLiteSynchronous:         "NORMAL",
-		SQLiteMaxOpenConns:        8,
-		LogLevel:                  "info",
+		BundleMaxBytes:              100 << 20, // 100 MiB ZIP
+		BundleMaxExtractedBytes:     500 << 20, // 500 MiB extracted
+		BundleMaxFiles:              20000,
+		BundleMaxFileBytes:          100 << 20,
+		BundleMaxCompressionRatio:   100,
+		UploadTTL:                   time.Hour,
+		PreviewTTL:                  30 * time.Minute,
+		DeploymentRetention:         10,
+		DeploymentCleanupGrace:      0,
+		MaxConcurrentUploads:        4,
+		DiskFreeReserveBytes:        1 << 30, // 1 GiB reserve
+		SiteDBMaxOpen:               16,
+		SiteDBIdleTimeout:           5 * time.Minute,
+		SiteDBBusyTimeout:           5 * time.Second,
+		SiteDBQuotaBytes:            1 << 30,
+		MediaQuotaBytes:             1 << 30,
+		MediaMaxBytes:               25 << 20,
+		MediaUploadTTL:              time.Hour,
+		DataQueryTimeout:            2 * time.Second,
+		DataMaxLimit:                100,
+		DataMaxOffset:               10000,
+		DynamicSitemapMaxURLs:       10000,
+		RenderWorkers:               32,
+		DynamicRequestTimeout:       2 * time.Second,
+		DynamicSitemapMaxBytes:      10 << 20,
+		DynamicMaxConcurrentPerSite: 4,
+		MCPEnabled:                  true,
+		MCPMaxRequestBytes:          1 << 20,
+		MCPToolTimeout:              30 * time.Second,
+		MCPMaxResponseBytes:         256 << 10,
+		MCPConfirmTTL:               5 * time.Minute,
+		MCPPageSize:                 50,
+		OAuthIssuer:                 "http://localhost:8080",
+		OAuthResource:               "http://localhost:8080/mcp",
+		AccountRegistration:         "invite",
+		FormsMaxBody:                64 << 10,
+		BackupRetention:             7,
+		BackupInterval:              24 * time.Hour,
+		TLSAskHosts:                 []string{"core"},
+		TLSEnable:                   false,
+		TLSListenAddr:               "0.0.0.0:443",
+		HTTPListenAddr:              "0.0.0.0:80",
+		ACMECA:                      "https://acme-v02.api.letsencrypt.org/directory",
+		JobsWorkers:                 2,
+		JobsLease:                   60 * time.Second,
+		JobsPollInterval:            time.Second,
+		JobsRetryBase:               10 * time.Second,
+		SQLiteBusyTimeout:           5 * time.Second,
+		SQLiteSynchronous:           "NORMAL",
+		SQLiteMaxOpenConns:          8,
+		LogLevel:                    "info",
 	}
 }
 
@@ -283,44 +288,49 @@ type fileConfig struct {
 	DataQueryTimeoutMS        *int      `json:"data_query_timeout_ms"`
 	DataMaxLimit              *int      `json:"data_max_limit"`
 	DataMaxOffset             *int      `json:"data_max_offset"`
-	DynamicSitemapMaxURLs     *int      `json:"dynamic_sitemap_max_urls"`
-	RenderWorkerPath          *string   `json:"render_worker_path"`
-	RenderWorkers             *int      `json:"render_workers"`
-	MCPEnabled                *bool     `json:"mcp_enabled"`
-	MCPMaxRequestBytes        *int64    `json:"mcp_max_request_bytes"`
-	MCPToolTimeoutMS          *int      `json:"mcp_tool_timeout_ms"`
-	MCPMaxResponseBytes       *int      `json:"mcp_max_response_bytes"`
-	MCPConfirmTTLMS           *int      `json:"mcp_confirm_ttl_ms"`
-	MCPPageSize               *int      `json:"mcp_page_size"`
-	OAuthIssuer               *string   `json:"oauth_issuer"`
-	OAuthResource             *string   `json:"oauth_resource"`
-	AccountRegistration       *string   `json:"account_registration"`
-	FormsMaxBody              *int64    `json:"forms_max_body"`
-	SMTPAddr                  *string   `json:"smtp_addr"`
-	SMTPFrom                  *string   `json:"smtp_from"`
-	SMTPInsecure              *bool     `json:"smtp_insecure"`
-	TLSAskRequireProxy        *bool     `json:"tls_ask_require_proxy"`
-	TLSAskHosts               *[]string `json:"tls_ask_hosts"`
-	TLSEnable                 *bool     `json:"tls_enable"`
-	AllowExternalProxy        *bool     `json:"allow_external_proxy"`
-	TLSListenAddr             *string   `json:"tls_listen_addr"`
-	HTTPListenAddr            *string   `json:"http_listen_addr"`
-	ACMEEmail                 *string   `json:"acme_email"`
-	ACMECA                    *string   `json:"acme_ca"`
-	ACMEStorageDir            *string   `json:"acme_storage_dir"`
-	PublicAddresses           *[]string `json:"public_addresses"`
-	BackupExternalDir         *string   `json:"backup_external_dir"`
-	BackupRetention           *int      `json:"backup_retention"`
-	BackupIntervalHours       *int      `json:"backup_interval_hours"`
-	JobsWorkers               *int      `json:"jobs_workers"`
-	JobsLeaseMS               *int      `json:"jobs_lease_ms"`
-	JobsPollIntervalMS        *int      `json:"jobs_poll_interval_ms"`
-	JobsRetryBaseMS           *int      `json:"jobs_retry_base_ms"`
-	SQLiteBusyTimeoutMS       *int      `json:"sqlite_busy_timeout_ms"`
-	SQLiteSynchronous         *string   `json:"sqlite_synchronous"`
-	SQLiteMaxOpenConns        *int      `json:"sqlite_max_open_conns"`
-	LogLevel                  *string   `json:"log_level"`
-	AllowNonLoopback          *bool     `json:"allow_non_loopback_bind"`
+
+	DynamicSitemapMaxURLs       *int    `json:"dynamic_sitemap_max_urls"`
+	DynamicSitemapMaxBytes      *int    `json:"dynamic_sitemap_max_bytes"`
+	DynamicMaxConcurrentPerSite *int    `json:"dynamic_max_concurrent_per_site"`
+	DynamicRequestTimeout       *string `json:"dynamic_request_timeout"`
+	RenderWorkerPath            *string `json:"render_worker_path"`
+	RenderWorkers               *int    `json:"render_workers"`
+
+	MCPEnabled          *bool     `json:"mcp_enabled"`
+	MCPMaxRequestBytes  *int64    `json:"mcp_max_request_bytes"`
+	MCPToolTimeoutMS    *int      `json:"mcp_tool_timeout_ms"`
+	MCPMaxResponseBytes *int      `json:"mcp_max_response_bytes"`
+	MCPConfirmTTLMS     *int      `json:"mcp_confirm_ttl_ms"`
+	MCPPageSize         *int      `json:"mcp_page_size"`
+	OAuthIssuer         *string   `json:"oauth_issuer"`
+	OAuthResource       *string   `json:"oauth_resource"`
+	AccountRegistration *string   `json:"account_registration"`
+	FormsMaxBody        *int64    `json:"forms_max_body"`
+	SMTPAddr            *string   `json:"smtp_addr"`
+	SMTPFrom            *string   `json:"smtp_from"`
+	SMTPInsecure        *bool     `json:"smtp_insecure"`
+	TLSAskRequireProxy  *bool     `json:"tls_ask_require_proxy"`
+	TLSAskHosts         *[]string `json:"tls_ask_hosts"`
+	TLSEnable           *bool     `json:"tls_enable"`
+	AllowExternalProxy  *bool     `json:"allow_external_proxy"`
+	TLSListenAddr       *string   `json:"tls_listen_addr"`
+	HTTPListenAddr      *string   `json:"http_listen_addr"`
+	ACMEEmail           *string   `json:"acme_email"`
+	ACMECA              *string   `json:"acme_ca"`
+	ACMEStorageDir      *string   `json:"acme_storage_dir"`
+	PublicAddresses     *[]string `json:"public_addresses"`
+	BackupExternalDir   *string   `json:"backup_external_dir"`
+	BackupRetention     *int      `json:"backup_retention"`
+	BackupIntervalHours *int      `json:"backup_interval_hours"`
+	JobsWorkers         *int      `json:"jobs_workers"`
+	JobsLeaseMS         *int      `json:"jobs_lease_ms"`
+	JobsPollIntervalMS  *int      `json:"jobs_poll_interval_ms"`
+	JobsRetryBaseMS     *int      `json:"jobs_retry_base_ms"`
+	SQLiteBusyTimeoutMS *int      `json:"sqlite_busy_timeout_ms"`
+	SQLiteSynchronous   *string   `json:"sqlite_synchronous"`
+	SQLiteMaxOpenConns  *int      `json:"sqlite_max_open_conns"`
+	LogLevel            *string   `json:"log_level"`
+	AllowNonLoopback    *bool     `json:"allow_non_loopback_bind"`
 }
 
 func applyFile(cfg *Config) error {
@@ -442,6 +452,19 @@ func applyFile(cfg *Config) error {
 	}
 	if fc.DynamicSitemapMaxURLs != nil {
 		cfg.DynamicSitemapMaxURLs = *fc.DynamicSitemapMaxURLs
+	}
+	if fc.DynamicSitemapMaxBytes != nil {
+		cfg.DynamicSitemapMaxBytes = *fc.DynamicSitemapMaxBytes
+	}
+	if fc.DynamicMaxConcurrentPerSite != nil {
+		cfg.DynamicMaxConcurrentPerSite = *fc.DynamicMaxConcurrentPerSite
+	}
+	if fc.DynamicRequestTimeout != nil {
+		d, err := time.ParseDuration(*fc.DynamicRequestTimeout)
+		if err != nil {
+			return fmt.Errorf("dynamic_request_timeout: %w", err)
+		}
+		cfg.DynamicRequestTimeout = d
 	}
 	if fc.RenderWorkerPath != nil {
 		cfg.RenderWorkerPath = *fc.RenderWorkerPath
@@ -677,6 +700,10 @@ func applyEnv(cfg *Config, getenv func(string) (string, bool)) error {
 		intVal("DATA_MAX_OFFSET", &cfg.DataMaxOffset),
 		intVal("DYNAMIC_SITEMAP_MAX_URLS", &cfg.DynamicSitemapMaxURLs),
 		intVal("RENDER_WORKERS", &cfg.RenderWorkers),
+		intVal("DYNAMIC_MAX_CONCURRENT_GLOBAL", &cfg.RenderWorkers),
+		intVal("DYNAMIC_MAX_CONCURRENT_PER_SITE", &cfg.DynamicMaxConcurrentPerSite),
+		intVal("DYNAMIC_SITEMAP_MAX_BYTES", &cfg.DynamicSitemapMaxBytes),
+		durationVal("DYNAMIC_REQUEST_TIMEOUT", &cfg.DynamicRequestTimeout),
 		intVal("BUNDLE_MAX_FILES", &cfg.BundleMaxFiles),
 		intVal("BUNDLE_MAX_COMPRESSION_RATIO", &cfg.BundleMaxCompressionRatio),
 		intVal("DEPLOYMENT_RETENTION", &cfg.DeploymentRetention),
@@ -912,6 +939,15 @@ func (c Config) Validate() error {
 	}
 	if c.DynamicSitemapMaxURLs < 1 || c.DynamicSitemapMaxURLs > 50000 {
 		return fmt.Errorf("DYNAMIC_SITEMAP_MAX_URLS must be between 1 and 50000")
+	}
+	if c.DynamicSitemapMaxBytes < 1024 || c.DynamicSitemapMaxBytes > 50<<20 {
+		return fmt.Errorf("DYNAMIC_SITEMAP_MAX_BYTES must be between 1024 and 52428800")
+	}
+	if c.RenderWorkers < 1 || c.RenderWorkers > 128 || c.DynamicMaxConcurrentPerSite < 1 || c.DynamicMaxConcurrentPerSite > 128 {
+		return fmt.Errorf("dynamic concurrency limits must be between 1 and 128")
+	}
+	if c.DynamicRequestTimeout < 100*time.Millisecond || c.DynamicRequestTimeout > 3*time.Second {
+		return fmt.Errorf("DYNAMIC_REQUEST_TIMEOUT must be between 100ms and 3s")
 	}
 	if c.DataMaxOffset < 0 || c.DataMaxOffset > 1000000 {
 		return fmt.Errorf("DATA_MAX_OFFSET must be between 0 and 1000000")

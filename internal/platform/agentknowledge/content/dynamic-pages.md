@@ -35,12 +35,10 @@ with `"path": "/"`. Declaring both (or neither) is a validation error.
 - Output is bounded; unsafe template constructs are rejected at validation.
 - Static and dynamic pages coexist in one bundle; bundling no routes changes nothing.
 
-## Not available in this build (merge hold)
+## Runtime availability
 
-`core.dynamic_pages` is reported as `planned`, not `available`. Bundles that declare
-`backend.routes` are not supported by this build: the stage 010 implementation is
-held out of the release until the security review is repeated. The review findings
-are fixed on the branch, but full interruption of a runaway render and the
-site write-lock behaviour of a pinned page read are still open design decisions.
-Until it is released, answer `capability_unavailable` and do not paste templates
-or routes into a bundle. The rest of this topic describes the intended contract.
+Check `core.dynamic_pages` before using this contract. The installation reports
+the feature as available after the isolated renderer passes its startup probe.
+An installation without an isolated renderer returns `capability_unavailable`
+for bundles with `backend.routes`. Read effective limits from the development
+contract.

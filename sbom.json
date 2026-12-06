@@ -221,7 +221,7 @@
     {
       "name": "golang.org/x/sys",
       "version": "v0.49.0",
-      "indirect": true
+      "indirect": false
     },
     {
       "name": "golang.org/x/term",

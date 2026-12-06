@@ -70,6 +70,39 @@ func (h *harness) publishFormsSite(admin, slug string, collections, forms string
 	return siteID
 }
 
+func TestFormsFollowCommittedRelease(t *testing.T) {
+	h := newHarness(t)
+	admin := h.bootstrapAdmin()
+	const slug = "forms-switch"
+	siteID := h.newSite(admin, "Forms Switch", slug)
+	first, _ := h.deployBundle(admin, siteID, bundleWithForms(t, leadsSchema, contactForms))
+	candidateForms := strings.Replace(contactForms, `"name": "contact"`, `"name": "candidate"`, 1)
+	candidate := h.prepareAndUpload(admin, siteID, bundleWithForms(t, leadsSchema, candidateForms))
+	if response := h.validateDeployment(admin, siteID, candidate); response.Status != http.StatusOK {
+		t.Fatalf("validate candidate: %s", response)
+	}
+	if response := h.publishDeployment(admin, siteID, candidate, ""); response.Status != http.StatusConflict {
+		t.Fatalf("publish with stale active ID: %s", response)
+	}
+	formStatus := func() int {
+		return h.submitForm(slug, map[string]any{"name": "Example", "email": "example@example.test", "message": "Hello"},
+			withHeader("Content-Type", "application/json")).Status
+	}
+	if status := formStatus(); status != http.StatusCreated {
+		t.Fatalf("active form after failed publish: %d", status)
+	}
+	withoutForms, _ := h.deployBundle(admin, siteID, zipFixture(t, "plain"))
+	if status := formStatus(); status != http.StatusNotFound {
+		t.Fatalf("form survived switching to a release without forms: %d", status)
+	}
+	if response := h.rollbackDeployment(admin, siteID, first.ID, withoutForms.ID); response.Status != http.StatusOK {
+		t.Fatalf("rollback: %s", response)
+	}
+	if status := formStatus(); status != http.StatusCreated {
+		t.Fatalf("active form after rollback: %d", status)
+	}
+}
+
 func (h *harness) submitForm(slug string, body map[string]any, options ...requestOption) apiResponse {
 	h.t.Helper()
 	return h.request(http.MethodPost, slug+".localhost", "/_forms/v1/contact", body, options...)

@@ -29,7 +29,7 @@ func (s *Service) activatable(dep model.Deployment) bool {
 	if len(routesJSON) == 0 {
 		return true
 	}
-	return capabilities.DynamicPagesAvailable()
+	return !s.cfg.Limits.DisableDynamicPages && capabilities.DynamicPagesAvailable()
 }
 
 // CleanupReport summarizes garbage collection.
@@ -203,10 +203,9 @@ func (s *Service) SweepOrphanJournals(ctx context.Context, sites []model.Site) {
 		// failed publish, and A003-05 requires an interrupted one to be preserved.
 		var toAbandon, toComplete []string
 		for _, id := range openIDs {
-			if _, err := s.store.GetDeploymentByID(ctx, id); err != nil {
+			if dep, err := s.store.GetDeployment(ctx, site.ID, id); err != nil {
 				continue
-			}
-			if site.ActiveDeploymentID == id {
+			} else if site.ActiveDeploymentID == id || dep.PublishedAt != nil {
 				toComplete = append(toComplete, id)
 				continue
 			}
@@ -299,14 +298,62 @@ func (s *Service) Cleanup(ctx context.Context) (CleanupReport, error) {
 			if _, opened := openJournals[dep.ID]; opened {
 				continue
 			}
-			if err := s.store.DeleteDeploymentRow(ctx, dep.ID); err != nil {
+			removed, err := s.collectRelease(ctx, dep)
+			if err != nil {
 				return report, err
 			}
-			s.removeDeploymentFiles(dep, true)
-			report.Deleted++
+			if removed {
+				report.Deleted++
+			}
 		}
 	}
 	return report, nil
+}
+
+// PinRelease protects the immutable files until the public request completes.
+func (s *Service) PinRelease(release *Release) (func(), bool) {
+	id := release.DeploymentID
+	s.releasesMu.Lock()
+	if s.collecting[id] {
+		s.releasesMu.Unlock()
+		return nil, false
+	}
+	s.pins[id]++
+	s.releasesMu.Unlock()
+	unpin := func() {
+		s.releasesMu.Lock()
+		defer s.releasesMu.Unlock()
+		if s.pins[id] == 1 {
+			delete(s.pins, id)
+		} else {
+			s.pins[id]--
+		}
+	}
+	if _, err := os.Stat(release.PublicDir); err != nil {
+		unpin()
+		return nil, false
+	}
+	return unpin, true
+}
+
+func (s *Service) collectRelease(ctx context.Context, dep model.Deployment) (bool, error) {
+	s.releasesMu.Lock()
+	if s.pins[dep.ID] != 0 {
+		s.releasesMu.Unlock()
+		return false, nil
+	}
+	s.collecting[dep.ID] = true
+	s.releasesMu.Unlock()
+	defer func() {
+		s.releasesMu.Lock()
+		defer s.releasesMu.Unlock()
+		delete(s.collecting, dep.ID)
+	}()
+	if err := s.store.DeleteDeploymentRow(ctx, dep.ID); err != nil {
+		return false, err
+	}
+	s.removeDeploymentFiles(dep, true)
+	return true, nil
 }
 
 // removeDeploymentFiles deletes upload/staging/release files. The caller must

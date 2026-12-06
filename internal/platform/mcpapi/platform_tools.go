@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"mcp-hosting/internal/platform/capabilities"
 	"net/http"
 	"sort"
 	"strings"
@@ -12,6 +11,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcp-hosting/internal/platform/agentknowledge"
+	"mcp-hosting/internal/platform/bundle"
+	"mcp-hosting/internal/platform/capabilities"
+	"mcp-hosting/internal/platform/dynamic/render"
+	"mcp-hosting/internal/platform/dynamic/routes"
 	"mcp-hosting/internal/platform/mcpapi/assets"
 	"mcp-hosting/internal/platform/model"
 	"mcp-hosting/internal/platform/site"
@@ -45,18 +48,14 @@ func (s *Service) registerPlatformTools(server *mcp.Server, principal security.P
 		Description: "Return the capabilities that are actually available on this installation, with versions, limits and planned/unavailable features. Never reports unfinished features as ready.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: boolPtr(false)},
 	}, func(_ context.Context, _ noInput) (map[string]any, error) {
-		items := make([]capabilityReport, 0, len(s.deps.Catalog.Capabilities))
+		items := s.capabilitySnapshot()
 		available := 0
-		for _, capability := range s.deps.Catalog.Capabilities {
-			items = append(items, capabilityReport{
-				ID: capability.ID, Status: string(capability.Status), Version: capability.Version,
-				Description: capability.Description, Reason: capability.Reason, Actions: capability.Actions,
-			})
-			if string(capability.Status) == "available" {
+		for _, capability := range items {
+			if capability.Status == string(capabilities.StatusAvailable) {
 				available++
 			}
 		}
-		return map[string]any{
+		result := map[string]any{
 			"platform": map[string]any{
 				"version":     s.deps.Version,
 				"mcp_version": mcpProtocolVersion,
@@ -65,7 +64,11 @@ func (s *Service) registerPlatformTools(server *mcp.Server, principal security.P
 			"total":     len(items),
 			"items":     items,
 			"limits":    s.limits(),
-		}, nil
+		}
+		if s.dynamicPagesAvailable() {
+			result["dynamic_pages"] = dynamicPagesContract()
+		}
+		return result, nil
 	})
 
 	addTool(s, server, principal, "", &mcp.Tool{
@@ -79,7 +82,7 @@ func (s *Service) registerPlatformTools(server *mcp.Server, principal security.P
 
 func (s *Service) limits() map[string]any {
 	cfg := s.deps.Config
-	return map[string]any{
+	limits := map[string]any{
 		"bundle_max_bytes":             cfg.BundleMaxBytes,
 		"bundle_max_extracted_bytes":   cfg.BundleMaxExtractedBytes,
 		"bundle_max_files":             cfg.BundleMaxFiles,
@@ -95,6 +98,34 @@ func (s *Service) limits() map[string]any {
 		"upload_ttl_seconds":           int64(cfg.UploadTTL.Seconds()),
 		"preview_ttl_seconds":          int64(cfg.PreviewTTL.Seconds()),
 	}
+	if s.dynamicPagesAvailable() {
+		for name, value := range map[string]any{
+			"dynamic_max_routes":                 routes.MaxRoutes,
+			"dynamic_max_templates":              bundle.MaxTemplatesPerRelease,
+			"dynamic_max_template_bytes":         render.MaxTemplateBytes,
+			"dynamic_max_template_total_bytes":   render.MaxTemplatesTotal,
+			"dynamic_max_queries":                routes.MaxQueries,
+			"dynamic_max_rows":                   500,
+			"dynamic_max_context_bytes":          2 << 20,
+			"dynamic_max_html_bytes":             render.MaxHTMLBytes,
+			"dynamic_max_ast_nodes":              render.MaxASTNodes,
+			"dynamic_max_ast_depth":              render.MaxASTDepth,
+			"dynamic_max_template_depth":         render.MaxTemplateDepth,
+			"dynamic_max_render_steps":           render.MaxRenderSteps,
+			"dynamic_max_query_bytes":            8 << 10,
+			"dynamic_max_query_params":           routes.MaxQueryParams,
+			"dynamic_request_timeout_ms":         cfg.DynamicRequestTimeout.Milliseconds(),
+			"dynamic_max_concurrent_per_site":    cfg.DynamicMaxConcurrentPerSite,
+			"dynamic_max_concurrent_global":      cfg.RenderWorkers,
+			"dynamic_template_cache_max_entries": 64,
+			"dynamic_template_cache_max_bytes":   128 << 20,
+			"dynamic_sitemap_max_urls":           cfg.DynamicSitemapMaxURLs,
+			"dynamic_sitemap_max_bytes":          cfg.DynamicSitemapMaxBytes,
+		} {
+			limits[name] = value
+		}
+	}
+	return limits
 }
 
 const mcpProtocolVersion = "2026-07-28"
@@ -156,25 +187,39 @@ func (s *Service) developmentContract() map[string]any {
 	// Dynamic pages are reported as a concrete feature block only when the
 	// capability is actually available (FR-279); agents never guess from prose.
 	if s.dynamicPagesAvailable() {
-		body["dynamic_pages"] = map[string]any{
-			"supported":             true,
-			"template_engine":       "go-html-v1",
-			"routes_schema_version": 1,
-			"route_parameters":      true,
-			"query_dependencies":    true,
-			"pagination":            true,
-			"dynamic_sitemap":       true,
-			"server_side_code":      false,
-		}
+		bundleContract := body["bundle"].(map[string]any)
+		bundleContract["layout"] = append(bundleContract["layout"].([]string), "backend/routes.json", "templates/pages/", "templates/partials/")
+		bundleContract["required"] = []string{"manifest.json"}
+		bundleContract["home_page"] = "Exactly one of public/index.html or a dynamic route with path /"
+		body["dynamic_pages"] = dynamicPagesContract()
 	}
 	return body
+}
+
+func dynamicPagesContract() map[string]any {
+	return map[string]any{
+		"supported":              true,
+		"template_engine":        routes.TemplateEngine,
+		"routes_schema_version":  routes.SchemaVersion,
+		"routes_schema_resource": "platform://schema/routes/v1",
+		"route_parameters":       true,
+		"query_dependencies":     true,
+		"pagination":             true,
+		"dynamic_sitemap":        true,
+		"server_side_code":       false,
+	}
 }
 
 // dynamicPagesAvailable reports whether this build serves dynamic pages. The
 // runtime switch is the single source of truth, so the contract block, the
 // catalog and the bundle validator can never disagree.
 func (s *Service) dynamicPagesAvailable() bool {
-	return capabilities.DynamicPagesAvailable()
+	for _, item := range s.deps.Catalog.Capabilities {
+		if item.ID == "core.dynamic_pages" {
+			return item.Status == capabilities.StatusAvailable && capabilities.DynamicPagesAvailable()
+		}
+	}
+	return false
 }
 
 // formsContract describes the form declaration contract: where it lives, its
@@ -213,6 +258,10 @@ func (s *Service) errorCatalog() []map[string]any {
 func (s *Service) capabilitySnapshot() []capabilityReport {
 	out := make([]capabilityReport, 0, len(s.deps.Catalog.Capabilities))
 	for _, capability := range s.deps.Catalog.Capabilities {
+		if capability.ID == "core.dynamic_pages" && capability.Status == capabilities.StatusAvailable && !capabilities.DynamicPagesAvailable() {
+			capability.Status = capabilities.DynamicPagesStatus
+			capability.Reason = capabilities.DynamicPagesHoldReason()
+		}
 		out = append(out, capabilityReport{
 			ID: capability.ID, Status: string(capability.Status), Version: capability.Version,
 			Description: capability.Description, Reason: capability.Reason, Actions: capability.Actions,

@@ -11,8 +11,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"mcp-hosting/internal/platform/dynamic/routes"
 )
@@ -26,7 +28,7 @@ type ReadBackend interface {
 	List(ctx context.Context, siteID, collection string, params ListParams) (ListPage, error)
 	// ListKeyset returns a bounded, stable-ordered page of public records
 	// starting after cursor. Used by the dynamic sitemap iterator (FR-258).
-	ListKeyset(ctx context.Context, siteID, collection string, filter map[string]string, afterID string, limit int) ([]KeysetRecord, error)
+	ListKeyset(ctx context.Context, siteID, collection string, filter map[string]string, afterID string, limit int, fields []string) ([]KeysetRecord, error)
 }
 
 // KeysetRecord is one projected public record plus its stable id.
@@ -80,6 +82,7 @@ type QueryValue struct {
 
 // Result is the resolved presentation context for one page.
 type Result struct {
+	Rows int
 	// Data holds the top-level template context: .site, .page, .route, .query
 	// and one key per query alias (.alias or .alias.items/.alias.pagination).
 	Data map[string]any
@@ -155,21 +158,13 @@ type SitemapBudget struct {
 	URLs    int
 }
 
-// ChargeURLs accounts URLs produced outside the iterator (static pages and
-// literal routes) against the same budget.
-func (b *SitemapBudget) ChargeURLs(n int) error {
-	b.URLs += n
-	if b.URLs > b.MaxURLs {
-		return ErrSitemapLimitExceeded
-	}
-	return nil
-}
-
 // IterateResult is the outcome of a dynamic sitemap enumeration.
 type IterateResult struct {
 	// URLs are canonical, normalized, deduplicated absolute URLs in stable
 	// order. Empty when the route is not sitemap-enumerable.
-	URLs []string
+	URLs         []string
+	InvalidSlugs int
+	LastModified map[string]string
 }
 
 // SitemapURLs enumerates canonical URLs for a parameterized dynamic route using
@@ -200,11 +195,14 @@ func (e *Evaluator) SitemapURLs(ctx context.Context, sc SiteContext, route *rout
 		literalFilters[field] = scalarString(fv.Literal)
 	}
 
-	// The projection we need: every field named by sitemap.Params plus the
-	// source query's declared projection for validation.
-	neededFields := map[string]struct{}{}
+	fields := make([]string, 0, len(spec.Params))
 	for _, field := range spec.Params {
-		neededFields[field] = struct{}{}
+		fields = append(fields, field)
+	}
+	slices.Sort(fields)
+	fields = slices.Compact(fields)
+	if slices.Contains(src.Fields, "updated_at") {
+		fields = append(fields, "updated_at")
 	}
 
 	// The keyset page must respect the operator's list limit: a hardcoded 100
@@ -213,10 +211,13 @@ func (e *Evaluator) SitemapURLs(ctx context.Context, sc SiteContext, route *rout
 	chunkSize := e.maxLimit()
 	afterID := ""
 	urls := make([]string, 0)
+	invalidSlugs := 0
+	lastModified := map[string]string{}
 	seen := map[string]struct{}{}
 
 	for {
-		records, err := e.backend.ListKeyset(ctx, sc.SiteID, src.Collection, literalFilters, afterID, chunkSize)
+		limit := min(chunkSize, budget.MaxRows-budget.Rows+1)
+		records, err := e.backend.ListKeyset(ctx, sc.SiteID, src.Collection, literalFilters, afterID, limit, fields)
 		if err != nil {
 			return IterateResult{}, err
 		}
@@ -231,7 +232,8 @@ func (e *Evaluator) SitemapURLs(ctx context.Context, sc SiteContext, route *rout
 			}
 			path, ok := buildSitemapPath(route.Path, spec.Params, rec.Values)
 			if !ok {
-				continue // invalid slug: skip, aggregated warning is the caller's concern
+				invalidSlugs++
+				continue
 			}
 			full := sc.BaseURL + path
 			if _, dup := seen[full]; dup {
@@ -245,13 +247,18 @@ func (e *Evaluator) SitemapURLs(ctx context.Context, sc SiteContext, route *rout
 			}
 			seen[full] = struct{}{}
 			urls = append(urls, full)
+			if value, ok := rec.Values["updated_at"].(string); ok {
+				if ts, err := time.Parse(time.RFC3339Nano, value); err == nil {
+					lastModified[full] = ts.UTC().Format(time.RFC3339)
+				}
+			}
 		}
-		if len(records) < chunkSize {
+		if len(records) < limit {
 			break
 		}
 	}
 
-	return IterateResult{URLs: urls}, nil
+	return IterateResult{URLs: urls, InvalidSlugs: invalidSlugs, LastModified: lastModified}, nil
 }
 
 // buildSitemapPath substitutes route params with projected record fields and
@@ -401,7 +408,7 @@ func (e *Evaluator) Eval(ctx context.Context, sc SiteContext, route *routes.Rout
 		}
 	}
 
-	return Result{Data: data, Status: 200}, nil
+	return Result{Data: data, Status: 200, Rows: totalRows}, nil
 }
 
 // queryContext builds the reserved .query map from declared query parameters.
@@ -456,8 +463,8 @@ func (e *Evaluator) resolveOne(ctx context.Context, sc SiteContext, route *route
 
 	page, err := e.backend.List(ctx, sc.SiteID, q.Collection, ListParams{
 		Filter: filters,
-		Limit:  2, // uniqueness lookahead
-		Offset: 0,
+		Limit:  min(2, e.maxLimit()),
+		Fields: q.Fields,
 	})
 	if err != nil {
 		return nil, err
@@ -466,6 +473,9 @@ func (e *Evaluator) resolveOne(ctx context.Context, sc SiteContext, route *route
 	case 0:
 		return nil, ErrNotFound
 	case 1:
+		if page.HasMore {
+			return nil, errors.New("resolver: one query matched multiple records (integrity)")
+		}
 		return projectOne(page.Items[0], q.Fields), nil
 	default:
 		return nil, errors.New("resolver: one query matched multiple records (integrity)")

@@ -3127,6 +3127,13 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/SiteID"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "description": "Canonical public path to sample when the release uses dynamic pages.",
+            "schema": {"type": "string", "default": "/"}
           }
         ],
         "responses": {
@@ -5056,6 +5063,10 @@
           },
           "deployment_id": {
             "type": "string"
+          },
+          "dynamic_page_status": {
+            "type": "integer",
+            "description": "HTTP status of the sampled dynamic page when the path matches a dynamic route."
           },
           "report": {
             "type": "object",

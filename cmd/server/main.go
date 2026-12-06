@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -17,9 +18,16 @@ import (
 	"mcp-hosting/internal/platform/app"
 	"mcp-hosting/internal/platform/buildinfo"
 	"mcp-hosting/internal/platform/config"
+	"mcp-hosting/internal/platform/dynamic/renderworker"
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == renderworker.WorkerModeFlag {
+		if err := renderworker.Isolate(); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(renderworker.Serve(os.Stdin, os.Stdout))
+	}
 	os.Exit(run(os.Stdout, os.Stderr))
 }
 
@@ -45,7 +53,19 @@ func run(stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	application, err := app.Open(ctx, cfg, app.Options{Logger: logger})
+	var pool *renderworker.Pool
+	if runtime.GOOS == "linux" {
+		candidate, workerErr := renderworker.NewPool("/proc/self/exe", cfg.DynamicRequestTimeout, cfg.RenderWorkers)
+		if workerErr == nil {
+			workerErr = candidate.Probe(ctx)
+		}
+		if workerErr == nil {
+			pool = candidate
+		} else {
+			logger.Warn("dynamic_pages_unavailable", "reason", "renderer_isolation_probe_failed")
+		}
+	}
+	application, err := app.Open(ctx, cfg, app.Options{Logger: logger, RenderPool: pool})
 	if err != nil {
 		logger.Error("startup_failed", "error", err.Error())
 		return 1

@@ -65,6 +65,10 @@ func TestA002_06_Preview(t *testing.T) {
 	if preview.Status != http.StatusOK {
 		t.Fatalf("preview root: status=%d body=%s", preview.Status, preview)
 	}
+	credential := strings.Trim(strings.TrimPrefix(parsed.Path, "/_platform/preview/"), "/")
+	if credential == "" || strings.Contains(h.logBuf.String(), credential) {
+		t.Fatal("preview credential was recorded in the request log")
+	}
 	if !contains(preview.Body, `data-fixture="vite"`) {
 		t.Fatalf("preview did not serve the new release: %s", preview)
 	}

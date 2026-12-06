@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"html/template"
 	"io"
-	"path"
 	"regexp"
 	"strings"
 	"text/template/parse"
@@ -78,22 +77,38 @@ func Build(sources []Source) (*Registry, error) {
 	root := template.New("root").Funcs(BaseFuncMap())
 
 	totalBytes := 0
+	seen := map[string]bool{}
 	for _, src := range sources {
 		totalBytes += len(src.Body)
-		if len(src.Body) > MaxTemplateBytes {
-			return nil, fmt.Errorf("render: template %q exceeds %d bytes", src.Path, MaxTemplateBytes)
+		if len(src.Body) > MaxTemplateBytes || totalBytes > MaxTemplatesTotal {
+			return nil, fmt.Errorf("%w: template byte limit exceeded at %q", ErrBudgetExceeded, src.Path)
 		}
-		switch {
-		case pageNamePattern.MatchString(src.Path):
-			if _, err := root.New(src.Path).Parse(src.Body); err != nil {
-				return nil, fmt.Errorf("render: parse page %q: %w", src.Path, err)
+		page := pageNamePattern.MatchString(src.Path)
+		if !page && !partialNamePattern.MatchString(src.Path) {
+			return nil, fmt.Errorf("render: template path %q is neither pages/ nor partials/", src.Path)
+		}
+		if blockAction.MatchString(src.Body) {
+			return nil, fmt.Errorf("%w: block in %q", ErrUnsafeTemplate, src.Path)
+		}
+		parsed, err := template.New(src.Path).Funcs(BaseFuncMap()).Parse(src.Body)
+		if err != nil {
+			return nil, fmt.Errorf("render: parse template %q: %w", src.Path, err)
+		}
+		if !page && !parse.IsEmptyTree(parsed.Tree.Root) {
+			return nil, fmt.Errorf("%w: partial %q has output outside define", ErrUnsafeTemplate, src.Path)
+		}
+		for _, definition := range parsed.Templates() {
+			name := definition.Name()
+			if !page && name == src.Path {
+				continue
 			}
-		case partialNamePattern.MatchString(src.Path):
-			if err := parsePartial(root, src); err != nil {
+			if seen[name] || name == "root" || name != src.Path && pageNamePattern.MatchString(name) {
+				return nil, fmt.Errorf("%w: duplicate or reserved template name %q", ErrUnsafeTemplate, name)
+			}
+			seen[name] = true
+			if _, err := root.AddParseTree(name, definition.Tree); err != nil {
 				return nil, err
 			}
-		default:
-			return nil, fmt.Errorf("render: template path %q is neither pages/ nor partials/", src.Path)
 		}
 	}
 	if totalBytes > MaxTemplatesTotal {
@@ -109,8 +124,9 @@ func Build(sources []Source) (*Registry, error) {
 			pageSet[src.Path] = struct{}{}
 		}
 	}
+	nodeCount := 0
 	for _, t := range root.Templates() {
-		if err := validateTemplate(t); err != nil {
+		if err := validateTemplate(t, &nodeCount); err != nil {
 			return nil, err
 		}
 	}
@@ -129,29 +145,14 @@ func Build(sources []Source) (*Registry, error) {
 	return reg, nil
 }
 
-// parsePartial parses a partial file and enforces that it contains only
-// top-level define blocks (whitespace/comments allowed). A partial with
-// non-define output is rejected (FR-260).
-func parsePartial(root *template.Template, src Source) error {
-	entry := root.New(partialName(src.Path))
-	if _, err := entry.Parse(src.Body); err != nil {
-		return fmt.Errorf("render: parse partial %q: %w", src.Path, err)
-	}
-	return nil
-}
-
-func partialName(p string) string {
-	base := path.Base(p)
-	return "partials/" + strings.TrimSuffix(base, ".html")
-}
+var blockAction = regexp.MustCompile(`{{-?\s*block\s`)
 
 // validateTemplate walks a compiled template's AST against the positive
 // allowlist (FR-261).
-func validateTemplate(t *template.Template) error {
+func validateTemplate(t *template.Template, count *int) error {
 	if t.Tree == nil {
 		return nil
 	}
-	count := 0
 	rangeDepth := 0
 	var walk func(nodes []parse.Node, d int) error
 	walk = func(nodes []parse.Node, d int) error {
@@ -160,8 +161,8 @@ func validateTemplate(t *template.Template) error {
 			return fmt.Errorf("%w: depth exceeds %d in %q", ErrUnsafeTemplate, MaxASTDepth, t.Name())
 		}
 		for _, n := range nodes {
-			count++
-			if count > MaxASTNodes {
+			(*count)++
+			if *count > MaxASTNodes {
 				return fmt.Errorf("%w: AST nodes exceed %d in %q", ErrBudgetExceeded, MaxASTNodes, t.Name())
 			}
 			switch node := n.(type) {
@@ -401,217 +402,107 @@ func validateRangePipe(pipe *parse.PipeNode, name string) error {
 	return nil
 }
 
-// validateTransitiveRangeNesting detects nested ranges reached through partial
-// includes: if a template that itself ranges over .items is invoked via
-// {{ template }} from within a range, that is a transitive nested range and is
-// rejected (FR-261). The direct n-range case is caught per template; this pass
-// resolves the include graph for the whole registry.
-//
-// The walk is memoized on (template name, insideRange, active invocation stack).
-// Without the memo the same subtree is re-walked once per distinct path that
-// reaches it, which is exponential for a template included twice: 24 small
-// templates took ~18s of server CPU. Every state is visited at most once and
-// the walk is linear in the size of the include graph.
+// validateTransitiveRangeNesting resolves includes once per execution context,
+// enforcing both the longest invocation chain and its conservative work bound.
 func validateTransitiveRangeNesting(root *template.Template) error {
-	hasRange := map[string]bool{}
-	for _, t := range root.Templates() {
-		if t.Tree != nil {
-			hasRange[t.Name()] = templateHasRange(t.Tree.Root)
-		}
-	}
-
 	type state struct {
 		name        string
 		insideRange bool
-		// stack is the set of templates active on the invocation path. It is
-		// identity-keyed by the interned *invocationStack pointer so the memo
-		// deduplicates genuinely identical states only.
-		stack *invocationStack
 	}
-	type result struct {
-		err  error
-		done bool
+	type bounds struct {
+		depth int
+		steps int
 	}
-	memo := map[state]*result{}
+	memo := map[state]bounds{}
+	active := map[string]bool{}
+	var walkTemplate func(string, bool) (bounds, error)
+	var walkList func(*parse.ListNode, bool) (bounds, error)
 
-	var walkList func(n *parse.ListNode, insideRange bool, stack *invocationStack) error
-	var walkTemplate func(name string, insideRange bool, stack *invocationStack) error
-
-	walkTemplate = func(name string, insideRange bool, stack *invocationStack) error {
-		if insideRange && hasRange[name] {
-			return fmt.Errorf("%w: partial %q contains a range and is used inside another range", ErrUnsafeTemplate, name)
+	walkTemplate = func(name string, insideRange bool) (bounds, error) {
+		key := state{name, insideRange}
+		if result, ok := memo[key]; ok {
+			return result, nil
 		}
-		if stack.contains(name) {
-			// A template invoked recursively would be a cycle; the call graph
-			// must be acyclic (FR-261 forbids recursion).
-			return fmt.Errorf("%w: recursive/cyclic template include of %q", ErrUnsafeTemplate, name)
+		if active[name] {
+			return bounds{}, fmt.Errorf("%w: recursive template include of %q", ErrUnsafeTemplate, name)
 		}
 		t := root.Lookup(name)
 		if t == nil || t.Tree == nil {
-			return nil
+			return bounds{}, fmt.Errorf("%w: undefined template %q", ErrUnsafeTemplate, name)
 		}
-		key := state{name: name, insideRange: insideRange, stack: stack}
-		if r, ok := memo[key]; ok {
-			return r.err
+		if len(active) > MaxTemplateDepth {
+			return bounds{}, fmt.Errorf("%w: template call depth exceeds %d", ErrBudgetExceeded, MaxTemplateDepth)
 		}
-		res := &result{done: true}
-		memo[key] = res
-		res.err = walkList(t.Tree.Root, insideRange, stack.push(name))
-		return res.err
+		active[name] = true
+		result, err := walkList(t.Tree.Root, insideRange)
+		delete(active, name)
+		if err != nil {
+			return bounds{}, err
+		}
+		result.depth++
+		if result.depth > MaxTemplateDepth+1 {
+			return bounds{}, fmt.Errorf("%w: template call depth exceeds %d", ErrBudgetExceeded, MaxTemplateDepth)
+		}
+		memo[key] = result
+		return result, nil
 	}
 
-	walkList = func(n *parse.ListNode, insideRange bool, stack *invocationStack) error {
-		if n == nil {
-			return nil
+	walkList = func(list *parse.ListNode, insideRange bool) (bounds, error) {
+		var total bounds
+		if list == nil {
+			return total, nil
 		}
-		for _, node := range n.Nodes {
-			switch node := node.(type) {
-			case *parse.RangeNode:
-				if err := walkList(node.List, true, stack); err != nil {
-					return err
-				}
-				if node.ElseList != nil {
-					if err := walkList(node.ElseList, true, stack); err != nil {
-						return err
-					}
-				}
+		for _, node := range list.Nodes {
+			var nested bounds
+			var err error
+			switch n := node.(type) {
+			case *parse.TemplateNode:
+				nested, err = walkTemplate(n.Name, insideRange)
 			case *parse.IfNode:
-				if err := walkList(node.List, insideRange, stack); err != nil {
-					return err
-				}
-				if node.ElseList != nil {
-					if err := walkList(node.ElseList, insideRange, stack); err != nil {
-						return err
-					}
+				nested, err = walkList(n.List, insideRange)
+				if err == nil {
+					other, e := walkList(n.ElseList, insideRange)
+					nested = bounds{max(nested.depth, other.depth), max(nested.steps, other.steps)}
+					err = e
 				}
 			case *parse.WithNode:
-				if err := walkList(node.List, insideRange, stack); err != nil {
-					return err
+				nested, err = walkList(n.List, insideRange)
+				if err == nil {
+					other, e := walkList(n.ElseList, insideRange)
+					nested = bounds{max(nested.depth, other.depth), max(nested.steps, other.steps)}
+					err = e
 				}
-				if node.ElseList != nil {
-					if err := walkList(node.ElseList, insideRange, stack); err != nil {
-						return err
-					}
+			case *parse.RangeNode:
+				if insideRange {
+					return bounds{}, fmt.Errorf("%w: nested range through a template include", ErrUnsafeTemplate)
 				}
-			case *parse.TemplateNode:
-				if err := walkTemplate(node.Name, insideRange, stack); err != nil {
-					return err
+				nested, err = walkList(n.List, true)
+				if err == nil {
+					other, e := walkList(n.ElseList, true)
+					nested = bounds{max(nested.depth, other.depth), max(100*nested.steps, other.steps)}
+					err = e
 				}
 			}
+			if err != nil {
+				return bounds{}, err
+			}
+			total.depth = max(total.depth, nested.depth)
+			total.steps += nested.steps + 1
+			if total.steps > MaxRenderSteps {
+				return bounds{}, fmt.Errorf("%w: template call graph exceeds the work budget", ErrBudgetExceeded)
+			}
 		}
-		return nil
+		return total, nil
 	}
 
-	for _, t := range root.Templates() {
-		if t.Tree == nil {
-			continue
-		}
-		if err := walkTemplate(t.Name(), false, emptyStack); err != nil {
-			return err
-		}
-	}
-	// Every include must resolve. html/template only reports a missing template
-	// when the page is executed, so without this check a route bound to a page
-	// with a dangling partial would fail on every request (FR-260).
-	for _, t := range root.Templates() {
-		if t.Tree == nil {
-			continue
-		}
-		if missing := firstMissingInclude(t.Tree.Root, root); missing != "" {
-			return fmt.Errorf("%w: template %q includes undefined template %q", ErrUnsafeTemplate, t.Name(), missing)
+	for _, template := range root.Templates() {
+		if template.Tree != nil {
+			if _, err := walkTemplate(template.Name(), false); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
-}
-
-// firstMissingInclude returns the first include target the registry does not
-// define, or "".
-func firstMissingInclude(n *parse.ListNode, root *template.Template) string {
-	if n == nil {
-		return ""
-	}
-	for _, node := range n.Nodes {
-		switch node := node.(type) {
-		case *parse.TemplateNode:
-			if root.Lookup(node.Name) == nil {
-				return node.Name
-			}
-		case *parse.ListNode:
-			if missing := firstMissingInclude(node, root); missing != "" {
-				return missing
-			}
-		case *parse.IfNode:
-			if missing := firstMissingInclude(node.List, root); missing != "" {
-				return missing
-			}
-			if missing := firstMissingInclude(node.ElseList, root); missing != "" {
-				return missing
-			}
-		case *parse.WithNode:
-			if missing := firstMissingInclude(node.List, root); missing != "" {
-				return missing
-			}
-			if missing := firstMissingInclude(node.ElseList, root); missing != "" {
-				return missing
-			}
-		case *parse.RangeNode:
-			if missing := firstMissingInclude(node.List, root); missing != "" {
-				return missing
-			}
-			if missing := firstMissingInclude(node.ElseList, root); missing != "" {
-				return missing
-			}
-		}
-	}
-	return ""
-}
-
-// invocationStack is a persistent singly linked list of active template names
-// used to detect include cycles without copying a set per include.
-type invocationStack struct {
-	parent *invocationStack
-	name   string
-}
-
-var emptyStack = &invocationStack{}
-
-func (s *invocationStack) push(name string) *invocationStack {
-	return &invocationStack{parent: s, name: name}
-}
-
-func (s *invocationStack) contains(name string) bool {
-	for cur := s; cur != nil && cur != emptyStack; cur = cur.parent {
-		if cur.name == name {
-			return true
-		}
-	}
-	return false
-}
-
-// templateHasRange reports whether a template's AST contains any RangeNode.
-func templateHasRange(n *parse.ListNode) bool {
-	if n == nil {
-		return false
-	}
-	for _, node := range n.Nodes {
-		switch node := node.(type) {
-		case *parse.RangeNode:
-			return true
-		case *parse.IfNode:
-			if templateHasRange(node.List) || (node.ElseList != nil && templateHasRange(node.ElseList)) {
-				return true
-			}
-		case *parse.WithNode:
-			if templateHasRange(node.List) || (node.ElseList != nil && templateHasRange(node.ElseList)) {
-				return true
-			}
-		case *parse.ListNode:
-			if templateHasRange(node) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // validateArg validates one pipeline argument node.

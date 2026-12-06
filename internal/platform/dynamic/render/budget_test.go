@@ -22,7 +22,7 @@ func TestRejectUnsafeIncludeArgument(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, err := Build([]Source{
 				{Path: "pages/x.html", Body: body},
-				{Path: "partials/h.html", Body: `<b>ok</b>`},
+				{Path: "partials/h.html", Body: `{{ define "partials/h" }}<b>ok</b>{{ end }}`},
 			})
 			if err == nil {
 				t.Fatalf("expected rejection of include argument %q", body)
@@ -35,17 +35,16 @@ func TestRejectUnsafeIncludeArgument(t *testing.T) {
 func TestAcceptSafeIncludeArgument(t *testing.T) {
 	_, err := Build([]Source{
 		{Path: "pages/x.html", Body: `{{ template "partials/h" .product }}{{ template "partials/h" . }}`},
-		{Path: "partials/h.html", Body: `<b>{{ .title }}</b>`},
+		{Path: "partials/h.html", Body: `{{ define "partials/h" }}<b>{{ .title }}</b>{{ end }}`},
 	})
 	if err != nil {
 		t.Fatalf("safe include argument rejected: %v", err)
 	}
 }
 
-// F1b: validating the include graph must stay linear. A template that includes
-// the next one twice is legitimate; the validator must not re-walk each subtree
-// once per reachable path (2^n). This build took ~18s at 24 templates.
-func TestValidationIsLinearInIncludes(t *testing.T) {
+// A repeated include graph must be rejected promptly if its longest path
+// exceeds the profile limit.
+func TestValidationRejectsDeepRepeatedIncludes(t *testing.T) {
 	const n = 26
 	sources := []Source{{Path: "pages/p.html", Body: `{{ template "partials/p0" . }}`}}
 	for i := 0; i < n; i++ {
@@ -53,11 +52,11 @@ func TestValidationIsLinearInIncludes(t *testing.T) {
 		if i < n-1 {
 			body = fmt.Sprintf(`{{ template "partials/p%d" . }}{{ template "partials/p%d" . }}`, i+1, i+1)
 		}
-		sources = append(sources, Source{Path: fmt.Sprintf("partials/p%d.html", i), Body: body})
+		sources = append(sources, Source{Path: fmt.Sprintf("partials/p%d.html", i), Body: fmt.Sprintf(`{{ define "partials/p%d" }}%s{{ end }}`, i, body)})
 	}
 	start := time.Now()
-	if _, err := Build(sources); err != nil {
-		t.Fatalf("Build: %v", err)
+	if _, err := Build(sources); !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("Build accepted an over-deep call graph: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("validation took %s for %d templates: include graph walk is not linear", elapsed, n)

@@ -27,11 +27,12 @@ var (
 
 // Config configures the public API.
 type Config struct {
-	Manager   *sitedb.Manager
-	MaxLimit  int
-	MaxOffset int
-	Timeout   time.Duration
-	Now       func() time.Time
+	Manager          *sitedb.Manager
+	MaxLimit         int
+	MaxOffset        int
+	Timeout          time.Duration
+	Now              func() time.Time
+	ReleaseCommitted func(context.Context, string, string) (bool, error)
 }
 
 // Service serves public reads.
@@ -132,13 +133,15 @@ func (s *Service) CORSOrigins(ctx context.Context, siteID, collection string) []
 // publicSchema loads the schema visible to the public API. While a schema/release
 // transition is unfinished the previous snapshot is used.
 func (s *Service) publicSchema(ctx context.Context, r reader, siteID, collection string) (*schemacontract.Schema, *schemacontract.Collection, error) {
-	revision, err := sitedb.LoadRevision(ctx, r)
+	var schema *schemacontract.Schema
+	var err error
+	if snapshot, ok := r.(*Snapshot); ok {
+		schema, err = snapshot.EffectiveSchema(ctx)
+	} else {
+		schema, err = s.effectiveSchema(ctx, r, siteID)
+	}
 	if err != nil {
 		return nil, nil, err
-	}
-	schema := revision.Schema
-	if base, pending, err := sitedb.PendingJournal(ctx, r); err == nil && pending {
-		schema = base
 	}
 	declared, ok := schema.Find(collection)
 	if !ok {
@@ -148,6 +151,31 @@ func (s *Service) publicSchema(ctx context.Context, r reader, siteID, collection
 		return nil, nil, ErrNotFound
 	}
 	return schema, declared, nil
+}
+
+func (s *Service) effectiveSchema(ctx context.Context, r reader, siteID string) (*schemacontract.Schema, error) {
+	revision, err := sitedb.LoadRevision(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	schema := revision.Schema
+	releaseID, base, err := sitedb.PendingJournalRelease(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if releaseID != "" {
+		committed := false
+		if s.cfg.ReleaseCommitted != nil {
+			committed, err = s.cfg.ReleaseCommitted(ctx, siteID, releaseID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !committed {
+			schema = base
+		}
+	}
+	return schema, nil
 }
 
 // List returns a public page of records.
@@ -239,6 +267,7 @@ func (s *Service) listInto(ctx context.Context, r reader, siteID, collectionName
 		Limit:   limit + 1,
 		Offset:  offset,
 		Fields:  projection,
+		Budget:  readBudget(r),
 	}, media)
 	if err != nil {
 		return Page{}, err
@@ -277,11 +306,11 @@ func (s *Service) ListKeyset(ctx context.Context, siteID, collectionName string,
 	}
 	defer func() { _ = tx.Rollback() }()
 	sn := &Snapshot{svc: s, siteID: siteID, tx: tx, ctx: ctx}
-	return s.listKeysetIn(ctx, sn, siteID, collectionName, filter, afterID, limit)
+	return s.listKeysetIn(ctx, sn, siteID, collectionName, filter, afterID, limit, nil)
 }
 
 // listKeysetIn implements ListKeyset against an open read session.
-func (s *Service) listKeysetIn(ctx context.Context, r reader, siteID, collectionName string, filter map[string]string, afterID string, limit int) ([]KeysetRecord, error) {
+func (s *Service) listKeysetIn(ctx context.Context, r reader, siteID, collectionName string, filter map[string]string, afterID string, limit int, projection []string) ([]KeysetRecord, error) {
 	schema, collection, err := s.publicSchema(ctx, r, siteID, collectionName)
 	if err != nil {
 		return nil, err
@@ -323,8 +352,17 @@ func (s *Service) listKeysetIn(ctx context.Context, r reader, siteID, collection
 		filters = append(filters, sitedb.Filter{Field: name, Value: value})
 	}
 
-	fields := make([]string, 0, len(read.Fields))
-	for _, name := range read.Fields {
+	if projection == nil {
+		projection = read.Fields
+	} else {
+		var err error
+		projection, err = projectionFor(read.Fields, projection, publicFields)
+		if err != nil {
+			return nil, err
+		}
+	}
+	fields := make([]string, 0, len(projection))
+	for _, name := range projection {
 		if name == "id" || name == "created_at" || name == "updated_at" {
 			continue
 		}
@@ -364,7 +402,7 @@ func (s *Service) listKeysetIn(ctx context.Context, r reader, siteID, collection
 	for _, record := range records {
 		out = append(out, KeysetRecord{
 			ID:     record.ID,
-			Values: project(record.Values, collection, read.Fields, publicFiles),
+			Values: project(record.API(), collection, projection, publicFiles),
 		})
 	}
 	return out, nil
@@ -410,6 +448,13 @@ func (s *Service) getIn(ctx context.Context, r reader, siteID, collectionName, r
 // readRecords applies the same policy and field projection to every public query.
 func (s *Service) readRecordsIn(ctx context.Context, r reader, siteID string, collection *schemacontract.Collection, query sitedb.ListQuery) ([]map[string]any, error) {
 	return s.readRecordsInto(ctx, r, siteID, collection, query, nil)
+}
+
+func readBudget(r reader) *sitedb.ReadBudget {
+	if snapshot, ok := r.(*Snapshot); ok {
+		return snapshot.budget
+	}
+	return nil
 }
 
 // readRecordsInto is readRecordsIn with a collector for public media ids.

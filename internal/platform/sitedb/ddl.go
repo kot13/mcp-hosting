@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -312,15 +313,32 @@ func quoteIdent(value string) string {
 // resurrect a policy whose revocation was already committed, so a page could
 // serve data that the operator had just withdrawn.
 func PendingJournal(ctx context.Context, db rowQuerier) (*schemacontract.Schema, bool, error) {
-	base, pending, err := pendingBaseSchema(ctx, db)
-	if err != nil || !pending {
-		return base, pending, err
+	releaseID, base, err := PendingJournalRelease(ctx, db)
+	return base, releaseID != "", err
+}
+
+// PendingJournalRelease returns the owner and pre-publish view of the open journal.
+func PendingJournalRelease(ctx context.Context, db rowQuerier) (string, *schemacontract.Schema, error) {
+	var releaseID, steps string
+	err := db.QueryRowContext(ctx,
+		`SELECT release_id, steps FROM _journal WHERE state = 'schema_applied' ORDER BY updated_at DESC LIMIT 1`).Scan(&releaseID, &steps)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("sitedb: read journal: %w", err)
+	}
+	var payload struct {
+		BaseSchema *schemacontract.Schema `json:"base_schema"`
+	}
+	if err := json.Unmarshal([]byte(steps), &payload); err != nil || payload.BaseSchema == nil {
+		return "", nil, fmt.Errorf("sitedb: invalid base schema in pending journal")
 	}
 	current, err := LoadRevision(ctx, db)
 	if err != nil {
-		return nil, false, err
+		return "", nil, err
 	}
-	return mergePendingAccess(base, current.Schema), true, nil
+	return releaseID, mergePendingAccess(payload.BaseSchema, current.Schema), nil
 }
 
 // mergePendingAccess copies the current public access of every collection that
@@ -332,28 +350,4 @@ func mergePendingAccess(base, current *schemacontract.Schema) *schemacontract.Sc
 	merged := base.Clone()
 	schemacontract.CarryAccess(merged, current)
 	return merged
-}
-
-// pendingBaseSchema returns the raw pre-transition snapshot held in the journal.
-func pendingBaseSchema(ctx context.Context, db rowQuerier) (*schemacontract.Schema, bool, error) {
-	var steps string
-	err := db.QueryRowContext(ctx,
-		`SELECT steps FROM _journal WHERE state = 'schema_applied' ORDER BY updated_at DESC LIMIT 1`).Scan(&steps)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("sitedb: read journal: %w", err)
-	}
-	var payload struct {
-		BaseSchema json.RawMessage `json:"base_schema"`
-	}
-	if err := json.Unmarshal([]byte(steps), &payload); err != nil || len(payload.BaseSchema) == 0 {
-		return nil, false, nil
-	}
-	var schema schemacontract.Schema
-	if err := json.Unmarshal(payload.BaseSchema, &schema); err != nil {
-		return nil, false, nil
-	}
-	return &schema, true, nil
 }

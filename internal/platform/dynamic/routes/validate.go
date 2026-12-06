@@ -323,7 +323,6 @@ func (v *semanticValidator) checkBindings(routeName string, raw map[string]Query
 	// Resolve order via topological sort over the query aliases with a
 	// deterministic tie-breaker (lexicographic). A binding to an earlier one
 	// query must reference a resolved field; a cycle is rejected.
-	resolved := map[string][]string{} // alias -> projected field names (best-effort)
 	deps := map[string][]string{}
 
 	for alias, q := range queries {
@@ -367,24 +366,10 @@ func (v *semanticValidator) checkBindings(routeName string, raw map[string]Query
 				deps[alias] = append(deps[alias], name)
 			}
 		}
-		// A one query must have a unique equality lookup (FR-255): checked
-		// against at least one equality filter (literal or binding). This is a
-		// coarse structural check; the resolver enforces uniqueness at runtime.
-		if q.Mode == "one" {
-			hasEquality := false
-			for _, fv := range q.Filter {
-				hasEquality = true
-				_ = fv
-			}
-			if !hasEquality && strings.TrimSpace(q.Sort) == "" {
-				// Structural uniqueness is validated in the resolver against the
-				// schema (a unique field). Here we only reject the trivially
-				// unconstrained case is impossible to detect without schema, so
-				// no error is raised here; the resolver owns that check.
-				_ = hasEquality
-			}
+		if q.Mode == "one" && len(q.Filter) == 0 {
+			v.errorf("invalid_query_binding", prefix+".queries."+alias, "one query requires an equality filter")
 		}
-		resolved[alias] = q.Fields
+
 	}
 
 	// Topological sort + cycle detection.

@@ -127,10 +127,6 @@ User=www-user
 Group=www-user
 # Конфигурация читается из /var/lib/mcp-hosting/config.json (путь по умолчанию).
 Environment=CONFIG_FILE=/var/lib/mcp-hosting/config.json
-# Изолированный рендер динамических страниц (ADR-0033 §3). Без этой переменной
-# рендер идёт в процессе Core и не может быть прерван по дедлайну.
-Environment=RENDER_WORKER_PATH=/usr/local/bin/hosting-render-worker
-Environment=RENDER_WORKERS=2
 ExecStart=/usr/local/bin/hosting-server
 Restart=on-failure
 RestartSec=3

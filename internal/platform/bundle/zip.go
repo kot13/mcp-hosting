@@ -25,6 +25,7 @@ import (
 
 // Limits are the operator-configured bundle quotas (FR-026, ADR-0011).
 type Limits struct {
+	DisableDynamicPages bool
 	MaxBytes            int64
 	MaxExtractedBytes   int64
 	MaxFileBytes        int64
@@ -462,8 +463,8 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	// dynamic pages are held, a bundle that declares backend.routes is refused
 	// with the same status the capability catalog reports, so an agent is never
 	// told the feature is available and then rejected (or worse, published).
-	if (routesSeen || len(templates) > 0) && !capabilities.DynamicPagesAvailable() {
-		addError("capability_unavailable", "backend/routes.json", capabilities.DynamicPagesHoldReason())
+	if (routesSeen || len(templates) > 0) && (limits.DisableDynamicPages || !capabilities.DynamicPagesAvailable()) {
+		addError("capability_unavailable", "backend/routes.json", capabilities.DynamicPagesUnavailableReason)
 	}
 	// Compile and AST-validate the whole template registry at deploy time so
 	// unsafe constructs are rejected before activation, never at the first

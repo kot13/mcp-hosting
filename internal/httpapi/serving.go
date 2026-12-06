@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -55,6 +56,9 @@ func (s *Server) handleSiteRequest(w http.ResponseWriter, r *http.Request) {
 // prefix (ADR-0014).
 func (s *Server) previewHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		info := hostInfoFrom(r.Context())
 		if info.Origin != OriginSite {
 			s.writeError(w, r, errNotFound("resource not found"))
@@ -80,9 +84,22 @@ func (s *Server) previewHandler() http.Handler {
 // redirect (303) and a static file (404), which is what a matched URL owes the
 // client (F14).
 func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *deploy.Release, virtualPath string, preview bool) {
+	unpin, ok := s.deps.Deployments.PinRelease(release)
+	if !ok {
+		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
+		return
+	}
+	defer unpin()
 	// Static files have no method semantics: a read of a file by any other
 	// method is a 404, exactly as before. Only a matched dynamic route answers
 	// 405 (FR-252), so the method is decided there.
+	if len(release.RoutesJSON) != 0 {
+		path := strings.ToLower(r.URL.EscapedPath())
+		if strings.Contains(path, "%2f") || strings.Contains(path, "%5c") || strings.Contains(path, "%00") {
+			s.writeDynamicError(w, r, http.StatusBadRequest, preview)
+			return
+		}
+	}
 	readMethod := r.Method == http.MethodGet || r.Method == http.MethodHead
 	cleaned, trailing, ok := parseSitePath(virtualPath)
 	if !ok {
@@ -94,6 +111,10 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 		return
 	}
 	rel := strings.TrimPrefix(cleaned, "/")
+	if preview && rel == "sitemap.xml" {
+		s.serveNotFound(w, r, release, true)
+		return
+	}
 
 	if rel == "" {
 		// The home page is either a static index.html or an explicit dynamic "/"
@@ -191,6 +212,13 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 	s.serveNotFound(w, r, release, preview)
 }
 
+func (s *Server) serveDynamicNotFound(w http.ResponseWriter, r *http.Request, release *deploy.Release, preview bool) {
+	r = r.WithContext(context.WithValue(r.Context(), dynamicNotFoundKey{}, true))
+	s.serveNotFound(w, r, release, preview)
+}
+
+type dynamicNotFoundKey struct{}
+
 func (s *Server) serveNotFound(w http.ResponseWriter, r *http.Request, release *deploy.Release, preview bool) {
 	if notFound := release.Manifest.NotFoundPath(); notFound != "" && notFound != "index.html" {
 		if _, exists := release.Index[notFound]; exists {
@@ -218,6 +246,8 @@ func (s *Server) serveDefaultNotFound(w http.ResponseWriter, r *http.Request, pr
 		header.Set("Cache-Control", "no-store")
 		header.Set("X-Robots-Tag", "noindex, nofollow")
 		header.Set("Referrer-Policy", "no-referrer")
+	} else if r.Context().Value(dynamicNotFoundKey{}) != nil {
+		header.Set("Cache-Control", "no-store")
 	} else {
 		header.Set("Cache-Control", "no-cache")
 	}
@@ -271,13 +301,15 @@ func (s *Server) serveReleaseFile(w http.ResponseWriter, r *http.Request, releas
 	header := w.Header()
 	header.Set("Content-Type", mediaType)
 	header.Set("X-Content-Type-Options", "nosniff")
-	if entry.SHA256 != "" {
+	if entry.SHA256 != "" && r.Context().Value(dynamicNotFoundKey{}) == nil {
 		header.Set("ETag", `"sha256-`+entry.SHA256+`"`)
 	}
 	if preview {
 		header.Set("Cache-Control", "no-store")
 		header.Set("X-Robots-Tag", "noindex, nofollow")
 		header.Set("Referrer-Policy", "no-referrer")
+	} else if r.Context().Value(dynamicNotFoundKey{}) != nil {
+		header.Set("Cache-Control", "no-store")
 	} else {
 		header.Set("Cache-Control", cacheControl(rel, mediaType))
 	}

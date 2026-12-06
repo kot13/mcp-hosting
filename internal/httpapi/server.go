@@ -43,9 +43,10 @@ type Deps struct {
 	Identity    *identity.Service
 	OAuth       *identity.OAuth
 	Forms       *formsapi.Service
-	// RenderPool renders pages in supervised child processes. Nil keeps the
-	// in-process renderer (A010-10 not satisfied).
-	RenderPool    *renderworker.Pool
+	// RenderPool runs dynamic pages in supervised child processes.
+	RenderPool                   *renderworker.Pool
+	AllowInProcessRenderForTests bool
+
 	Domains       *domain.Service
 	Analytics     *analytics.Service
 	Backup        *backup.Service
@@ -84,7 +85,8 @@ type Server struct {
 	// in-process renderer (A010-10).
 	renderPool *renderworker.Pool
 	// dynamicCache holds compiled dynamic releases (bounded LRU, F3).
-	dynamicCache *dynamicCacheStore
+	dynamicCache     *dynamicCacheStore
+	dynamicAdmission dynamicAdmission
 }
 
 // New builds the adapter. It fails on invalid host policy configuration rather
@@ -117,6 +119,7 @@ func New(deps Deps) (*Server, error) {
 		dynamicCache: newDynamicCacheStore(dynamicCacheCapacity),
 		renderPool:   deps.RenderPool,
 	}
+	s.dynamicCache.metrics = deps.Metrics
 	s.routes = []Route{
 		{Method: http.MethodGet, Pattern: "/healthz", Description: "Liveness probe."},
 		{Method: http.MethodGet, Pattern: "/readyz", Description: "Readiness probe (storage and migrations)."},
@@ -427,6 +430,7 @@ func (s *Server) withCrossOriginGuard(next http.Handler) http.Handler {
 var secretPathPrefixes = []string{
 	"/management/v1/uploads/",
 	"/management/v1/media-uploads/",
+	deploy.PreviewPathPrefix,
 }
 
 // redactPath removes one-time credentials from paths before logging (A004-06).
@@ -472,13 +476,16 @@ func (s *Server) withRequestLog(next http.Handler) http.Handler {
 		attrs := []any{
 			"request_id", requestIDFrom(r.Context()),
 			"method", r.Method,
-			"path", redactPath(r.URL.Path),
 			"host", info.Host,
 			"origin", string(info.Origin),
 			"status", status,
 			"duration_ms", duration.Milliseconds(),
 			"bytes", state.bytes,
-			"client_ip", s.policy.ClientIP(r),
+		}
+		if state.dynamicSite != "" {
+			attrs = append(attrs, "site_id", state.dynamicSite, "release_id", state.dynamicRelease, "route", state.dynamicRoute)
+		} else {
+			attrs = append(attrs, "path", redactPath(r.URL.Path), "client_ip", s.policy.ClientIP(r))
 		}
 		if state.principalID != "" {
 			attrs = append(attrs, "principal_id", state.principalID)

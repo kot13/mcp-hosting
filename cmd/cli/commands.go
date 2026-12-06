@@ -537,6 +537,7 @@ func (e *env) cmdDoctor(args []string) int {
 	flags := newFlagSet("doctor", e.stderr)
 	dataDir := flags.String("data-dir", "", "data directory (defaults to configuration)")
 	jsonOut := flags.Bool("json", false, "print machine-readable output")
+	staticDowngrade := flags.Bool("check-static-downgrade", false, "require all active releases to serve without dynamic pages")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -587,6 +588,18 @@ func (e *env) cmdDoctor(args []string) int {
 		report["bootstrapped"] = true
 	} else {
 		report["bootstrapped"] = false
+	}
+
+	if *staticDowngrade {
+		dynamic, err := application.Deployments.ActiveDynamicSites(ctx)
+		if err != nil {
+			report["ok"] = false
+			report["downgrade_error"] = "active releases could not be verified"
+		} else if len(dynamic) != 0 {
+			report["ok"] = false
+			report["downgrade_error"] = "activate compatible static releases before downgrading"
+			report["active_dynamic_sites"] = dynamic
+		}
 	}
 
 	// Disk headroom: below 1 GiB the platform cannot accept bundles or backups.

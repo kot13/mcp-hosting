@@ -46,95 +46,32 @@ func (s *Service) CheckBundleForms(ctx context.Context, siteID string, desiredSc
 	return nil
 }
 
-// ApplyBundleForms activates the forms declaration of a deployment and returns
-// the previously active payload so a failed publish can restore it.
-func (s *Service) ApplyBundleForms(ctx context.Context, siteID, deploymentID, activeDeploymentID string, desiredForms []byte) ([]byte, error) {
-	definition, problems := forms.Parse(desiredForms)
+// StoreReleaseForms validates and stores the declaration for an immutable release.
+func (s *Service) StoreReleaseForms(ctx context.Context, siteID, deploymentID string, payload []byte) error {
+	definition, problems := forms.Parse(payload)
 	if len(problems) > 0 {
-		return nil, formsProblems(problems)
+		return formsProblems(problems)
 	}
 	handle, err := s.acquire(ctx, siteID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer handle.Release()
 	handle.WriteMu.Lock()
 	defer handle.WriteMu.Unlock()
 	current, err := sitedb.LoadRevision(ctx, handle.DB)
 	if err != nil {
-		return nil, err
-	}
-	if problems := forms.ValidateAgainstSchema(definition, current.Schema.Collections); len(problems) > 0 {
-		return nil, formsProblems(problems)
-	}
-	// The previous payload is the ACTIVE release's declaration, which is what a
-	// visitor sees now; it is the value a failed publish must restore.
-	previous := []byte(nil)
-	if existing, loadErr := sitedb.LoadFormsForActive(ctx, handle.DB, activeDeploymentID); loadErr == nil {
-		previous = existing.Payload
-	} else if !errors.Is(loadErr, sitedb.ErrNoForms) {
-		return nil, loadErr
-	}
-	tx, err := handle.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := sitedb.SetForms(ctx, tx, deploymentID, desiredForms, s.now().UTC()); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return previous, nil
-}
-
-// StoreReleaseForms records a release's forms declaration without activating it.
-func (s *Service) StoreReleaseForms(ctx context.Context, siteID, deploymentID string, payload []byte) error {
-	if len(payload) == 0 {
-		return nil
-	}
-	handle, err := s.acquire(ctx, siteID)
-	if err != nil {
 		return err
 	}
-	defer handle.Release()
-	handle.WriteMu.Lock()
-	defer handle.WriteMu.Unlock()
+	if problems := forms.ValidateAgainstSchema(definition, current.Schema.Collections); len(problems) > 0 {
+		return formsProblems(problems)
+	}
 	tx, err := handle.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := sitedb.SetReleaseForms(ctx, tx, deploymentID, payload, s.now().UTC()); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// RestoreForms compensates a failed publish: nil restores the "no forms" state.
-func (s *Service) RestoreForms(ctx context.Context, siteID, deploymentID string, payload []byte) error {
-	handle, err := s.acquire(ctx, siteID)
-	if err != nil {
-		return err
-	}
-	defer handle.Release()
-	handle.WriteMu.Lock()
-	defer handle.WriteMu.Unlock()
-	tx, err := handle.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	// Compensation forgets the CANDIDATE's declaration: it belongs to a release
-	// that never activated, so the active release's forms are untouched. The
-	// legacy row is treated the same way when no release id is given, which is
-	// what the rollback path passes when the target has no forms.
-	if deploymentID != "" {
-		if err := sitedb.DeleteReleaseForms(ctx, tx, deploymentID); err != nil {
-			return err
-		}
-	} else if _, err := tx.ExecContext(ctx, `DELETE FROM _forms WHERE id = 1`); err != nil {
 		return err
 	}
 	return tx.Commit()

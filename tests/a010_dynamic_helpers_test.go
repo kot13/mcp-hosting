@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -64,7 +65,9 @@ func dynamicHelperBundle(t *testing.T, sitemap bool) []byte {
 		`{{ range .products.items }}<i data-pub="{{ .public_extra }}">{{ .public_extra }}</i>{{ end }}` +
 		`{{ with .query.ref }}{{ with mediaURL . }}<img id="ref" src="{{ . }}">{{ end }}{{ end }}` +
 		`{{ range .products.items }}<u data-created="{{ .created_at }}"></u>{{ end }}</body></html>`
-	product := `<!doctype html><html lang="{{ .site.language }}"><head><title>{{ .product.title }}</title></head><body>` +
+	product := `<!doctype html><html lang="{{ .site.language }}"><head><title>{{ .product.title }}</title>` +
+		`<meta name="description" content="Product details"><link rel="canonical" href="{{ .page.canonical_url }}">` +
+		`<script type="application/ld+json">{"@type":"Product","name":{{ .product.title }}}</script></head><body>` +
 		`<h1>{{ .product.title }}</h1>{{ with mediaURL .product.image }}<img id="hero" src="{{ . }}">{{ end }}</body></html>`
 
 	var buf bytes.Buffer
@@ -74,7 +77,7 @@ func dynamicHelperBundle(t *testing.T, sitemap bool) []byte {
 		"public/404.html":         `<!doctype html><title>404</title>`,
 		"public/about/index.html": `<!doctype html><title>About</title>`,
 		// A bundle may ship its own sitemap; a dynamic release must still merge.
-		"public/sitemap.xml":           `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://bundled.example/only-this/</loc></url></urlset>`,
+		"public/sitemap.xml":           `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>http://helpers.localhost:8080/only-this/</loc></url></urlset>`,
 		"backend/collections.json":     dynamicHelperSchema,
 		"backend/routes.json":          dynamicHelperRoutes,
 		"templates/pages/home.html":    `<!doctype html><html lang="{{ .site.language }}"><head><title>Home</title></head><body><h1>Home</h1></body></html>`,
@@ -489,4 +492,92 @@ func buildRenderWorker(t *testing.T) string {
 		t.Fatalf("build render worker: %v\n%s", err, output)
 	}
 	return path
+}
+
+// A010-15: the supported backup contains the dynamic release, site DB and media.
+func TestDynamicReleaseSurvivesRollbackAndRestore(t *testing.T) {
+	setup := setupDynamicSite(t, true)
+	h := setup.h
+	active := h.activeDeployment(setup.admin, setup.siteID)
+	static, _ := h.deployBundle(setup.admin, setup.siteID, zipFixture(t, "plain"))
+	if result := h.rollbackDeployment(setup.admin, setup.siteID, active, static.ID); result.Status != http.StatusOK {
+		t.Fatalf("restore dynamic pointer: %s", result)
+	}
+	snapshot, err := h.app.Backup.Create(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := h.cfg
+	cfg.DataDir = filepath.Join(t.TempDir(), "restored")
+	if _, err := h.app.Backup.RestoreToDirectory(t.Context(), snapshot.ID, cfg.DataDir); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := app.Open(t.Context(), cfg, app.Options{AllowInProcessRenderForTests: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restored.Close() })
+	for path, marker := range map[string]string{
+		"/products/bike/": "/_media/",
+		"/sitemap.xml":    "/products/bike/",
+	} {
+		result := httptest.NewRecorder()
+		restored.Handler().ServeHTTP(result, httptest.NewRequest(http.MethodGet, "http://"+setup.slug+".localhost"+path, nil))
+		if result.Code != http.StatusOK || !strings.Contains(result.Body.String(), marker) {
+			t.Fatalf("restored %s response: %d %s", path, result.Code, result.Body)
+		}
+	}
+}
+
+// A010-06/13: a change to the live access policy takes effect in both surfaces.
+func TestDynamicSitemapStopsListingRevokedLookup(t *testing.T) {
+	setup := setupDynamicSite(t, true)
+	revision, err := setup.h.app.Content.Schema(t.Context(), setup.siteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collection, ok := revision.Schema.Find("products")
+	if !ok {
+		t.Fatal("missing fixture collection")
+	}
+	read := *collection.Access.PublicRead
+	read.Filterable = nil
+	if _, err := setup.h.app.Content.SetAccess(t.Context(), setup.siteID, "products", &read); err != nil {
+		t.Fatal(err)
+	}
+	if got := setup.h.publicGet(setup.slug, "/products/bike/"); got.Status != http.StatusServiceUnavailable {
+		t.Fatalf("incompatible page status: %d", got.Status)
+	}
+	if got := setup.h.publicGet(setup.slug, "/sitemap.xml"); got.Status != http.StatusOK || strings.Contains(string(got.Body), "/products/bike/") {
+		t.Fatalf("sitemap still lists an incompatible path: %s", got)
+	}
+}
+
+func TestSEOReportSamplesRenderedDynamicPage(t *testing.T) {
+	setup := setupDynamicSite(t, true)
+	response := setup.h.request(http.MethodGet, managementHost,
+		"/management/v1/sites/"+setup.siteID+"/seo?path=%2Fproducts%2Fbike%2F", nil, withToken(setup.admin))
+	if response.Status != http.StatusOK {
+		t.Fatalf("SEO request: %s", response)
+	}
+	var result struct {
+		Status int `json:"dynamic_page_status"`
+		Report struct {
+			JSONLD int `json:"jsonld_blocks"`
+			Pages  []struct {
+				Route  string   `json:"route"`
+				Errors []string `json:"errors"`
+			} `json:"pages"`
+		} `json:"report"`
+	}
+	response.decode(t, &result)
+	if result.Status != http.StatusOK || result.Report.JSONLD != 1 {
+		t.Fatalf("dynamic SEO result: %s", response)
+	}
+	for _, page := range result.Report.Pages {
+		if page.Route == "/products/bike/" && len(page.Errors) == 0 {
+			return
+		}
+	}
+	t.Fatalf("no valid rendered product audit: %s", response)
 }

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/xml"
 	"testing"
 
@@ -40,7 +41,7 @@ func TestDynamicSitemapKeepsStaticAndLiteralRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("static sitemap: %v", err)
 	}
-	body, err := mergeSitemap("https://shop.example", staticURLs, dynamic, literal)
+	body, err := mergeSitemap(context.Background(), "https://shop.example", staticURLs, dynamic, literal, sitemapOutput{maxBytes: 10 << 20, maxURLs: 10000})
 	if err != nil {
 		t.Fatalf("mergeSitemap: %v", err)
 	}
@@ -76,9 +77,9 @@ func TestMergeSitemapDeduplicates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := mergeSitemap("https://shop.example", staticURLs,
+	body, err := mergeSitemap(context.Background(), "https://shop.example", staticURLs,
 		[]string{"https://shop.example/catalog/", "https://shop.example/a/"},
-		[]string{"https://shop.example/catalog/"})
+		[]string{"https://shop.example/catalog/"}, sitemapOutput{maxBytes: 10 << 20, maxURLs: 10000})
 	if err != nil {
 		t.Fatal(err)
 	}

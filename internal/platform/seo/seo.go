@@ -202,6 +202,45 @@ func Audit(publicDir string) (Report, error) {
 	return report, nil
 }
 
+// AuditDynamicPage checks the rendered public document from a sampled SSR URL.
+func AuditDynamicPage(route string, body []byte) (PageReport, int) {
+	page := auditPage(route, route, body, nil)
+	document, err := html.Parse(bytes.NewReader(body))
+	if err != nil {
+		return page, 0
+	}
+	validBlocks := 0
+	canonicalCount := 0
+	var visit func(*html.Node)
+	visit = func(node *html.Node) {
+		if node.Type == html.ElementNode {
+			if node.Data == "script" && strings.EqualFold(attribute(node, "type"), "application/ld+json") {
+				if json.Valid([]byte(nodeText(node))) {
+					validBlocks++
+				} else {
+					page.Errors = append(page.Errors, "invalid JSON-LD")
+				}
+			}
+			if node.Data == "link" && strings.EqualFold(attribute(node, "rel"), "canonical") {
+				canonicalCount++
+				canonical, err := url.Parse(attribute(node, "href"))
+				if err != nil || canonical.Host == "" || canonical.User != nil ||
+					(canonical.Scheme != "https" && canonical.Scheme != "http") {
+					page.Errors = append(page.Errors, "canonical URL must be an absolute site URL")
+				}
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			visit(child)
+		}
+	}
+	visit(document)
+	if canonicalCount > 1 {
+		page.Errors = append(page.Errors, "duplicate canonical URLs")
+	}
+	return page, validBlocks
+}
+
 func auditPage(file, route string, body []byte, all map[string]bool) PageReport {
 	page := PageReport{Path: file, Route: route, Indexable: true}
 	if strings.Contains(path.Base(route), "404") {
@@ -232,7 +271,7 @@ func auditPage(file, route string, body []byte, all map[string]bool) PageReport 
 		page.Warnings = append(page.Warnings, "page looks like a JavaScript-only shell: indexed content may be empty")
 	}
 	for _, link := range internalLinks(document) {
-		if !linkExists(link, all) {
+		if all != nil && !linkExists(link, all) {
 			page.Errors = append(page.Errors, "broken internal link: "+link)
 		}
 	}

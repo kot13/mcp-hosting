@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,26 +20,31 @@ import (
 	"mcp-hosting/internal/platform/dynamic/render"
 	"mcp-hosting/internal/platform/dynamic/resolver"
 	"mcp-hosting/internal/platform/dynamic/routes"
+	"mcp-hosting/internal/platform/sitedb"
 )
 
 // DynamicPagesLimits are the effective operator limits for dynamic pages
 // (FR-266). Defaults mirror the contract; stricter Data/HTTP/ZIP limits win.
 type DynamicPagesLimits struct {
-	MaxQueryBytes  int
-	MaxQueryParams int
-	RequestTimeout time.Duration
-	MaxRows        int
-	SitemapMaxURLs int
+	MaxQueryBytes   int
+	MaxQueryParams  int
+	RequestTimeout  time.Duration
+	MaxRows         int
+	MaxContextBytes int
+	SitemapMaxBytes int
+	SitemapMaxURLs  int
 }
 
 // DefaultDynamicPagesLimits returns the documented defaults.
 func DefaultDynamicPagesLimits() DynamicPagesLimits {
 	return DynamicPagesLimits{
-		MaxQueryBytes:  8 << 10,
-		MaxQueryParams: 32,
-		RequestTimeout: 2 * time.Second,
-		MaxRows:        500,
-		SitemapMaxURLs: 10000,
+		MaxQueryBytes:   8 << 10,
+		MaxQueryParams:  32,
+		RequestTimeout:  2 * time.Second,
+		MaxRows:         500,
+		MaxContextBytes: 2 << 20,
+		SitemapMaxBytes: 10 << 20,
+		SitemapMaxURLs:  10000,
 	}
 }
 
@@ -51,6 +57,7 @@ type dynamicSite struct {
 	// sources are the release templates as shipped, sent to a render worker
 	// when one is configured.
 	sources []render.Source
+	weight  int
 }
 
 // errDynamicUnavailable marks a dynamic release that cannot be served because
@@ -74,16 +81,19 @@ func (s *Server) dynamicSiteFor(ctx context.Context, release *deploy.Release) (*
 	// The serving path honours the runtime switch too: a dynamic release that
 	// exists on disk (published preview, prepared deployment) must not reach
 	// template compilation while the capability is unavailable (review P1).
-	if !capabilities.DynamicPagesAvailable() {
+	if !capabilities.DynamicPagesAvailable() || (s.renderPool == nil && !s.deps.AllowInProcessRenderForTests) {
 		return nil, errDynamicUnavailable
 	}
 	if s.deps.DataAPI == nil {
 		return nil, errors.New("dynamic_pages requires the public data service")
 	}
-	if cached, ok := s.dynamicCache.load(release.DeploymentID); ok {
+	key := release.SiteID + "/" + release.DeploymentID + "/" + routes.TemplateEngine + "/" + release.ContentDigest
+	if cached, ok := s.dynamicCache.load(key); ok {
+		s.deps.Metrics.observeDynamic("cache_hit", http.StatusOK, 0, 0)
 		return cached, nil
 	}
-	return s.dynamicCache.getOrBuild(ctx, release.DeploymentID, func() (*dynamicSite, error) {
+	s.deps.Metrics.observeDynamic("cache_miss", http.StatusOK, 0, 0)
+	return s.dynamicCache.getOrBuild(ctx, key, func() (*dynamicSite, error) {
 		return s.buildDynamicSite(release)
 	})
 }
@@ -94,24 +104,32 @@ func (s *Server) buildDynamicSite(release *deploy.Release) (*dynamicSite, error)
 	doc, issues := routes.Parse(release.RoutesJSON, 64<<10)
 	for _, issue := range issues {
 		if issue.Severity == "error" {
-			return nil, fmt.Errorf("dynamic release is invalid: %s", issue.Code)
+			return nil, fmt.Errorf("%w: %s", errDynamicReleaseInvalid, issue.Code)
 		}
 	}
 	table, conflicts := planner.Compile(doc, nil)
 	for _, conflict := range conflicts {
 		if conflict.Severity == "error" {
-			return nil, fmt.Errorf("dynamic release has route conflicts: %s", conflict.Code)
+			return nil, fmt.Errorf("%w: %s", errDynamicReleaseInvalid, conflict.Code)
 		}
 	}
 	sources, err := readReleaseTemplates(release.TemplatesDir)
 	if err != nil {
 		return nil, err
 	}
-	registry, err := render.Build(sources)
-	if err != nil {
-		return nil, err
+	weight := len(release.RoutesJSON) * 8
+	for _, source := range sources {
+		weight += len(source.Body) + len(source.Path)
 	}
-	return &dynamicSite{table: table, registry: registry, routesDoc: doc, sources: sources}, nil
+	var registry *render.Registry
+	if s.renderPool == nil && s.deps.AllowInProcessRenderForTests {
+		registry, err = render.Build(sources)
+		if err != nil {
+			return nil, err
+		}
+		weight *= 8
+	}
+	return &dynamicSite{table: table, registry: registry, routesDoc: doc, sources: sources, weight: weight}, nil
 }
 
 // serveDynamic attempts to serve a dynamic route for the request path. It
@@ -121,6 +139,18 @@ func (s *Server) serveDynamic(w http.ResponseWriter, r *http.Request, release *d
 	if len(release.RoutesJSON) == 0 {
 		return false // static release
 	}
+	if state := stateFrom(r.Context()); state != nil {
+		state.dynamicSite, state.dynamicRelease = release.SiteID, release.DeploymentID
+	}
+	r, finish, status := s.admitDynamic(r, release.SiteID)
+	if status != 0 {
+		if status == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "1")
+		}
+		s.writeDynamicError(w, r, status, preview)
+		return true
+	}
+	defer finish()
 	site, err := s.dynamicSiteFor(r.Context(), release)
 	if err != nil {
 		// A dynamic release that cannot be compiled must fail closed, never
@@ -129,38 +159,44 @@ func (s *Server) serveDynamic(w http.ResponseWriter, r *http.Request, release *d
 			Event: eventReleaseFailed, RequestID: requestIDFrom(r.Context()),
 			SiteID: release.SiteID, ReleaseID: release.DeploymentID, Error: err, StatusClass: "5xx",
 		})
-		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
+		status := http.StatusInternalServerError
+		if errors.Is(err, errDynamicUnavailable) || r.Context().Err() != nil {
+			status = http.StatusServiceUnavailable
+		}
+		s.writeDynamicError(w, r, status, preview)
 		return true
 	}
 
-	// Canonical redirect: /products/bike → /products/bike/ preserving query. In
-	// preview the target must stay inside the signed prefix, otherwise the
-	// redirect jumps the reviewer to the published release (F9).
-	if !strings.HasSuffix(sitePath, "/") && sitePath != "/" {
-		if cr, _, ok := site.table.Match(sitePath + "/"); ok && !cr.Literal() {
-			target := previewPrefix(preview, r) + sitePath + "/"
-			if r.URL.RawQuery != "" {
-				target += "?" + r.URL.RawQuery
-			}
-			http.Redirect(w, r, target, http.StatusMovedPermanently)
-			return true
-		}
-	}
 	cr, params, ok := site.table.Match(sitePath)
+	redirect := false
+	if !ok && sitePath != "/" && !strings.HasSuffix(sitePath, "/") {
+		cr, params, ok = site.table.Match(sitePath + "/")
+		redirect = ok
+	}
 	if !ok {
 		return false
 	}
-
-	// Methods: only GET/HEAD on a matched dynamic route (FR-252). The route is
-	// matched first, so a matched URL answers 405 with Allow instead of the 404
-	// an unmatched one gets.
+	if state := stateFrom(r.Context()); state != nil {
+		state.dynamicRoute = cr.Name
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		s.writeDynamicError(w, r, http.StatusMethodNotAllowed, preview)
 		return true
 	}
+	if redirect {
+		target := previewPrefix(preview, r) + sitePath + "/"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, target, http.StatusMovedPermanently)
+		return true
+	}
 
+	started := time.Now()
 	s.renderDynamicPage(w, r, release, site, cr, params, sitePath, preview)
+	s.observeDynamicRequest("page", r, started, 0)
 	return true
 }
 
@@ -173,8 +209,7 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 		return
 	}
 
-	ctx, cancel := contextWithTimeout(r.Context(), limits.RequestTimeout)
-	defer cancel()
+	ctx := r.Context()
 
 	baseURL := s.siteBaseURL(release, r)
 	siteCtx := resolver.SiteContext{
@@ -201,23 +236,54 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
 		return
 	}
+	defer closeBackend()
+	backend.snapshot.LimitReadBytes(limits.MaxContextBytes)
+	schema, err := backend.snapshot.EffectiveSchema(ctx)
+	if err != nil {
+		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
+		return
+	}
+	for _, query := range cr.Queries {
+		collection, exists := schema.Find(query.Collection)
+		if !exists && preview {
+			s.writeDynamicError(w, r, http.StatusServiceUnavailable, true)
+			return
+		}
+		if !exists || collection.Access.PublicRead == nil || len(collection.Access.PublicRead.Fields) == 0 {
+			s.serveDynamicNotFound(w, r, release, preview)
+			return
+		}
+	}
+	if len(routes.CheckAgainstSchema(routes.Doc{Routes: []routes.Route{cr.Route}}, schema)) > 0 {
+		s.writeDynamicError(w, r, http.StatusServiceUnavailable, preview)
+		return
+	}
 	// All page queries run inside this closure, and the session is released the
 	// moment the data is read: the renderer and the response never hold a
 	// connection or keep the read transaction open.
 	evaluator := resolver.NewWithLimits(backend, limits.MaxRows, int64(s.deps.Config.DataMaxOffset))
 	evaluator.SetBackendLimit(s.deps.Config.DataMaxLimit)
+	queryStart := time.Now()
 	result, err := func() (resolver.Result, error) {
 		return evaluator.Eval(ctx, siteCtx, &cr.Route)
 	}()
 	publicMedia := backend.publicMedia()
 	closeBackend()
+	queryStatus := result.Status
+	if err != nil {
+		if errors.Is(err, sitedb.ErrReadBudget) {
+			s.deps.Metrics.observeDynamic("budget_rejected", http.StatusServiceUnavailable, 0, 0)
+		}
+		queryStatus = http.StatusServiceUnavailable
+	}
+	s.deps.Metrics.observeDynamic("query", queryStatus, time.Since(queryStart), result.Rows)
 	if err != nil {
 		if errors.Is(err, resolver.ErrBadRequest) {
 			s.writeDynamicError(w, r, http.StatusBadRequest, preview)
 			return
 		}
 		if errors.Is(err, resolver.ErrNotFound) {
-			s.serveNotFound(w, r, release, preview)
+			s.serveDynamicNotFound(w, r, release, preview)
 			return
 		}
 		logDynamicFailure(s.deps.Logger, dynamicFailure{
@@ -228,11 +294,16 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 		return
 	}
 	if result.Status == http.StatusNotFound {
-		s.serveNotFound(w, r, release, preview)
+		s.serveDynamicNotFound(w, r, release, preview)
 		return
 	}
 
+	assets := make(map[string]struct{}, len(release.Index))
+	for name := range release.Index {
+		assets["/"+name] = struct{}{}
+	}
 	helper := &render.HelperContext{
+		StaticAssets: assets,
 		SiteLanguage: siteCtx.Language,
 		RouteName:    cr.Name,
 		Routes:       site.routesDoc.Routes,
@@ -242,19 +313,33 @@ func (s *Server) renderDynamicPage(w http.ResponseWriter, r *http.Request, relea
 		PublicMedia:     publicMedia,
 		PreviewPrefix:   previewPrefix(preview, r),
 		PaginationParam: paginationParam(cr),
+		PaginationMax:   paginationMax(cr, int64(s.deps.Config.DataMaxOffset)),
 		QueryValues:     rawQueryValues(queryValues),
 		RouteParams:     params,
 	}
+	renderStart := time.Now()
 	html, err := s.renderDynamicHTML(ctx, site, cr.Template, result.Data, helper)
 	if err != nil {
 		logDynamicFailure(s.deps.Logger, dynamicFailure{
 			Event: eventRenderFailed, RequestID: requestIDFrom(r.Context()),
 			SiteID: release.SiteID, ReleaseID: release.DeploymentID, Route: cr.Name, Error: err, StatusClass: "5xx",
 		})
-		s.writeDynamicError(w, r, http.StatusInternalServerError, preview)
+		status := http.StatusInternalServerError
+		if errors.Is(err, render.ErrDeadlineExceeded) || ctx.Err() != nil {
+			status = http.StatusServiceUnavailable
+		}
+		if errors.Is(err, render.ErrBudgetExceeded) {
+			s.deps.Metrics.observeDynamic("budget_rejected", status, 0, 0)
+		}
+		s.deps.Metrics.observeDynamic("render", status, time.Since(renderStart), 0)
+		s.writeDynamicError(w, r, status, preview)
 		return
 	}
+	s.deps.Metrics.observeDynamic("render", http.StatusOK, time.Since(renderStart), len(html))
 
+	if !preview && r.Method == http.MethodGet && s.deps.Analytics != nil && r.Context().Value(seoAuditKey{}) == nil {
+		s.deps.Analytics.RecordNavigation(release.SiteID, sitePath, r.Referer())
+	}
 	header := w.Header()
 	header.Set("Content-Type", "text/html; charset=utf-8")
 	header.Set("X-Content-Type-Options", "nosniff")
@@ -291,26 +376,27 @@ func (s *Server) writeDynamicError(w http.ResponseWriter, r *http.Request, statu
 
 func (s *Server) dynamicLimits() DynamicPagesLimits {
 	limits := DefaultDynamicPagesLimits()
+	if configured := s.deps.Config.DynamicRequestTimeout; configured > 0 {
+		limits.RequestTimeout = configured
+	}
+	if configured := s.deps.Config.DynamicSitemapMaxBytes; configured > 0 {
+		limits.SitemapMaxBytes = configured
+	}
 	if configured := s.deps.Config.DynamicSitemapMaxURLs; configured > 0 {
 		limits.SitemapMaxURLs = configured
 	}
 	return limits
 }
 
-// siteBaseURL returns the verified origin for canonical URLs. It never trusts
-// arbitrary Host / X-Forwarded-Host (FR-259, ADR-0004).
+// siteBaseURL uses the verified, canonical site host and its configured origin.
 func (s *Server) siteBaseURL(release *deploy.Release, r *http.Request) string {
-	info := hostInfoFrom(r.Context())
-	scheme := "https"
-	if r.TLS == nil && !info.Custom {
-		if strings.HasPrefix(info.Host, "localhost") || strings.HasPrefix(info.Host, "127.0.0.1") {
-			scheme = "http"
+	host := hostInfoFrom(r.Context()).Host
+	if s.deps.Domains != nil {
+		if active := s.deps.Domains.ActiveHost(r.Context(), release.SiteID); active != "" {
+			host = active
 		}
 	}
-	if info.Custom || strings.Contains(info.Host, ".") {
-		return scheme + "://" + info.Host
-	}
-	return scheme + "://" + info.Host
+	return s.deps.Config.HostURL(host)
 }
 
 func manifestTitle(release *deploy.Release) string {
@@ -327,16 +413,37 @@ func manifestLanguage(release *deploy.Release) string {
 	return "en"
 }
 
-// canonicalURL builds the canonical URL, including page>1 but omitting page=1.
+// canonicalURL retains the declared inputs that actually affect the queries.
 func canonicalURL(baseURL, sitePath string, cr *planner.CompiledRoute, values map[string]resolver.QueryValue) string {
-	param := paginationParam(cr)
-	if param == "" {
-		return baseURL + sitePath
-	}
-	if v, ok := values[param]; ok && v.Present {
-		if n, ok := v.Value.(int64); ok && n > 1 {
-			return baseURL + sitePath + "?" + param + "=" + strconv.FormatInt(n, 10)
+	used := make(map[string]bool)
+	for _, q := range cr.Queries {
+		if q.Pagination != nil {
+			used[q.Pagination.Parameter] = true
 		}
+		for _, filter := range q.Filter {
+			if filter.IsBinding {
+				if name, ok := strings.CutPrefix(filter.Binding.From, "query."); ok {
+					used[name] = true
+				}
+			}
+		}
+	}
+	query := url.Values{}
+	for name := range used {
+		value := values[name]
+		if !value.Present {
+			continue
+		}
+		param := cr.QueryParameters[name]
+		if param.Default != nil {
+			if defaultValue, err := convertDefault(param); err == nil && value.Value == defaultValue.Value {
+				continue
+			}
+		}
+		query.Set(name, fmt.Sprint(value.Value))
+	}
+	if encoded := query.Encode(); encoded != "" {
+		return baseURL + sitePath + "?" + encoded
 	}
 	return baseURL + sitePath
 }
@@ -348,6 +455,24 @@ func paginationParam(cr *planner.CompiledRoute) string {
 		}
 	}
 	return ""
+}
+
+func paginationMax(cr *planner.CompiledRoute, maxOffset int64) int64 {
+	maxPage := int64(0)
+	for _, query := range cr.Queries {
+		if query.Pagination == nil || query.Pagination.PageSize <= 0 {
+			continue
+		}
+		candidate := maxOffset/int64(query.Pagination.PageSize) + 1
+		param := cr.QueryParameters[query.Pagination.Parameter]
+		if param.Max != nil {
+			candidate = min(candidate, *param.Max)
+		}
+		if maxPage == 0 || candidate < maxPage {
+			maxPage = candidate
+		}
+	}
+	return maxPage
 }
 
 // previewPrefix reconstructs the signed preview prefix from the request path so
@@ -608,6 +733,9 @@ func (b *dataAPIBackend) List(ctx context.Context, _ string, collection string, 
 	if err != nil {
 		// A page outside the supported offset window is the client's mistake,
 		// so the page answers 400 rather than 503 (F12).
+		if errors.Is(err, dataapi.ErrNotFound) {
+			return resolver.ListPage{}, resolver.ErrNotFound
+		}
 		if errors.Is(err, dataapi.ErrInvalidPagination) {
 			return resolver.ListPage{}, resolver.ErrBadRequest
 		}
@@ -617,8 +745,8 @@ func (b *dataAPIBackend) List(ctx context.Context, _ string, collection string, 
 }
 
 // ListKeyset serves the sitemap iterator from the same session.
-func (b *dataAPIBackend) ListKeyset(ctx context.Context, _ string, collection string, filter map[string]string, afterID string, limit int) ([]resolver.KeysetRecord, error) {
-	records, err := b.snapshot.ListKeyset(ctx, collection, filter, afterID, limit)
+func (b *dataAPIBackend) ListKeyset(ctx context.Context, _ string, collection string, filter map[string]string, afterID string, limit int, fields []string) ([]resolver.KeysetRecord, error) {
+	records, err := b.snapshot.ListKeysetProjected(ctx, collection, filter, afterID, limit, fields)
 	if err != nil {
 		return nil, err
 	}

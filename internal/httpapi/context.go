@@ -56,9 +56,12 @@ func withPrincipal(ctx context.Context, principal security.Principal) context.Co
 // requestState carries values set inside inner handlers back to outer
 // middleware (logging), which cannot see context values created downstream.
 type requestState struct {
-	principalID string
-	status      int
-	bytes       int64
+	principalID    string
+	dynamicSite    string
+	dynamicRelease string
+	dynamicRoute   string
+	status         int
+	bytes          int64
 }
 
 func stateFrom(ctx context.Context) *requestState {

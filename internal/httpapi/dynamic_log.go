@@ -70,7 +70,7 @@ func errorCode(err error) string {
 		return "none"
 	case errors.Is(err, render.ErrDeadlineExceeded):
 		return "render_deadline_exceeded"
-	case errors.Is(err, render.ErrBudgetExceeded):
+	case errors.Is(err, render.ErrBudgetExceeded), errors.Is(err, sitedb.ErrReadBudget):
 		return "render_budget_exceeded"
 	case errors.Is(err, render.ErrUnsafeTemplate), errors.Is(err, render.ErrUnknownCurrency),
 		errors.Is(err, render.ErrUnknownRoute):

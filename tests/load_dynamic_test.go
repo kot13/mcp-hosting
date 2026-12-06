@@ -23,6 +23,7 @@ import (
 	"mcp-hosting/internal/platform/capabilities"
 	"mcp-hosting/internal/platform/config"
 	"mcp-hosting/internal/platform/content"
+	"mcp-hosting/internal/platform/dynamic/renderworker"
 )
 
 // TestLoadDynamicPages runs the A010-17 reference workload: N products and M
@@ -49,7 +50,18 @@ func TestLoadDynamicPages(t *testing.T) {
 	// A010-17 requires the merged sitemap to hold the reference catalogue
 	// (10000 products + 100 categories), which exceeds the 10000 default: the
 	// scenario configures the limit the way an operator would.
-	h := newHarnessWithOptions(t, app.Options{}, func(c *config.Config) {
+	options := app.Options{}
+	if executable := os.Getenv("LOAD_DYN_SERVER_BINARY"); executable != "" {
+		pool, err := renderworker.NewPool(executable, config.Default().DynamicRequestTimeout, config.Default().RenderWorkers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.Probe(t.Context()); err != nil {
+			t.Fatalf("isolated renderer probe: %v", err)
+		}
+		options.RenderPool = pool
+	}
+	h := newHarnessWithOptions(t, options, func(c *config.Config) {
 		c.DynamicSitemapMaxURLs = envInt("LOAD_DYN_SITEMAP_URLS", 20000)
 	})
 	admin := h.bootstrapAdmin()
@@ -98,6 +110,7 @@ func TestLoadDynamicPages(t *testing.T) {
 
 	var requests, failures, status5xx, status429 atomic.Int64
 	var sitemapHits, sitemapFailures, sitemapInvalid atomic.Int64
+	var measuring atomic.Bool
 	var sitemapMu sync.Mutex
 	var sitemapFirstErr string
 	var statusMu sync.Mutex
@@ -149,9 +162,17 @@ func TestLoadDynamicPages(t *testing.T) {
 				continue
 			}
 			req.Host = slug + ".localhost"
+			measured := measuring.Load()
 			started := time.Now()
 			resp, err := client.Do(req)
 			elapsed := time.Since(started)
+			if !measured {
+				if err == nil {
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+				}
+				continue
+			}
 			requests.Add(1)
 			if err != nil {
 				failures.Add(1)
@@ -177,11 +198,11 @@ func TestLoadDynamicPages(t *testing.T) {
 				failures.Add(1)
 			}
 			if path == "/sitemap.xml" {
-				if resp.StatusCode != http.StatusOK {
+				if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusTooManyRequests {
 					// A sitemap that answers 503 under load is the failure mode
 					// this scenario exists to catch.
 					sitemapFailures.Add(1)
-				} else {
+				} else if resp.StatusCode == http.StatusOK {
 					sitemapHits.Add(1)
 					// A HEAD response legitimately has no body; only GET documents
 					// are validated.
@@ -236,9 +257,17 @@ func TestLoadDynamicPages(t *testing.T) {
 				continue
 			}
 			req.Host = "dyn-attacker.localhost"
+			measured := measuring.Load()
 			started := time.Now()
 			resp, err := client.Do(req)
 			elapsed := time.Since(started)
+			if !measured {
+				if err == nil {
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+				}
+				continue
+			}
 			requests.Add(1)
 			if err != nil {
 				failures.Add(1)
@@ -248,8 +277,10 @@ func TestLoadDynamicPages(t *testing.T) {
 			statusMu.Lock()
 			statusCodes[resp.StatusCode]++
 			statusMu.Unlock()
-			// 4xx is the expected outcome for the attacker; 5xx is a defect.
-			if resp.StatusCode >= 500 {
+			// 4xx is expected from the negative cases.
+			if resp.StatusCode == http.StatusTooManyRequests {
+				status429.Add(1)
+			} else if resp.StatusCode >= 500 {
 				status5xx.Add(1)
 			}
 			latencyMu.Lock()
@@ -291,12 +322,8 @@ func TestLoadDynamicPages(t *testing.T) {
 	go writer()
 
 	time.Sleep(time.Duration(warmupSeconds) * time.Second)
-	latencyMu.Lock()
-	latencies = latencies[:0]
-	requests.Store(0)
-	latencyMu.Unlock()
-
 	measuredStart := time.Now()
+	measuring.Store(true)
 	time.Sleep(time.Duration(seconds) * time.Second)
 	close(stop)
 	wait.Wait()
@@ -313,6 +340,7 @@ func TestLoadDynamicPages(t *testing.T) {
 		return float64(samples[int(float64(len(samples)-1)*p)].Microseconds()) / 1000.0
 	}
 	dbStats := h.app.SiteDB.Stats()
+	fdEntries, _ := os.ReadDir("/proc/self/fd")
 	result := map[string]any{
 		"dataset": map[string]any{
 			"products": products, "categories": categories,
@@ -338,12 +366,16 @@ func TestLoadDynamicPages(t *testing.T) {
 		},
 		"environment": map[string]any{
 			"cpus": runtime.NumCPU(), "go": runtime.Version(), "rss_mb": memoryRSSMegabytes(),
+			"isolated_renderer": options.RenderPool != nil, "open_fds_after_load": len(fdEntries),
 		},
 	}
 	encoded, _ := json.MarshalIndent(result, "", "  ")
 	t.Logf("DYN_BENCH_RESULT %s", encoded)
 	if path := os.Getenv("LOAD_REPORT"); path != "" {
 		_ = os.WriteFile(path, append(encoded, '\n'), 0o600)
+	}
+	if sitemapHits.Load() == 0 {
+		t.Fatal("no sitemap response completed under load")
 	}
 	if sitemapInvalid.Load() > 0 {
 		t.Fatalf("the merged sitemap was malformed %d times, first: %s", sitemapInvalid.Load(), sitemapFirstErr)
@@ -586,9 +618,7 @@ func TestValidateSitemapDocumentRejectsBadDocuments(t *testing.T) {
 // one tenant: one entry per product and per category, plus the bundle's static
 // pages. The base URL is the verified site origin the server uses.
 func expectedSitemapURLs(h *harness, host string, products, categories int) map[string]struct{} {
-	// The test server is not TLS, but a dotted host resolves to https, exactly as
-	// siteBaseURL decides.
-	base := "https://" + host
+	base := h.cfg.HostURL(host)
 	// Only URLs the release actually declares contribute: this fixture marks
 	// neither "/" nor "/catalog/" as sitemap routes, so the document is the
 	// product and category routes alone.

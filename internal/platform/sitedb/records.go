@@ -56,7 +56,15 @@ type ListQuery struct {
 	// precedence over Sort/Desc/Offset so a sitemap iterator stays stable under
 	// concurrent writes (FR-258).
 	AfterID string
+	Budget  *ReadBudget
 }
+
+// ReadBudget bounds raw projection data before returning it to the caller.
+type ReadBudget struct {
+	Remaining int
+}
+
+var ErrReadBudget = errors.New("sitedb: read byte budget exceeded")
 
 // ErrInvalidPredicate means the stored access policy cannot be enforced.
 var ErrInvalidPredicate = errors.New("sitedb: invalid access predicate")
@@ -366,6 +374,24 @@ func List(ctx context.Context, q queryer, collection *schemacontract.Collection,
 		columns = append(columns, quoteIdent(ColumnName(name)))
 	}
 
+	if query.Budget != nil {
+		if query.Budget.Remaining <= 0 {
+			return nil, ErrReadBudget
+		}
+		// SQLite reports byte length without copying the projected values to Go.
+		// Replace all columns of an oversized row so the driver never scans them.
+		sizes := make([]string, 0, len(columns))
+		for _, column := range columns {
+			sizes = append(sizes, "coalesce(length(cast("+column+" as blob)), 0)")
+		}
+		size := strings.Join(sizes, " + ")
+		sizeLimit := strconv.Itoa(query.Budget.Remaining)
+		for i, column := range columns {
+			columns[i] = "CASE WHEN (" + size + ") <= " + sizeLimit + " THEN " + column + " END"
+		}
+		columns = append(columns, size)
+	}
+
 	var conditions []string
 	var args []any
 	for _, filter := range query.Filters {
@@ -441,7 +467,27 @@ func List(ctx context.Context, q queryer, collection *schemacontract.Collection,
 
 	records := make([]Record, 0, query.Limit)
 	for rows.Next() {
-		record, err := scanRecord(rows.Scan, collection, fields)
+		scan := rows.Scan
+		if query.Budget != nil {
+			scan = func(destinations ...any) error {
+				var size int
+				// IDs and timestamps can be NULL when the projection is over budget.
+				var id, created, updated sql.NullString
+				err := rows.Scan(append([]any{&id, &created, &updated}, append(destinations[3:], &size)...)...)
+				if err != nil {
+					return err
+				}
+				if size > query.Budget.Remaining {
+					return ErrReadBudget
+				}
+				query.Budget.Remaining -= size
+				*destinations[0].(*string) = id.String
+				*destinations[1].(*string) = created.String
+				*destinations[2].(*string) = updated.String
+				return nil
+			}
+		}
+		record, err := scanRecord(scan, collection, fields)
 		if err != nil {
 			return nil, err
 		}

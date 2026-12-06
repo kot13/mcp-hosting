@@ -9,19 +9,20 @@
 package renderworker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
-	"sync"
 	"time"
 )
 
 // MaxRequestBytes bounds a single render request frame.
-const MaxRequestBytes = 8 << 20
+const MaxRequestBytes = 32 << 20
+
+const maxResponseBytes = 16 << 20
 
 // ErrTimeout reports a render killed because it exceeded its deadline.
 var ErrTimeout = errors.New("render: exceeded the deadline")
@@ -61,11 +62,13 @@ type Helpers struct {
 	// Routes is the release route registry, used by url().
 	Routes []RouteRef `json:"routes,omitempty"`
 	// PublicMedia is the confirmed public media id allowlist.
-	PublicMedia []string `json:"public_media,omitempty"`
+	PublicMedia  []string `json:"public_media,omitempty"`
+	StaticAssets []string `json:"static_assets"`
 	// PreviewPrefix is the signed preview path prefix ("" in production).
 	PreviewPrefix string `json:"preview_prefix,omitempty"`
 	// PaginationParam is the route's pagination parameter ("" when absent).
 	PaginationParam string `json:"pagination_param,omitempty"`
+	PaginationMax   int64  `json:"pagination_max,omitempty"`
 	// QueryValues are the validated declared query parameters.
 	QueryValues map[string]string `json:"query_values,omitempty"`
 	// RouteParams are the validated path parameters.
@@ -80,8 +83,7 @@ type RouteRef struct {
 
 // Response is the single frame written to stdout.
 type Response struct {
-	HTML  string `json:"html,omitempty"`
-	Error string `json:"error,omitempty"`
+	HTML string `json:"html,omitempty"`
 	// Code is a stable machine-readable failure code (never a message).
 	Code string `json:"code,omitempty"`
 }
@@ -95,8 +97,6 @@ type Pool struct {
 	// MaxConcurrent bounds simultaneous child processes.
 	MaxConcurrent int
 	sem           chan struct{}
-	// now allows tests to inspect timing without sleeping.
-	now func() time.Time
 	// Args are extra arguments passed before worker mode.
 	Args []string
 }
@@ -113,7 +113,7 @@ func NewPool(path string, timeout time.Duration, maxConcurrent int) (*Pool, erro
 		maxConcurrent = 2
 	}
 	return &Pool{Path: path, Timeout: timeout, MaxConcurrent: maxConcurrent,
-		sem: make(chan struct{}, maxConcurrent), now: time.Now}, nil
+		sem: make(chan struct{}, maxConcurrent)}, nil
 }
 
 // Render runs one page render in a child process.
@@ -132,23 +132,23 @@ func (p *Pool) Render(ctx context.Context, req Request) ([]byte, error) {
 	if req.DeadlineMS == 0 {
 		req.DeadlineMS = p.Timeout.Milliseconds()
 	}
-	payload, err := json.Marshal(req)
-	if err != nil {
+	childCtx, cancel := context.WithTimeout(ctx, p.Timeout)
+	defer cancel()
+	var payload bytes.Buffer
+	encoder := json.NewEncoder(&payload)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(req); err != nil {
 		return nil, fmt.Errorf("renderworker: encode request: %w", err)
 	}
-	if len(payload) > MaxRequestBytes {
+	if payload.Len() > MaxRequestBytes {
 		return nil, errors.New("renderworker: request too large")
 	}
 
-	deadline := p.now().Add(p.Timeout)
-	childCtx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-
 	args := append(append([]string{}, p.Args...), WorkerModeFlag)
 	cmd := exec.CommandContext(childCtx, p.Path, args...)
-	cmd.Env = minimalEnv()
-	// No stdin beyond the frame, and the child's own children are killed with it.
-	cmd.Stdin = jsonReader(payload)
+	cmd.Env = []string{"GOMAXPROCS=1", "GOMEMLIMIT=128MiB"}
+	cmd.Dir = "/"
+	cmd.Stdin = &payload
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, fmt.Errorf("renderworker: stdout pipe: %w", err)
@@ -157,33 +157,32 @@ func (p *Pool) Render(ctx context.Context, req Request) ([]byte, error) {
 	cmd.WaitDelay = time.Second
 
 	if err := cmd.Start(); err != nil {
+		if childCtx.Err() != nil {
+			return nil, ErrTimeout
+		}
 		return nil, fmt.Errorf("renderworker: start: %w", err)
 	}
-	// The parent's own cancellation must also stop the child.
-	done := make(chan struct{})
-	var once sync.Once
-	stop := func() { once.Do(func() { close(done) }) }
-	defer stop()
-
-	body, readErr := io.ReadAll(io.LimitReader(stdout, MaxRequestBytes))
+	body, readErr := io.ReadAll(io.LimitReader(stdout, maxResponseBytes+1))
+	if readErr != nil || len(body) > maxResponseBytes {
+		_ = cmd.Process.Kill()
+	}
 	waitErr := cmd.Wait()
 	if childCtx.Err() != nil {
 		return nil, ErrTimeout
 	}
-	if waitErr != nil {
-		return nil, fmt.Errorf("%w: %v", ErrCrashed, waitErr)
+	if waitErr != nil || readErr != nil || len(body) > maxResponseBytes {
+		return nil, ErrCrashed
 	}
-	_ = readErr
 
 	var resp Response
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("%w: malformed result", ErrCrashed)
 	}
-	if resp.Error != "" {
-		return nil, errors.New(resp.Error)
+	if resp.Code == "deadline_exceeded" {
+		return nil, ErrTimeout
 	}
-	if resp.HTML == "" {
-		return nil, errors.New("renderworker: worker returned an empty document")
+	if resp.Code != "" {
+		return nil, ErrCrashed
 	}
 	return []byte(resp.HTML), nil
 }
@@ -191,26 +190,15 @@ func (p *Pool) Render(ctx context.Context, req Request) ([]byte, error) {
 // WorkerModeFlag selects worker mode in the server binary.
 const WorkerModeFlag = "--render-worker"
 
-// minimalEnv is the child environment: no secrets, no data directory hints.
-func minimalEnv() []string {
-	return []string{"HOME=/nonexistent", "TMPDIR=" + os.TempDir()}
-}
-
-// jsonReader streams the request frame without keeping a writer open.
-func jsonReader(payload []byte) io.Reader {
-	return &sliceReader{buf: payload}
-}
-
-type sliceReader struct {
-	buf []byte
-	off int
-}
-
-func (r *sliceReader) Read(b []byte) (int, error) {
-	if r.off >= len(r.buf) {
-		return 0, io.EOF
+// Probe verifies that the installed executable can render with isolation enabled.
+func (p *Pool) Probe(ctx context.Context) error {
+	const page = "pages/probe.html"
+	result, err := p.Render(ctx, Request{Page: page, Templates: []Template{{Path: page, Body: "<p>ready</p>"}}})
+	if err != nil {
+		return err
 	}
-	n := copy(b, r.buf[r.off:])
-	r.off += n
-	return n, nil
+	if string(result) != "<p>ready</p>" {
+		return errors.New("renderworker: readiness probe returned unexpected output")
+	}
+	return nil
 }

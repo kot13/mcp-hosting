@@ -42,7 +42,7 @@ crash recovery, статическая раздача, preview, SQLite на са
 коллекции, public Data API, медиа, MCP-сервер (23 tool'а), CLI, self-contained TLS
 (CertMagic в Core), аудит, метрики, CI.
 
-Не реализовано: SPA fallback, SSR, произвольный SQL/JOIN, полнотекстовый поиск,
+Не реализовано: SPA fallback, произвольный SQL/JOIN, полнотекстовый поиск,
 wildcard TLS и автоматический DNS, S3-адаптер бэкапов, онлайн-замена production при restore.
 
 ---
@@ -332,6 +332,9 @@ hosting backup restore --id bak_... --target-dir /srv/restored
 по декларативному описанию маршрутов. Пользовательский код не исполняется; см.
 [ADR-0033](adr/0033-dynamic-pages-declarative-ssr.md).
 
+- **Изоляция**. На Linux amd64/arm64 `hosting-server` запускает отдельный
+  экземпляр самого себя с OS-лимитами и фильтром системных вызовов. SSR доступен
+  после успешной startup-проверки. [Пример каталога](../examples/dynamic-catalog/).
 - **Bundle**: `manifest.json` → `"backend": {"routes": "backend/routes.json"}`;
   приватные шаблоны в `templates/pages/*.html` и `templates/partials/*.html`.
   `templates/` и `backend/` не отдаются по HTTP.
@@ -351,6 +354,9 @@ hosting backup restore --id bak_... --target-dir /srv/restored
   неверных query-параметров, `no-store`, непротекающий 404.
 - **Sitemap**: `/sitemap.xml` объединяет static и dynamic записи из живых данных;
   переполнение — `503`.
+- **SEO-аудит**. `GET /management/v1/sites/{site_id}/seo?path=/products/example/`
+  проверяет HTML публичного динамического маршрута, canonical и JSON-LD.
+  Без `path` проверяется динамическая главная страница, если она объявлена.
 - **Публикация**: маршруты перепроверяются против действующей схемы и публичной
   политики; несовместимость → `dynamic_incompatible`, несовместимый rollback
   отклоняется.

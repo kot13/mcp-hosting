@@ -56,11 +56,12 @@ type Manager struct {
 }
 
 type entry struct {
-	db        *sql.DB
-	refs      int
-	lastUsed  time.Time
-	writeLock sync.Mutex
-	openToken bool
+	db           *sql.DB
+	refs         int
+	lastUsed     time.Time
+	writeLock    sync.Mutex
+	schemaChange chan struct{}
+	openToken    bool
 }
 
 // Handle is a referenced site database. Callers must Release it.
@@ -71,6 +72,25 @@ type Handle struct {
 	manager  *Manager
 	entry    *entry
 	released bool
+}
+
+// LockSchemaChange serializes publication with management schema and access
+// changes for this site. Holding a database lease keeps the lock stable.
+func (m *Manager) LockSchemaChange(ctx context.Context, siteID string) (func(), error) {
+	handle, err := m.Acquire(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case handle.entry.schemaChange <- struct{}{}:
+		return func() {
+			<-handle.entry.schemaChange
+			handle.Release()
+		}, nil
+	case <-ctx.Done():
+		handle.Release()
+		return nil, ctx.Err()
+	}
 }
 
 // NewManager creates the manager.
@@ -210,7 +230,7 @@ func (m *Manager) openLocked(ctx context.Context, siteID string) (*Handle, error
 	}
 	_ = os.Chmod(path, 0o600)
 
-	entry := &entry{db: db, refs: 1, lastUsed: m.now(), openToken: true}
+	entry := &entry{db: db, refs: 1, lastUsed: m.now(), openToken: true, schemaChange: make(chan struct{}, 1)}
 	m.mu.Lock()
 	m.entries[siteID] = entry
 	m.opened++

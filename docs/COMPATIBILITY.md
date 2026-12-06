@@ -17,4 +17,4 @@
 Backward compatibility: данные и bundle, созданные в 1.x, читаются в 1.y (y≥x).
 Downgrade после несовместимых миграций запрещён; откат — restore snapshot.
 
-Dynamic releases (этап 010): downgrade на runtime без capability `dynamic_pages` не выполняется для active dynamic release без предварительного совместимого статического rollback/publish и backup; операторский preflight предупреждает/блокирует неподдерживаемый active release. Rollback на релиз с несовместимыми routes/queries/templates против текущей схемы/ACL отклоняется как `conflict`. Профиль шаблонизатора `go-html-v1` стабилен и проверяется golden fixtures при обновлении Go.
+Dynamic releases (этап 010): downgrade на runtime без capability `dynamic_pages` не выполняется для active dynamic release без предварительного совместимого статического rollback/publish и backup; `hosting doctor --check-static-downgrade` блокирует такой downgrade. Rollback на релиз с несовместимыми routes/queries/templates против текущей схемы/ACL отклоняется как `conflict`. Профиль шаблонизатора `go-html-v1` стабилен и проверяется golden fixtures при обновлении Go.

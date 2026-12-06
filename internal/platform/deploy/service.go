@@ -114,10 +114,9 @@ type Config struct {
 // deploy service owns releases; the content service owns site databases, so the
 // hand-off is an explicit port (ADR-0021 §4).
 type SchemaIntegrator interface {
+	LockSchemaChange(ctx context.Context, siteID string) (func(), error)
 	CheckBundleSchema(ctx context.Context, siteID string, desired []byte) error
 	CheckBundleForms(ctx context.Context, siteID string, desiredSchema, desiredForms []byte) error
-	ApplyBundleForms(ctx context.Context, siteID, deploymentID, activeDeploymentID string, desired []byte) ([]byte, error)
-	RestoreForms(ctx context.Context, siteID, deploymentID string, payload []byte) error
 	// StoreReleaseForms records a release's forms declaration without activating
 	// anything.
 	StoreReleaseForms(ctx context.Context, siteID, deploymentID string, payload []byte) error
@@ -148,19 +147,31 @@ type DynamicChecker interface {
 	CheckRoutes(ctx context.Context, siteID string, routes, desiredSchema []byte) error
 }
 
+// DynamicValidationError carries existing validation report entries to the deploy transport.
+type DynamicValidationError struct {
+	Issues []model.ValidationIssue
+}
+
+func (e *DynamicValidationError) Error() string {
+	return "dynamic routes are incompatible with the effective schema"
+}
+
 type Service struct {
-	store      Store
-	signer     *preview.Signer
-	cfg        Config
-	now        func() time.Time
-	logger     *slog.Logger
-	uploads    chan struct{}
-	opMu       sync.Mutex
-	integrator SchemaIntegrator
-	dynamic    DynamicChecker
+	store       Store
+	signer      *preview.Signer
+	cfg         Config
+	now         func() time.Time
+	logger      *slog.Logger
+	uploads     chan struct{}
+	validations chan struct{}
+	opMu        sync.Mutex
+	integrator  SchemaIntegrator
+	dynamic     DynamicChecker
 
 	releasesMu sync.Mutex
 	releases   map[string]*Release
+	pins       map[string]int
+	collecting map[string]bool
 }
 
 // New creates the service. The preview signer key is installation-wide.
@@ -196,14 +207,17 @@ func New(store Store, signer *preview.Signer, cfg Config) (*Service, error) {
 		cfg.CleanupGrace = 0
 	}
 	return &Service{
-		store:      store,
-		signer:     signer,
-		cfg:        cfg,
-		integrator: cfg.Schema,
-		now:        cfg.Now,
-		logger:     cfg.Logger,
-		uploads:    make(chan struct{}, cfg.MaxConcurrentUploads),
-		releases:   make(map[string]*Release),
+		store:       store,
+		signer:      signer,
+		cfg:         cfg,
+		integrator:  cfg.Schema,
+		now:         cfg.Now,
+		logger:      cfg.Logger,
+		uploads:     make(chan struct{}, cfg.MaxConcurrentUploads),
+		validations: make(chan struct{}, 2),
+		releases:    make(map[string]*Release),
+		pins:        make(map[string]int),
+		collecting:  make(map[string]bool),
 	}, nil
 }
 
@@ -231,7 +245,7 @@ func (s *Service) checkDynamicRoutes(ctx context.Context, siteID string, routesJ
 	if len(routesJSON) == 0 {
 		return nil
 	}
-	if !capabilities.DynamicPagesAvailable() {
+	if s.cfg.Limits.DisableDynamicPages || !capabilities.DynamicPagesAvailable() {
 		return ErrDynamicUnavailable
 	}
 	if s.dynamic == nil {
@@ -495,6 +509,12 @@ func (s *Service) Validate(ctx context.Context, actor security.Principal, siteID
 	case model.DeploymentStateFailed:
 		return ValidateResult{Deployment: dep, Report: s.storedReport(dep)}, nil
 	case model.DeploymentStateUploaded:
+		select {
+		case s.validations <- struct{}{}:
+			defer func() { <-s.validations }()
+		default:
+			return ValidateResult{}, ErrBusy
+		}
 		moved, err := s.store.BeginValidation(ctx, dep.ID, s.now().UTC())
 		if err != nil {
 			return ValidateResult{}, err
@@ -644,14 +664,26 @@ func (s *Service) Validate(ctx context.Context, actor security.Principal, siteID
 	// agent gets a diagnostic report before publish (FR-270).
 	if len(report.DesiredRoutes) > 0 {
 		if err := s.checkDynamicRoutes(ctx, dep.SiteID, report.DesiredRoutes, report.DesiredSchema); err != nil {
-			report.Errors = append(report.Errors, model.ValidationIssue{
-				Code: "query_not_public", Path: "backend/routes.json",
-				Message: "dynamic routes are incompatible with the effective schema or access policy", Severity: "error"})
+			var problems *DynamicValidationError
+			if errors.As(err, &problems) {
+				report.Errors = append(report.Errors, problems.Issues...)
+			} else {
+				report.Errors = append(report.Errors, model.ValidationIssue{
+					Code: "query_not_public", Path: "backend/routes.json",
+					Message: "dynamic routes are incompatible with the effective schema or access policy", Severity: "error"})
+			}
 			report.Valid = false
 			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "dynamic_incompatible",
 				"dynamic routes are incompatible with the effective schema", report, siteDir)
 			return ValidateResult{Deployment: s.reload(ctx, dep.ID), Report: *report}, nil
 		}
+		if len(report.DesiredSchema) != 0 && s.checkDynamicRoutes(ctx, dep.SiteID, report.DesiredRoutes, nil) != nil {
+			report.Warnings = append(report.Warnings, model.ValidationIssue{
+				Code: "preview_schema_not_applied", Path: "backend/routes.json", Severity: "warning",
+				Message: "Apply the compatible schema using schema plan/apply to preview these routes before publishing.",
+			})
+		}
+
 	}
 
 	manifestJSON, _ := json.Marshal(plan.Manifest)

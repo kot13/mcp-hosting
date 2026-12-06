@@ -1,8 +1,11 @@
 package routes
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 
 	"mcp-hosting/internal/platform/model"
 	"mcp-hosting/internal/platform/schemacontract"
@@ -52,13 +55,18 @@ func CheckAgainstSchema(doc Doc, schema *schemacontract.Schema) []model.Validati
 					add("query_not_public", path, "field "+field+" is not in public_read.fields")
 				}
 			}
-			for field := range q.Filter {
+			for field, filter := range q.Filter {
 				if _, ok := publicFields[field]; !ok {
 					add("query_not_public", path, "filter field "+field+" is not public")
 					continue
 				}
-				if _, ok := filterable[field]; !ok && field != "id" {
+				if _, ok := filterable[field]; !ok {
 					add("query_not_public", path, "filter field "+field+" is not filterable")
+					continue
+				}
+				target, exists := lookupField(collection, field)
+				if !exists || !validFilterBinding(route, schema, target, filter) {
+					add("invalid_query_binding", path+".filter."+field, "filter type or source projection is incompatible")
 				}
 			}
 			if q.Sort != "" {
@@ -85,10 +93,88 @@ func CheckAgainstSchema(doc Doc, schema *schemacontract.Schema) []model.Validati
 	return issues
 }
 
+func lookupField(collection *schemacontract.Collection, name string) (schemacontract.Field, bool) {
+	switch name {
+	case "id":
+		return schemacontract.Field{Type: schemacontract.TypeString, Unique: true}, true
+	case "created_at", "updated_at":
+		return schemacontract.Field{Type: schemacontract.TypeDatetime}, true
+	default:
+		field, ok := collection.Fields[name]
+		return field, ok
+	}
+}
+
+func validFilterBinding(route Route, schema *schemacontract.Schema, target schemacontract.Field, filter FilterValue) bool {
+	if !filter.IsBinding {
+		var source string
+		switch value := filter.Literal.(type) {
+		case string:
+			source = schemacontract.TypeString
+		case json.Number:
+			source = schemacontract.TypeDecimal
+			if _, err := value.Int64(); err == nil {
+				source = schemacontract.TypeInteger
+			}
+		case bool:
+			source = schemacontract.TypeBoolean
+		default:
+			return false
+		}
+		_, problem := schemacontract.ParseFilterValue(target, fmt.Sprint(filter.Literal))
+		return compatibleFilterTypes(source, target.Type) && problem == nil
+	}
+	parts := strings.Split(filter.Binding.From, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	switch parts[0] {
+	case "route":
+		return compatibleFilterTypes(schemacontract.TypeString, target.Type)
+	case "query":
+		param, ok := route.QueryParameters[parts[1]]
+		return ok && compatibleFilterTypes(param.Type, target.Type)
+	case "queries":
+		if len(parts) != 3 {
+			return false
+		}
+		query, ok := route.Queries[parts[1]]
+		if !ok || query.Mode != "one" || !slices.Contains(query.Fields, parts[2]) {
+			return false
+		}
+		collection, ok := schema.Find(query.Collection)
+		if !ok {
+			return false
+		}
+		field, ok := lookupField(collection, parts[2])
+		return ok && compatibleFilterTypes(field.Type, target.Type)
+	}
+	return false
+}
+
+func compatibleFilterTypes(source, target string) bool {
+	if source == target {
+		return source != schemacontract.TypeJSON
+	}
+	switch target {
+	case schemacontract.TypeString, schemacontract.TypeText:
+		return source == schemacontract.TypeString || source == schemacontract.TypeText || source == schemacontract.TypeRelation
+	case schemacontract.TypeDecimal:
+		return source == schemacontract.TypeInteger || source == schemacontract.TypeString
+	case schemacontract.TypeRelation, schemacontract.TypeDatetime, schemacontract.TypeFile:
+		return source == schemacontract.TypeString
+	default:
+		return false
+	}
+}
+
 // hasUniqueLookup reports whether a one query filters by a unique public field
 // (or by id), which guarantees at most one record.
 func hasUniqueLookup(q Query, collection *schemacontract.Collection) bool {
-	for field := range q.Filter {
+	for field, filter := range q.Filter {
+		if filter.IsBinding && filter.Binding.Optional {
+			continue
+		}
 		if field == "id" {
 			return true
 		}

@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="{{ .site.language }}">
+<head>
+  <meta charset="utf-8">
+  <title>{{ .product.title }}</title>
+  <meta name="description" content="View details and pricing for {{ .product.title }}.">
+  <link rel="canonical" href="{{ .page.canonical_url }}">
+  {{ with .product }}<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":{{ .title }}}</script>{{ end }}
+</head>
+<body>
+  <a href="{{ url "catalog" }}">Catalog</a>
+  <h1>{{ .product.title }}</h1>
+  {{ with .product }}<p>{{ money .price_minor "USD" }}</p>{{ end }}
+</body>
+</html>

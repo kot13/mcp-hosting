@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "template_engine": "go-html-v1",
+  "routes": [
+    {
+      "name": "catalog",
+      "path": "/",
+      "template": "pages/catalog.html",
+      "sitemap": true,
+      "query_parameters": {"page": {"type": "integer", "min": 1, "default": 1}},
+      "queries": {"products": {
+        "collection": "products", "mode": "many", "fields": ["slug", "title", "price_minor"],
+        "pagination": {"type": "page", "page_size": 24, "parameter": "page"}
+      }}
+    },
+    {
+      "name": "product",
+      "path": "/products/{slug}/",
+      "template": "pages/product.html",
+      "sitemap": {"query": "product", "params": {"slug": "slug"}},
+      "queries": {"product": {
+        "collection": "products", "mode": "one", "fields": ["slug", "title", "price_minor"],
+        "filter": {"slug": {"from": "route.slug"}}
+      }}
+    },
+    {
+      "name": "category",
+      "path": "/categories/{slug}/",
+      "template": "pages/category.html",
+      "sitemap": {"query": "category", "params": {"slug": "slug"}},
+      "queries": {
+        "category": {
+          "collection": "categories", "mode": "one", "fields": ["id", "slug", "title"],
+          "filter": {"slug": {"from": "route.slug"}}
+        },
+        "products": {
+          "collection": "products", "mode": "many", "fields": ["slug", "title", "price_minor"],
+          "filter": {"category_id": {"from": "queries.category.id"}}
+        }
+      }
+    }
+  ]
+}

@@ -30,7 +30,7 @@ const (
 	// shape (and of resource URIs). Additive changes stay within 1.x.
 	ContractVersion = "1.0"
 	// KnowledgeRevision is bumped on any semantic change to the instructions.
-	KnowledgeRevision = "2026-11-28.1"
+	KnowledgeRevision = "2026-12-06.1"
 	// Profile is the only supported contract profile in v1.
 	Profile = "site-development"
 	// SupportedLocale is the only canonical locale in v1.

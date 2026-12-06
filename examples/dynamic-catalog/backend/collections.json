@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "collections": [
+    {
+      "name": "categories",
+      "fields": {
+        "title": {"type": "string", "required": true},
+        "slug": {"type": "string", "required": true, "unique": true}
+      },
+      "access": {"public_read": {"fields": ["id", "slug", "title"], "filterable": ["slug"]}}
+    },
+    {
+      "name": "products",
+      "fields": {
+        "title": {"type": "string", "required": true},
+        "slug": {"type": "string", "required": true, "unique": true},
+        "price_minor": {"type": "integer", "required": true, "min": 0},
+        "published": {"type": "boolean", "default": false},
+        "category_id": {"type": "relation", "relation": "categories", "index": true}
+      },
+      "access": {"public_read": {
+        "fields": ["id", "slug", "title", "price_minor", "category_id"],
+        "where": {"published": true},
+        "filterable": ["slug", "category_id"],
+        "sortable": ["title"]
+      }}
+    }
+  ]
+}

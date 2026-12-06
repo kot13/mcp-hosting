@@ -61,29 +61,6 @@ func LoadReleaseForms(ctx context.Context, db *sql.DB, deploymentID string) (For
 	return state, nil
 }
 
-// DeleteReleaseForms forgets a release's declaration.
-func DeleteReleaseForms(ctx context.Context, tx *sql.Tx, deploymentID string) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM _release_forms WHERE deployment_id = ?`, deploymentID); err != nil {
-		return fmt.Errorf("sitedb: delete release forms: %w", err)
-	}
-	return nil
-}
-
-// SetForms replaces the effective forms declaration.
-//
-// Deprecated for new code: it is what an older release wrote. Loading prefers
-// the active release's own declaration (LoadFormsForActive).
-func SetForms(ctx context.Context, tx *sql.Tx, deploymentID string, payload []byte, now time.Time) error {
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO _forms (id, deployment_id, forms_json, updated_at) VALUES (1, ?, ?, ?)
-		 ON CONFLICT (id) DO UPDATE SET deployment_id = excluded.deployment_id,
-		   forms_json = excluded.forms_json, updated_at = excluded.updated_at`,
-		deploymentID, string(payload), formatTime(now)); err != nil {
-		return fmt.Errorf("sitedb: write forms: %w", err)
-	}
-	return nil
-}
-
 // LoadFormsForActive reads the forms declaration of the site's active release.
 //
 // The public form set follows the active release, which is the only definition
@@ -93,12 +70,22 @@ func SetForms(ctx context.Context, tx *sql.Tx, deploymentID string, payload []by
 // The active release id lives in the platform database, so the caller supplies
 // it; the site database only stores the per-release declarations.
 func LoadFormsForActive(ctx context.Context, db *sql.DB, activeDeploymentID string) (FormState, error) {
+	if activeDeploymentID == "" {
+		return FormState{}, ErrNoForms
+	}
 	if state, err := LoadReleaseForms(ctx, db, activeDeploymentID); err == nil {
 		return state, nil
 	} else if !errors.Is(err, ErrNoForms) {
 		return FormState{}, err
 	}
-	return LoadForms(ctx, db)
+	state, err := LoadForms(ctx, db)
+	if err != nil {
+		return FormState{}, err
+	}
+	if state.DeploymentID != activeDeploymentID {
+		return FormState{}, ErrNoForms
+	}
+	return state, nil
 }
 
 // LoadForms reads the legacy effective forms declaration.

@@ -1,0 +1,3 @@
+{{ define "product-card" }}
+<li><a href="{{ url "product" "slug" .slug }}">{{ .title }}</a> {{ money .price_minor "USD" }}</li>
+{{ end }}

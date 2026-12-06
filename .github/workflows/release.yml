@@ -25,6 +25,8 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test ./...
+      - name: Two-binary release smoke with SSR
+        run: BARE_TEST_DYNAMIC=1 ./scripts/smoke-bare-metal.sh
 
   build:
     name: build (${{ matrix.arch }})

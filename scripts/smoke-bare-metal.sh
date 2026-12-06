@@ -31,15 +31,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-require_bins=0
-for bin in go curl; do
-  command -v "$bin" >/dev/null 2>&1 || { echo "missing $bin" >&2; require_bins=1; }
-done
-[[ "$require_bins" -eq 0 ]] || fail "required tooling unavailable (go to build the binaries, curl for the HTTP assertions)"
-
-log "building the two binaries"
-go build -o "$WORK/hosting-server" ./cmd/server
-go build -o "$WORK/hosting" ./cmd/cli
+if [[ -n "${BARE_BIN_DIR:-}" ]]; then
+  command -v curl >/dev/null || fail "curl is required"
+  cp "$BARE_BIN_DIR/hosting-server" "$BARE_BIN_DIR/hosting" "$WORK/"
+else
+  command -v go >/dev/null && command -v curl >/dev/null || fail "Go and curl are required"
+  log "building the two binaries"
+  go build -o "$WORK/hosting-server" ./cmd/server
+  go build -o "$WORK/hosting" ./cmd/cli
+fi
 
 export DATA_DIR
 export HTTP_ADDR="127.0.0.1:$PORT"
@@ -118,5 +118,19 @@ done
 
 SITE_BODY2="$(curl -sS --fail -H "Host: bare-metal.localhost" "http://127.0.0.1:$PORT/")"
 grep -q 'bare metal works' <<<"$SITE_BODY2" || fail "site content did not survive restart"
+
+if [[ "${BARE_TEST_DYNAMIC:-0}" == 1 ]]; then
+  log "deploying the dynamic catalog through the same two binaries"
+  "$WORK/hosting" deploy examples/dynamic-catalog --site "$SITE_ID" >"$WORK/deploy.out" 2>"$WORK/deploy.err" \
+    || { cat "$WORK/deploy.err"; fail "dynamic deploy failed"; }
+  curl -fsS -X POST "$HOSTING_API_URL/management/v1/sites/$SITE_ID/collections/products/records:upsert" \
+    -H "Authorization: Bearer $ADMIN_TOKEN" -H "Host: localhost" -H "Content-Type: application/json" \
+    --data '{"records":[{"title":"Example product","slug":"example","price_minor":9007199254740993,"published":true}]}' \
+    >"$WORK/upsert.out" || fail "catalog seed failed"
+  SSR_BODY="$(curl -fsS -H 'Host: bare-metal.localhost' "$HOSTING_API_URL/products/example/")"
+  [[ "$SSR_BODY" == *'Example product'* && "$SSR_BODY" == *'$90 071 992 547 409,93'* ]] || fail "SSR data or monetary precision mismatch"
+  SITEMAP_BODY="$(curl -fsS -H 'Host: bare-metal.localhost' "$HOSTING_API_URL/sitemap.xml")"
+  [[ "$SITEMAP_BODY" == *'/products/example/'* ]] || fail "catalog product absent from sitemap"
+fi
 
 log "PASS: bare-metal smoke (two binaries) completed"

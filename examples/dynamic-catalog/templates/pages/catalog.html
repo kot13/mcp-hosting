@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="{{ .site.language }}">
+<head>
+  <meta charset="utf-8">
+  <title>Example catalog</title>
+  <meta name="description" content="Browse all published products.">
+  <link rel="canonical" href="{{ .page.canonical_url }}">
+</head>
+<body>
+  <h1>Example catalog</h1>
+  <ul>{{ range .products.items }}{{ template "product-card" . }}{{ else }}<li>No products yet.</li>{{ end }}</ul>
+  {{ if .products.pagination.has_previous }}<a href="{{ pageURL .products.pagination.page -1 }}">Previous</a>{{ end }}
+  {{ if .products.pagination.has_next }}<a href="{{ pageURL .products.pagination.page 1 }}">Next</a>{{ end }}
+</body>
+</html>

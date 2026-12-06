@@ -11,6 +11,7 @@ import (
 // ever served — including rollback targets and failed previews — alive for the
 // lifetime of the process (F3).
 const dynamicCacheCapacity = 64
+const dynamicCacheMaxBytes = 128 << 20
 
 // dynamicMaxConcurrentBuilds bounds how many releases are compiled at the same
 // time. Compilation parses and validates untrusted templates, so a burst of
@@ -24,6 +25,9 @@ const dynamicMaxConcurrentBuilds = 2
 type dynamicCacheStore struct {
 	mu       sync.Mutex
 	capacity int
+	weight   int
+	maxBytes int
+	metrics  *Metrics
 	order    *list.List // front = most recently used
 	entries  map[string]*list.Element
 	inflight map[string]*buildCall
@@ -31,8 +35,9 @@ type dynamicCacheStore struct {
 }
 
 type cacheEntry struct {
-	key  string
-	site *dynamicSite
+	key    string
+	site   *dynamicSite
+	weight int
 }
 
 // buildCall coordinates concurrent builders of one key.
@@ -48,6 +53,7 @@ func newDynamicCacheStore(capacity int) *dynamicCacheStore {
 	}
 	return &dynamicCacheStore{
 		capacity: capacity,
+		maxBytes: dynamicCacheMaxBytes,
 		order:    list.New(),
 		entries:  make(map[string]*list.Element),
 		inflight: make(map[string]*buildCall),
@@ -81,20 +87,28 @@ func (c *dynamicCacheStore) store(key string, site *dynamicSite) {
 }
 
 func (c *dynamicCacheStore) storeLocked(key string, site *dynamicSite) {
-	if element, ok := c.entries[key]; ok {
-		element.Value.(*cacheEntry).site = site
-		c.order.MoveToFront(element)
+	weight := site.weight
+	if weight > c.maxBytes {
 		return
 	}
-	c.entries[key] = c.order.PushFront(&cacheEntry{key: key, site: site})
-	for c.order.Len() > c.capacity {
-		oldest := c.order.Back()
-		if oldest == nil {
-			break
-		}
-		c.order.Remove(oldest)
-		delete(c.entries, oldest.Value.(*cacheEntry).key)
+	if element, ok := c.entries[key]; ok {
+		c.removeLocked(element)
 	}
+	c.entries[key] = c.order.PushFront(&cacheEntry{key: key, site: site, weight: weight})
+	c.weight += weight
+	for c.order.Len() > c.capacity || c.weight > c.maxBytes {
+		c.removeLocked(c.order.Back())
+		c.metrics.observeDynamic("cache_eviction", 200, 0, 0)
+	}
+	c.metrics.setDynamicCache(c.order.Len(), c.weight)
+
+}
+
+func (c *dynamicCacheStore) removeLocked(element *list.Element) {
+	entry := element.Value.(*cacheEntry)
+	c.order.Remove(element)
+	delete(c.entries, entry.key)
+	c.weight -= entry.weight
 }
 
 // getOrBuild returns the cached release, building it at most once per key even

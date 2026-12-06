@@ -55,6 +55,19 @@ func TestPoolRendersPage(t *testing.T) {
 	}
 }
 
+func TestPoolPreservesIntegerPresentation(t *testing.T) {
+	pool := newTestPool(t, 3*time.Second)
+	const body = `<p>{{ number .stock }}|{{ money .amount "USD" }}</p>`
+	html, err := pool.Render(t.Context(), request("pages/product.html", body,
+		map[string]any{"stock": int64(42), "amount": int64(9007199254740993)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(html), `<p>42|$90 071 992 547 409,93</p>`; got != want {
+		t.Fatalf("HTML = %q, want %q", got, want)
+	}
+}
+
 // The point of the pool: a render that computes without emitting output cannot
 // outlive its deadline. In-process this would run to completion, because
 // html/template cannot be interrupted and no byte ever reaches the writer that

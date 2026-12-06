@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="{{ .site.language }}">
+<head>
+  <meta charset="utf-8">
+  <title>{{ .category.title }}</title>
+  <meta name="description" content="Browse published products in {{ .category.title }}.">
+  <link rel="canonical" href="{{ .page.canonical_url }}">
+</head>
+<body>
+  <a href="{{ url "catalog" }}">Catalog</a>
+  <h1>{{ .category.title }}</h1>
+  <ul>{{ range .products.items }}{{ template "product-card" . }}{{ else }}<li>No products in this category.</li>{{ end }}</ul>
+</body>
+</html>

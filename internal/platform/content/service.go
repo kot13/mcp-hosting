@@ -358,9 +358,20 @@ func describeDestructive(diff schemacontract.Diff) string {
 	return strings.Join(parts, ", ")
 }
 
+// LockSchemaChange prevents a publication check and activation from straddling
+// a management schema or access change for the same site.
+func (s *Service) LockSchemaChange(ctx context.Context, siteID string) (func(), error) {
+	return s.manager.LockSchemaChange(ctx, siteID)
+}
+
 // ApplyPlan applies a previously built plan. Repeating the call with the same
 // plan ID is idempotent (ADR-0018 §6).
 func (s *Service) ApplyPlan(ctx context.Context, siteID, planID string, expectedRevision int) (sitedb.Revision, schemacontract.Diff, error) {
+	unlock, err := s.LockSchemaChange(ctx, siteID)
+	if err != nil {
+		return sitedb.Revision{}, schemacontract.Diff{}, err
+	}
+	defer unlock()
 	s.plansMu.Lock()
 	if applied, ok := s.applied[planID]; ok {
 		s.plansMu.Unlock()
@@ -465,6 +476,11 @@ func (s *Service) ApplyPlan(ctx context.Context, siteID, planID string, expected
 // SetAccess changes the public read policy of a collection as an explicit,
 // separately audited revision (ADR-0018 §4).
 func (s *Service) SetAccess(ctx context.Context, siteID, collectionName string, read *schemacontract.PublicRead) (sitedb.Revision, error) {
+	unlock, err := s.LockSchemaChange(ctx, siteID)
+	if err != nil {
+		return sitedb.Revision{}, err
+	}
+	defer unlock()
 	handle, err := s.acquire(ctx, siteID)
 	if err != nil {
 		return sitedb.Revision{}, err

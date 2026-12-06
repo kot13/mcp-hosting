@@ -19,22 +19,34 @@ import (
 // Without a pool the render stays in-process, bounded by the writer, and the
 // capability must not be advertised as available.
 func (s *Server) renderDynamicHTML(ctx context.Context, site *dynamicSite, page string, data map[string]any, helper *render.HelperContext) ([]byte, error) {
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(encoded) > s.dynamicLimits().MaxContextBytes {
+		return nil, render.ErrBudgetExceeded
+	}
 	if s.renderPool == nil {
-		return site.registry.ExecuteWithFuncsContext(ctx, page, data, helper.FuncMap())
+		if s.deps.AllowInProcessRenderForTests {
+			return site.registry.ExecuteWithFuncsContext(ctx, page, data, helper.FuncMap())
+		}
+		return nil, errDynamicUnavailable
 	}
 	timeout := s.dynamicLimits().RequestTimeout
 	request := renderworker.Request{
 		Templates:  make([]renderworker.Template, 0, len(site.sources)),
 		Page:       page,
-		Data:       mustJSON(data),
+		Data:       encoded,
 		DeadlineMS: timeout.Milliseconds(),
 		Helpers: renderworker.Helpers{
 			SiteLanguage:    helper.SiteLanguage,
 			RouteName:       helper.RouteName,
 			Routes:          routeRefs(helper.Routes),
-			PublicMedia:     mediaIDs(helper.PublicMedia),
+			PublicMedia:     setKeys(helper.PublicMedia),
+			StaticAssets:    setKeys(helper.StaticAssets),
 			PreviewPrefix:   helper.PreviewPrefix,
 			PaginationParam: helper.PaginationParam,
+			PaginationMax:   helper.PaginationMax,
 			QueryValues:     helper.QueryValues,
 			RouteParams:     helper.RouteParams,
 		},
@@ -61,20 +73,11 @@ func routeRefs(entries []routes.Route) []renderworker.RouteRef {
 	return out
 }
 
-// mediaIDs flattens the confirmed public media allowlist.
-func mediaIDs(set map[string]struct{}) []string {
+// setKeys encodes an allowlist for the worker.
+func setKeys(set map[string]struct{}) []string {
 	out := make([]string, 0, len(set))
 	for id := range set {
 		out = append(out, id)
 	}
 	return out
-}
-
-// mustJSON encodes the presentation context; it is already JSON-shaped.
-func mustJSON(data map[string]any) []byte {
-	encoded, err := json.Marshal(data)
-	if err != nil {
-		return []byte("{}")
-	}
-	return encoded
 }

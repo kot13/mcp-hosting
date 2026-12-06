@@ -29,9 +29,9 @@ func TestTemplateQuotasApplyBeforeReading(t *testing.T) {
 			{Name: "public/index.html", Body: []byte("<!doctype html><h1>x</h1>")},
 			{Name: "backend/routes.json", Body: []byte(routes)},
 			{Name: "templates/pages/a.html", Body: []byte(`<h1>a</h1>`)},
-			{Name: "templates/partials/p1.html", Body: []byte(body)},
-			{Name: "templates/partials/p2.html", Body: []byte(body)},
-			{Name: "templates/partials/p3.html", Body: []byte(body)},
+			{Name: "templates/partials/p1.html", Body: []byte(`{{ define "p1" }}` + body + `{{ end }}`)},
+			{Name: "templates/partials/p2.html", Body: []byte(`{{ define "p2" }}` + body + `{{ end }}`)},
+			{Name: "templates/partials/p3.html", Body: []byte(`{{ define "p3" }}` + body + `{{ end }}`)},
 		})
 	}
 

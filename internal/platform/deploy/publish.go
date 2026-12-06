@@ -17,16 +17,18 @@ import (
 	"mcp-hosting/internal/platform/bundle"
 	"mcp-hosting/internal/platform/model"
 	"mcp-hosting/internal/security"
+	"mcp-hosting/internal/storage/sqlite"
 )
 
 // Release is a materialized immutable release ready for serving.
 type Release struct {
-	SiteID       string
-	DeploymentID string
-	PublicDir    string
-	OverlayDir   string
-	Manifest     bundle.Manifest
-	Index        model.DeploymentFileIndex
+	SiteID        string
+	DeploymentID  string
+	ContentDigest string
+	PublicDir     string
+	OverlayDir    string
+	Manifest      bundle.Manifest
+	Index         model.DeploymentFileIndex
 	// TemplatesDir is the private directory holding the release's declarative
 	// templates (pages/*.html, partials/*.html), empty for static releases. It
 	// is never served via HTTP (FR-247).
@@ -71,6 +73,12 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 	if err != nil {
 		return model.Deployment{}, model.Site{}, err
 	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	site, err = s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return model.Deployment{}, model.Site{}, s.mapStoreError(err)
+	}
 	dep, err := s.store.GetDeployment(ctx, siteID, deploymentID)
 	if err != nil {
 		return model.Deployment{}, model.Site{}, s.mapStoreError(err)
@@ -91,12 +99,24 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 		return model.Deployment{}, model.Site{}, ErrIntegrity
 	}
 
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	if site.ActiveDeploymentID != expectedActive {
+		return model.Deployment{}, model.Site{}, ErrStaleActive
+	}
+
+	if s.integrator != nil {
+		unlock, err := s.integrator.LockSchemaChange(ctx, siteID)
+		if err != nil {
+			return model.Deployment{}, model.Site{}, err
+		}
+		defer unlock()
+	}
 	// The bundle's collections declaration is applied here, atomically with the
 	// activation, never during validation (ADR-0021 §4).
 	desiredSchema, desiredForms, schemaErr := s.bundleDeclarations(dep)
 	if schemaErr != nil {
+		if errors.Is(schemaErr, ErrDynamicUnavailable) {
+			return model.Deployment{}, model.Site{}, schemaErr
+		}
 		_ = s.store.MarkFailed(ctx, dep.ID, model.DeploymentStateReady, "schema_conflict",
 			"bundle backend declarations could not be read", "", s.now().UTC())
 		return model.Deployment{}, model.Site{}, schemaErr
@@ -130,13 +150,8 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 			return model.Deployment{}, model.Site{}, err
 		}
 	}
-	previousForms := []byte(nil)
-	formsApplied := false
 	if len(desiredForms) > 0 && s.integrator != nil {
-		// The previous declaration is the one the currently active release
-		// carries: expectedActive is the pointer this publish is racing against.
-		previous, err := s.integrator.ApplyBundleForms(ctx, siteID, dep.ID, expectedActive, desiredForms)
-		if err != nil {
+		if err := s.integrator.StoreReleaseForms(ctx, siteID, dep.ID, desiredForms); err != nil {
 			if len(desiredSchema) > 0 {
 				s.abandonSchemaTransition(siteID, dep.ID)
 			}
@@ -144,21 +159,23 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 				"bundle forms declaration is invalid for the effective schema", "", s.now().UTC())
 			return model.Deployment{}, model.Site{}, err
 		}
-		previousForms = previous
-		formsApplied = true
 	}
 	event := s.deploymentEvent(actor, dep, audit.ActionDeploymentPublish, model.AuditResultSuccess, requestID)
 	if err := s.store.ActivateDeployment(ctx, siteID, dep.ID, expectedActive, "", event, s.now().UTC()); err != nil {
-		if s.integrator != nil {
-			s.abandonSchemaTransition(siteID, dep.ID)
-			if formsApplied {
-				s.restoreForms(siteID, previousForms)
+		if s.integrator != nil && len(desiredSchema) != 0 {
+			checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), schemaCleanupTimeout)
+			committed, checkErr := s.ReleaseCommitted(checkCtx, siteID, dep.ID)
+			cancel()
+			if checkErr == nil && !committed {
+				s.abandonSchemaTransition(siteID, dep.ID)
 			}
 		}
 		return model.Deployment{}, model.Site{}, s.mapStoreError(err)
 	}
 	if s.integrator != nil {
-		if err := s.integrator.CompleteSchemaTransition(ctx, siteID, dep.ID); err != nil {
+		journalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), schemaCleanupTimeout)
+		defer cancel()
+		if err := s.integrator.CompleteSchemaTransition(journalCtx, siteID, dep.ID); err != nil {
 			s.logger.Error("schema_transition_incomplete", "site_id", siteID, "deployment_id", dep.ID, "error", err.Error())
 		}
 	}
@@ -192,6 +209,14 @@ func (s *Service) bundleDeclarations(dep model.Deployment) ([]byte, []byte, erro
 	report, _, err := bundle.ValidateArchive(bundlePath, s.cfg.Limits)
 	if err != nil {
 		return nil, nil, err
+	}
+	if !report.Valid {
+		for _, issue := range report.Errors {
+			if issue.Code == "capability_unavailable" {
+				return nil, nil, ErrDynamicUnavailable
+			}
+		}
+		return nil, nil, ErrDynamicIncompatible
 	}
 	return report.DesiredSchema, report.DesiredForms, nil
 }
@@ -227,6 +252,12 @@ func (s *Service) Rollback(ctx context.Context, actor security.Principal, siteID
 	if err != nil {
 		return model.Deployment{}, model.Site{}, err
 	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	site, err = s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return model.Deployment{}, model.Site{}, s.mapStoreError(err)
+	}
 	dep, err := s.store.GetDeployment(ctx, siteID, deploymentID)
 	if err != nil {
 		return model.Deployment{}, model.Site{}, s.mapStoreError(err)
@@ -248,8 +279,17 @@ func (s *Service) Rollback(ctx context.Context, actor security.Principal, siteID
 		return model.Deployment{}, model.Site{}, ErrIntegrity
 	}
 
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	if site.ActiveDeploymentID != expectedActive {
+		return model.Deployment{}, model.Site{}, ErrStaleActive
+	}
+
+	if s.integrator != nil {
+		unlock, err := s.integrator.LockSchemaChange(ctx, siteID)
+		if err != nil {
+			return model.Deployment{}, model.Site{}, err
+		}
+		defer unlock()
+	}
 	current := site.ActiveDeploymentID
 	_, rollbackForms, formsErr := s.bundleDeclarations(dep)
 	if formsErr != nil {
@@ -326,6 +366,54 @@ func (s *Service) IssuePreview(ctx context.Context, actor security.Principal, si
 	}
 	_ = s.store.InsertAudit(ctx, s.deploymentEvent(actor, dep, audit.ActionDeploymentPreview, model.AuditResultSuccess, requestID))
 	return PreviewLink{Token: token, ExpiresAt: expires}, dep, nil
+}
+
+// ReleaseCommitted is the durable decision for the corresponding site DB journal.
+func (s *Service) ReleaseCommitted(ctx context.Context, siteID, deploymentID string) (bool, error) {
+	dep, err := s.store.GetDeployment(ctx, siteID, deploymentID)
+	if errors.Is(err, sqlite.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return dep.PublishedAt != nil || dep.State == model.DeploymentStateActive, nil
+}
+
+// ActiveDynamicSites lists installations that need a static release before a
+// downgrade to an older runtime. A damaged release fails the inspection.
+func (s *Service) ActiveDynamicSites(ctx context.Context) ([]string, error) {
+	sites, err := s.store.ListSites(ctx, "", true)
+	if err != nil {
+		return nil, err
+	}
+	var dynamic []string
+	for _, site := range sites {
+		if site.ActiveDeploymentID == "" {
+			continue
+		}
+		dep, err := s.store.GetDeployment(ctx, site.ID, site.ActiveDeploymentID)
+		if err != nil {
+			return nil, err
+		}
+		body, err := s.releaseRoutes(dep)
+		if err != nil {
+			return nil, err
+		}
+		if len(body) != 0 {
+			dynamic = append(dynamic, site.Slug)
+		}
+	}
+	return dynamic, nil
+}
+
+// ActiveDeploymentID reads the committed pointer for an internal site ID.
+func (s *Service) ActiveDeploymentID(ctx context.Context, siteID string) string {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return ""
+	}
+	return site.ActiveDeploymentID
 }
 
 // ResolveActive returns the release currently active for a site slug.
@@ -419,12 +507,13 @@ func (s *Service) releaseFor(dep model.Deployment) (*Release, error) {
 		}
 	}
 	release := &Release{
-		SiteID:       dep.SiteID,
-		DeploymentID: dep.ID,
-		PublicDir:    publicDir,
-		OverlayDir:   filepath.Join(s.siteDir(dep.SiteID), "deployments", dep.ID, "seo"),
-		Manifest:     manifest,
-		Index:        index,
+		SiteID:        dep.SiteID,
+		DeploymentID:  dep.ID,
+		ContentDigest: dep.FilesChecksum,
+		PublicDir:     publicDir,
+		OverlayDir:    filepath.Join(s.siteDir(dep.SiteID), "deployments", dep.ID, "seo"),
+		Manifest:      manifest,
+		Index:         index,
 	}
 
 	// Dynamic releases materialize their private templates and routes alongside
@@ -909,20 +998,5 @@ func (s *Service) abandonSchemaTransition(siteID, deploymentID string) {
 		// is visible before then.
 		s.logger.Error("schema_transition_abandon_failed", "site_id", siteID,
 			"deployment_id", deploymentID, "error", err.Error())
-	}
-}
-
-// restoreForms compensates a forms declaration applied by a publish that never
-// activated, on a bounded context of its own.
-//
-// The request context is usually cancelled exactly when compensation is needed,
-// and forms are stored before activation: leaving them behind would publish form
-// definitions belonging to a release that does not exist (review P1). Named in
-// the log so a failed compensation is visible instead of silent.
-func (s *Service) restoreForms(siteID string, previous []byte) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), schemaCleanupTimeout)
-	defer cancel()
-	if err := s.integrator.RestoreForms(ctx, siteID, "", previous); err != nil {
-		s.logger.Error("forms_restore_failed", "site_id", siteID, "error", err.Error())
 	}
 }

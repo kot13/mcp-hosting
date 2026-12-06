@@ -74,7 +74,7 @@ func (m *mockBackend) List(_ context.Context, _ string, collection string, param
 	return ListPage{Items: items, HasMore: hasMore}, nil
 }
 
-func (m *mockBackend) ListKeyset(_ context.Context, _ string, collection string, filter map[string]string, afterID string, limit int) ([]KeysetRecord, error) {
+func (m *mockBackend) ListKeyset(_ context.Context, _ string, collection string, filter map[string]string, afterID string, limit int, _ []string) ([]KeysetRecord, error) {
 	if m.maxLimit > 0 && limit > m.maxLimit {
 		return nil, fmt.Errorf("resolver: limit %d exceeds the configured maximum %d", limit, m.maxLimit)
 	}

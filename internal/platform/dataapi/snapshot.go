@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 
+	"mcp-hosting/internal/platform/schemacontract"
 	"mcp-hosting/internal/platform/sitedb"
 )
 
@@ -30,6 +31,8 @@ type Snapshot struct {
 	closer   chan struct{}
 	released bool
 	revision int
+	schema   *schemacontract.Schema
+	budget   *sitedb.ReadBudget
 	// media collects the ids this session confirmed as public, so the caller can
 	// build its media allowlist from checked data instead of string shapes.
 	media *MediaVisibility
@@ -119,7 +122,28 @@ func (sn *Snapshot) PublicMedia() map[string]struct{} { return sn.media.IDs() }
 
 // ListKeyset returns a keyset page inside the session's snapshot.
 func (sn *Snapshot) ListKeyset(ctx context.Context, collectionName string, filter map[string]string, afterID string, limit int) ([]KeysetRecord, error) {
-	return sn.svc.listKeysetIn(ctx, sn, sn.siteID, collectionName, filter, afterID, limit)
+	return sn.svc.listKeysetIn(ctx, sn, sn.siteID, collectionName, filter, afterID, limit, nil)
+}
+
+// EffectiveSchema reads the current public policy in this snapshot.
+func (sn *Snapshot) EffectiveSchema(ctx context.Context) (*schemacontract.Schema, error) {
+	if sn.schema != nil {
+		return sn.schema, nil
+	}
+	schema, err := sn.svc.effectiveSchema(ctx, sn, sn.siteID)
+	if err == nil {
+		sn.schema = schema
+	}
+	return schema, err
+}
+
+// LimitReadBytes applies a shared budget to the rows materialized by List.
+func (sn *Snapshot) LimitReadBytes(maximum int) {
+	sn.budget = &sitedb.ReadBudget{Remaining: maximum}
+}
+
+func (sn *Snapshot) ListKeysetProjected(ctx context.Context, collectionName string, filter map[string]string, afterID string, limit int, fields []string) ([]KeysetRecord, error) {
+	return sn.svc.listKeysetIn(ctx, sn, sn.siteID, collectionName, filter, afterID, limit, fields)
 }
 
 // Revision reports the schema revision the session reads under.

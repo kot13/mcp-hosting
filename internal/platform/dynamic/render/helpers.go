@@ -10,6 +10,7 @@ package render
 import (
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -30,13 +31,15 @@ type HelperContext struct {
 	Routes []routes.Route
 	// PublicMedia is the set of published media ids of this site. Any id not
 	// present resolves to "" (private/missing/foreign media never leak).
-	PublicMedia map[string]struct{}
+	PublicMedia  map[string]struct{}
+	StaticAssets map[string]struct{}
 	// PreviewPrefix is "" in production and the signed preview path prefix in
 	// preview, e.g. "/_platform/preview/<token>".
 	PreviewPrefix string
 	// PaginationParam is the declared pagination parameter of the current
 	// route ("" when the route has none).
 	PaginationParam string
+	PaginationMax   int64
 	// QueryValues are the validated declared query parameters of the request.
 	QueryValues map[string]string
 	// RouteParams are the validated path parameters of the current request,
@@ -121,7 +124,7 @@ func (h *HelperContext) assetURL(v any) string {
 	if !ok || p == "" {
 		return ""
 	}
-	if strings.ContainsAny(p, "\x00\\") {
+	if strings.ContainsAny(p, "\x00\\?#%") {
 		return ""
 	}
 	if strings.HasPrefix(p, "//") || strings.Contains(p, "://") {
@@ -132,6 +135,11 @@ func (h *HelperContext) assetURL(v any) string {
 	}
 	for _, seg := range strings.Split(p, "/") {
 		if seg == ".." || seg == "." {
+			return ""
+		}
+	}
+	if h.StaticAssets != nil {
+		if _, exists := h.StaticAssets[p]; !exists {
 			return ""
 		}
 	}
@@ -163,6 +171,9 @@ func (h *HelperContext) url(name string, kv ...any) (string, error) {
 		key, ok := kv[i].(string)
 		if !ok {
 			return "", errors.New("render: url key must be a string")
+		}
+		if _, duplicate := values[key]; duplicate {
+			return "", errors.New("render: url has repeated parameter keys")
 		}
 		values[key] = scalarToString(kv[i+1])
 	}
@@ -202,8 +213,11 @@ func (h *HelperContext) pageURL(current, delta any) (string, error) {
 	if h.PaginationParam == "" {
 		return "", errors.New("render: pageURL used on a route without pagination")
 	}
+	if cur < 1 || cur == math.MaxInt64 && d == 1 {
+		return "", errors.New("render: pageURL out of range")
+	}
 	next := cur + d
-	if next < 1 || next > 1<<31 {
+	if next < 1 || h.PaginationMax > 0 && next > h.PaginationMax {
 		return "", errors.New("render: pageURL out of range")
 	}
 	var route *routes.Route
@@ -227,7 +241,7 @@ func (h *HelperContext) pageURL(current, delta any) (string, error) {
 	}
 	parts := make([]string, 0, len(h.QueryValues)+1)
 	for key, val := range h.QueryValues {
-		if key == h.PaginationParam || val == "" {
+		if key == h.PaginationParam {
 			continue
 		}
 		parts = append(parts, key+"="+urlQueryEscape(val))
@@ -318,20 +332,21 @@ func money(minor any, currency any) (string, error) {
 	}
 	symbol := currencySymbols[strings.ToUpper(code)]
 	negative := amount < 0
+	magnitude := uint64(amount)
 	if negative {
-		amount = -amount
+		magnitude = uint64(-(amount + 1)) + 1
 	}
 	var whole, frac string
 	if exponent == 0 {
-		whole = strconv.FormatInt(amount, 10)
+		whole = strconv.FormatUint(magnitude, 10)
 	} else {
-		div := int64(1)
+		div := uint64(1)
 		for i := 0; i < exponent; i++ {
 			div *= 10
 		}
-		whole = strconv.FormatInt(amount/div, 10)
-		remainder := amount % div
-		digits := strconv.FormatInt(remainder, 10)
+		whole = strconv.FormatUint(magnitude/div, 10)
+		remainder := magnitude % div
+		digits := strconv.FormatUint(remainder, 10)
 		for len(digits) < exponent {
 			digits = "0" + digits
 		}

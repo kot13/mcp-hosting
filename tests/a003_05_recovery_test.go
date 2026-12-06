@@ -722,7 +722,7 @@ func TestA003_05_RestartCompletesJournalOfSwitchedRelease(t *testing.T) {
 
 	if err := h.app.Content.ApplyBundleSchema(context.Background(), siteID, "dep_switched",
 		[]byte(collectionSchema(`,
-			{"name":"reviews","fields":{"rating":{"type":"integer","required":true}},"access":{}}`))); err != nil {
+			{"name":"reviews","fields":{"rating":{"type":"integer","required":true}},"access":{"public_read":{"fields":["rating"]}}}`))); err != nil {
 		t.Fatalf("open journal: %v", err)
 	}
 	// The crash happened after the switch: the site points at this release.
@@ -737,6 +737,9 @@ func TestA003_05_RestartCompletesJournalOfSwitchedRelease(t *testing.T) {
 	if _, err := h.cfgStore().ExecContext(context.Background(),
 		`UPDATE sites SET active_deployment_id = 'dep_switched' WHERE id = ?`, siteID); err != nil {
 		t.Fatal(err)
+	}
+	if got := h.publicGet("switched-release", "/_api/v1/collections/reviews"); got.Status != http.StatusOK {
+		t.Fatalf("committed release still sees pre-publish schema: %s", got)
 	}
 
 	h.restart()

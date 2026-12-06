@@ -31,6 +31,9 @@ type Metrics struct {
 	mcpContractCalls         map[string]int64
 	mcpContractResponseBytes int64
 	mcpContractUnchangedHits int64
+	dynamic                  map[dynamicMetricKey]dynamicMetric
+	dynamicCacheEntries      int
+	dynamicCacheBytes        int
 
 	ready atomic.Bool
 }
@@ -47,6 +50,7 @@ func NewMetrics(now func() time.Time) *Metrics {
 		jobs:             make(map[string]int64),
 		deployments:      make(map[string]int64),
 		mcpContractCalls: make(map[string]int64),
+		dynamic:          make(map[dynamicMetricKey]dynamicMetric),
 	}
 }
 
@@ -136,12 +140,48 @@ func (m *Metrics) ObserveSiteQuery(duration time.Duration, failed bool) {
 	}
 }
 
+type dynamicMetricKey struct {
+	phase  string
+	status int
+}
+
+type dynamicMetric struct {
+	count   int64
+	seconds float64
+	units   int64
+}
+
+func (m *Metrics) observeDynamic(phase string, status int, duration time.Duration, units int) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := dynamicMetricKey{phase: phase, status: status}
+	current := m.dynamic[key]
+	current.count++
+	current.seconds += duration.Seconds()
+	current.units += int64(units)
+	m.dynamic[key] = current
+}
+
+func (m *Metrics) setDynamicCache(entries, bytes int) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.dynamicCacheEntries, m.dynamicCacheBytes = entries, bytes
+}
+
 // WritePrometheus renders the metrics in the Prometheus text exposition format.
 func (m *Metrics) WritePrometheus(w io.Writer) {
 	m.mu.Lock()
 	statuses := make([]int, 0, len(m.byStatus))
+	byStatus := make(map[int]int64, len(m.byStatus))
 	for status := range m.byStatus {
 		statuses = append(statuses, status)
+		byStatus[status] = m.byStatus[status]
 	}
 	sort.Ints(statuses)
 	jobs := make(map[string]int64, len(m.jobs))
@@ -167,7 +207,22 @@ func (m *Metrics) WritePrometheus(w io.Writer) {
 	}
 	mcpContractResponseBytes := m.mcpContractResponseBytes
 	mcpContractUnchangedHits := m.mcpContractUnchangedHits
+	cacheEntries, cacheBytes := m.dynamicCacheEntries, m.dynamicCacheBytes
+	dynamic := make(map[dynamicMetricKey]dynamicMetric, len(m.dynamic))
+	for key, value := range m.dynamic {
+		dynamic[key] = value
+	}
 	m.mu.Unlock()
+	dynamicKeys := make([]dynamicMetricKey, 0, len(dynamic))
+	for key := range dynamic {
+		dynamicKeys = append(dynamicKeys, key)
+	}
+	sort.Slice(dynamicKeys, func(i, j int) bool {
+		if dynamicKeys[i].phase != dynamicKeys[j].phase {
+			return dynamicKeys[i].phase < dynamicKeys[j].phase
+		}
+		return dynamicKeys[i].status < dynamicKeys[j].status
+	})
 
 	ready := 0
 	if m.ready.Load() {
@@ -196,7 +251,16 @@ func (m *Metrics) WritePrometheus(w io.Writer) {
 	fmt.Fprintln(w, "# HELP mcp_hosting_http_requests_total HTTP requests by status.")
 	fmt.Fprintln(w, "# TYPE mcp_hosting_http_requests_total counter")
 	for _, status := range statuses {
-		fmt.Fprintf(w, "mcp_hosting_http_requests_total{status=\"%d\"} %d\n", status, m.byStatus[status])
+		fmt.Fprintf(w, "mcp_hosting_http_requests_total{status=\"%d\"} %d\n", status, byStatus[status])
+	}
+	fmt.Fprintf(w, "mcp_hosting_dynamic_cache_entries %d\n", cacheEntries)
+	fmt.Fprintf(w, "mcp_hosting_dynamic_cache_bytes %d\n", cacheBytes)
+	for _, key := range dynamicKeys {
+		value := dynamic[key]
+		labels := fmt.Sprintf("phase=%q,status=%q", key.phase, fmt.Sprint(key.status))
+		fmt.Fprintf(w, "mcp_hosting_dynamic_operations_total{%s} %d\n", labels, value.count)
+		fmt.Fprintf(w, "mcp_hosting_dynamic_duration_seconds_sum{%s} %.6f\n", labels, value.seconds)
+		fmt.Fprintf(w, "mcp_hosting_dynamic_units_total{%s} %d\n", labels, value.units)
 	}
 	fmt.Fprintln(w, "# HELP mcp_hosting_http_request_duration_seconds_sum Total request time.")
 	fmt.Fprintln(w, "# TYPE mcp_hosting_http_request_duration_seconds_sum counter")
