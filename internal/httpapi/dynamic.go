@@ -18,6 +18,7 @@ import (
 	"mcp-hosting/internal/platform/deploy"
 	"mcp-hosting/internal/platform/dynamic/planner"
 	"mcp-hosting/internal/platform/dynamic/render"
+	"mcp-hosting/internal/platform/dynamic/renderworker"
 	"mcp-hosting/internal/platform/dynamic/resolver"
 	"mcp-hosting/internal/platform/dynamic/routes"
 	"mcp-hosting/internal/platform/sitedb"
@@ -56,7 +57,8 @@ type dynamicSite struct {
 	routesDoc routes.Doc
 	// sources are the release templates as shipped, sent to a render worker
 	// when one is configured.
-	sources []render.Source
+	sources []renderworker.Template
+	key     renderworker.RegistryKey
 	weight  int
 }
 
@@ -129,7 +131,14 @@ func (s *Server) buildDynamicSite(release *deploy.Release) (*dynamicSite, error)
 		}
 		weight *= 8
 	}
-	return &dynamicSite{table: table, registry: registry, routesDoc: doc, sources: sources, weight: weight}, nil
+	templates := make([]renderworker.Template, 0, len(sources))
+	for _, source := range sources {
+		templates = append(templates, renderworker.Template{Path: source.Path, Body: source.Body})
+	}
+	return &dynamicSite{
+		table: table, registry: registry, routesDoc: doc, sources: templates, weight: weight,
+		key: renderworker.RegistryKey{SiteID: release.SiteID, ReleaseID: release.DeploymentID, Engine: routes.TemplateEngine, Digest: release.ContentDigest},
+	}, nil
 }
 
 // serveDynamic attempts to serve a dynamic route for the request path. It

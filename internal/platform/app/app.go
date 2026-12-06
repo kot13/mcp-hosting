@@ -123,9 +123,10 @@ type App struct {
 	Readiness    *Readiness
 	MigrationErr error
 
-	logger *slog.Logger
-	now    func() time.Time
-	closed bool
+	logger     *slog.Logger
+	now        func() time.Time
+	closed     bool
+	renderPool *renderworker.Pool
 	// certGate is the composed in-core TLS decision (nil without TLSEnable),
 	// kept so tests assert eligibility exactly as production decides it.
 	certGate func(ctx context.Context, hostname string) bool
@@ -604,6 +605,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Readiness:    readiness,
 		MigrationErr: migrationErr,
 		certGate:     certGate,
+		renderPool:   renderPool,
 		logger:       logger,
 		now:          now,
 	}
@@ -758,6 +760,9 @@ func (a *App) Close() error {
 		return nil
 	}
 	a.closed = true
+	if a.renderPool != nil {
+		a.renderPool.Close()
+	}
 	if a.TLS != nil {
 		a.TLS.Stop()
 	}

@@ -1,0 +1,140 @@
+{
+  "cold_samples_ms": {
+    "dyn-a/catalog/": 22.456,
+    "dyn-a/categories/c-000/": 1.728,
+    "dyn-a/products/p-0000/": 1.691,
+    "dyn-a/sitemap.xml": 54.039,
+    "dyn-b/catalog/": 11.207,
+    "dyn-b/categories/c-000/": 1.589,
+    "dyn-b/products/p-0000/": 1.236,
+    "dyn-b/sitemap.xml": 53.796
+  },
+  "compiled_cache": {
+    "after_close": {
+      "workers": 0,
+      "idle": 0,
+      "estimated_bytes": 0,
+      "hits": 9405,
+      "misses": 10,
+      "evictions": 0,
+      "recycled": 7,
+      "killed": 0
+    },
+    "after_cold_samples": {
+      "workers": 2,
+      "idle": 2,
+      "estimated_bytes": 2151616,
+      "hits": 5,
+      "misses": 3,
+      "evictions": 0,
+      "recycled": 0,
+      "killed": 0
+    },
+    "after_recovery": {
+      "workers": 2,
+      "idle": 2,
+      "estimated_bytes": 2151616,
+      "hits": 9405,
+      "misses": 10,
+      "evictions": 0,
+      "recycled": 7,
+      "killed": 0
+    }
+  },
+  "dataset": {
+    "attackers": 1,
+    "categories": 100,
+    "page_size": 24,
+    "products": 10000,
+    "seed_seconds": 2.818502793,
+    "tenants": 3
+  },
+  "environment": {
+    "arch": "arm64",
+    "cpus": 8,
+    "data_max_limit": 100,
+    "data_max_offset": 10000,
+    "global_concurrency": 32,
+    "go": "go1.26.11",
+    "isolated_renderer": true,
+    "per_site_concurrency": 4,
+    "sitemap_max_urls": 20000,
+    "timeout": "2s"
+  },
+  "recovery_samples_ms": {
+    "dyn-a/catalog/": 5.173,
+    "dyn-a/categories/c-000/": 1.556,
+    "dyn-a/products/p-0000/": 2.461,
+    "dyn-a/sitemap.xml": 56.189,
+    "dyn-b/catalog/": 6.288,
+    "dyn-b/categories/c-000/": 1.94,
+    "dyn-b/products/p-0000/": 1.744,
+    "dyn-b/sitemap.xml": 32.986
+  },
+  "resources": {
+    "after_close": {
+      "rss_kib": 78804,
+      "fds": 86,
+      "worker_processes": 0
+    },
+    "before": {
+      "rss_kib": 47640,
+      "fds": 26,
+      "worker_processes": 0
+    },
+    "cpu_seconds": 184.882277,
+    "peak": {
+      "rss_kib": 138156,
+      "fds": 111,
+      "worker_processes": 2
+    }
+  },
+  "results": {
+    "all_latency_ms": {
+      "p50": 2.046,
+      "p95": 22.142,
+      "p99": 59.173
+    },
+    "failed_writes": 0,
+    "failures_client_4xx": 0,
+    "http_429": 70242,
+    "http_5xx": 0,
+    "requests": 92987,
+    "rps": 3092.285128257679,
+    "sitemap_documents": 242,
+    "sitemap_failed": 0,
+    "sitemap_first_error": "",
+    "sitemap_invalid": 0,
+    "sitemap_ok": 321,
+    "sitemap_urls_per_tenant": 10100,
+    "successful_html": 8343,
+    "successful_html_latency_ms": {
+      "p50": 19.457,
+      "p95": 62.69,
+      "p99": 144.252
+    },
+    "successful_html_rps": 277.44668421450115,
+    "successful_writes": 698,
+    "transport_failures": 0
+  },
+  "sqlite": {
+    "busy": 0,
+    "evicted": 0,
+    "max_open": 16,
+    "open": 3
+  },
+  "status_codes": {
+    "200": 8664,
+    "400": 9352,
+    "404": 4729,
+    "429": 70242
+  },
+  "workload": {
+    "attackers": 2,
+    "concurrency": 16,
+    "duration_seconds": 30,
+    "mix": "40% catalog(page), 35% product, 18% category, 4% sitemap, 3% home; 25% HEAD; plus attacker + writer",
+    "warmup_seconds": 3,
+    "writers": 1
+  }
+}

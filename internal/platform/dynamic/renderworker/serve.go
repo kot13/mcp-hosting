@@ -12,22 +12,47 @@ import (
 	"mcp-hosting/internal/platform/dynamic/routes"
 )
 
-// Serve processes one IPC frame. The executable installs OS isolation before
-// calling Serve, so it never parses bundle input with Core's privileges.
+// Serve owns the compiled template prototype for one release. Each frame
+// gets a fresh context and clone. The executable isolates itself before Serve.
 func Serve(stdin io.Reader, stdout io.Writer) int {
-	limit := int64(MaxRequestBytes)
-	payload, err := io.ReadAll(io.LimitReader(stdin, limit+1))
-	if err != nil || int64(len(payload)) > limit {
-		return fail(stdout, "request_unreadable")
+	var registry *render.Registry
+	for {
+		var req Request
+		if err := readFrame(stdin, &req, MaxRequestBytes); err != nil {
+			if err == io.EOF {
+				return 0
+			}
+			return 1
+		}
+		if registry == nil {
+			sources := make([]render.Source, 0, len(req.Templates))
+			for _, template := range req.Templates {
+				sources = append(sources, render.Source{Path: template.Path, Body: template.Body})
+			}
+			compiled, err := render.Build(sources)
+			if err != nil {
+				_ = writeFrame(stdout, Response{Code: "build_failed"}, maxResponseBytes)
+				return 0
+			}
+			registry = compiled
+		} else if len(req.Templates) != 0 {
+			return 1
+		}
+
+		response := renderRequest(registry, req)
+		// Recycle ahead of the hard lifetime CPU limit. The parent still
+		// applies a separate hard wall deadline for each request.
+		response.Retire = workerCPUTime() >= 1500*time.Millisecond
+		if err := writeFrame(stdout, response, maxResponseBytes); err != nil {
+			return 1
+		}
+		if response.Retire || response.Code == "deadline_exceeded" {
+			return 0
+		}
 	}
-	var req Request
-	if err := json.Unmarshal(payload, &req); err != nil {
-		return fail(stdout, "request_invalid")
-	}
-	sources := make([]render.Source, 0, len(req.Templates))
-	for _, template := range req.Templates {
-		sources = append(sources, render.Source{Path: template.Path, Body: template.Body})
-	}
+}
+
+func renderRequest(registry *render.Registry, req Request) Response {
 	params := make(map[string]string, len(req.Helpers.RouteParams))
 	for name, value := range req.Helpers.RouteParams {
 		params[name] = value
@@ -57,13 +82,9 @@ func Serve(stdin io.Reader, stdout io.Writer) int {
 		RouteParams:     params,
 	}
 
-	registry, err := render.Build(sources)
-	if err != nil {
-		return fail(stdout, "build_failed")
-	}
 	data, err := decodeData(req.Data)
 	if err != nil {
-		return fail(stdout, "context_invalid")
+		return Response{Code: "context_invalid"}
 	}
 	ctx := context.Background()
 	if req.DeadlineMS > 0 && req.DeadlineMS <= int64(time.Minute/time.Millisecond) {
@@ -74,11 +95,11 @@ func Serve(stdin io.Reader, stdout io.Writer) int {
 	html, err := registry.ExecuteWithFuncsContext(ctx, req.Page, data, template.FuncMap(helpers.FuncMap()))
 	if err != nil {
 		if ctx.Err() != nil {
-			return fail(stdout, "deadline_exceeded")
+			return Response{Code: "deadline_exceeded"}
 		}
-		return fail(stdout, "render_failed")
+		return Response{Code: "render_failed"}
 	}
-	return write(stdout, Response{HTML: string(html)})
+	return Response{HTML: string(html)}
 }
 
 func decodeData(raw json.RawMessage) (map[string]any, error) {
@@ -111,17 +132,4 @@ func restoreNumbers(value any) any {
 		}
 	}
 	return value
-}
-
-func fail(stdout io.Writer, code string) int {
-	return write(stdout, Response{Code: code})
-}
-
-func write(stdout io.Writer, resp Response) int {
-	encoder := json.NewEncoder(stdout)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(resp); err != nil {
-		return 1
-	}
-	return 0
 }

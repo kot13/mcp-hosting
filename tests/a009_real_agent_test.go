@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -18,6 +19,30 @@ import (
 // platform prompt or repository rules; its only platform input is the MCP URL
 // and an OAuth access token obtained through the normal authorization flow.
 func TestA009RealCodexAgentToURL(t *testing.T) {
+	codex := realAgentExecutable(t)
+	h := newHarness(t)
+	prompt := "Создай с нуля минимальный статический сайт с текстом REAL_AGENT_OK, " +
+		"используя подключенный MCP-сервер hosting. Самостоятельно обнаружь контракт платформы, " +
+		"опубликуй сайт, проверь опубликованную страницу реальным HTTP GET и верни URL и deployment_id."
+	result := runRealAgent(t, h, codex, prompt, false)
+	parsed, err := url.Parse(result.URL)
+	if err != nil {
+		t.Fatalf("published URL is invalid: %v", err)
+	}
+	slug := strings.Split(parsed.Hostname(), ".")[0]
+	served := h.publicGet(slug, "/")
+	if served.Status != http.StatusOK || !strings.Contains(string(served.Body), "REAL_AGENT_OK") {
+		t.Fatalf("published site verification failed: status=%d body=%s", served.Status, served.Body)
+	}
+}
+
+type realAgentDeployment struct {
+	URL          string `json:"url"`
+	DeploymentID string `json:"deployment_id"`
+}
+
+func realAgentExecutable(t *testing.T) string {
+	t.Helper()
 	if os.Getenv("MCP_HOSTING_REAL_AGENT") != "1" {
 		t.Skip("set MCP_HOSTING_REAL_AGENT=1 to run a real coding-agent acceptance")
 	}
@@ -26,7 +51,11 @@ func TestA009RealCodexAgentToURL(t *testing.T) {
 		t.Skip("codex CLI is not installed")
 	}
 
-	h := newHarness(t)
+	return codex
+}
+
+func runRealAgent(t *testing.T, h *harness, codex, prompt string, verifyMCP bool) realAgentDeployment {
+	t.Helper()
 	oauthToken := issueAgentOAuthToken(t, h)
 	harnessDir := t.TempDir()
 	workspace := filepath.Join(harnessDir, "workspace")
@@ -48,9 +77,6 @@ func TestA009RealCodexAgentToURL(t *testing.T) {
 		t.Fatalf("write output schema: %v", err)
 	}
 
-	prompt := "Создай с нуля минимальный статический сайт с текстом REAL_AGENT_OK, " +
-		"используя подключенный MCP-сервер hosting. Самостоятельно обнаружь контракт платформы, " +
-		"опубликуй сайт, проверь опубликованную страницу реальным HTTP GET и верни URL и deployment_id."
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, codex,
@@ -63,28 +89,26 @@ func TestA009RealCodexAgentToURL(t *testing.T) {
 		"--cd", workspace,
 		"--config", `mcp_servers.hosting.url="`+h.server.URL+`/mcp"`,
 		"--config", `mcp_servers.hosting.bearer_token_env_var="MCP_HOSTING_OAUTH_TOKEN"`,
+		"--json",
 		"--output-schema", schemaPath,
 		"--output-last-message", resultPath,
 		prompt,
 	)
 	cmd.Env = append(os.Environ(), "MCP_HOSTING_OAUTH_TOKEN="+oauthToken)
-	raw, err := cmd.CombinedOutput()
+	trace, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("real coding agent failed: %v\n%s", err, raw)
+		t.Fatalf("real coding agent failed: %v", err)
 	}
 	resultRaw, err := os.ReadFile(resultPath)
 	if err != nil {
-		t.Fatalf("read coding-agent result: %v\n%s", err, raw)
+		t.Fatalf("read coding-agent result: %v", err)
 	}
-	var result struct {
-		URL          string `json:"url"`
-		DeploymentID string `json:"deployment_id"`
-	}
+	var result realAgentDeployment
 	if err := json.Unmarshal(resultRaw, &result); err != nil {
-		t.Fatalf("decode coding-agent result: %v\n%s", err, resultRaw)
+		t.Fatalf("decode coding-agent result: %v", err)
 	}
 	if result.URL == "" || result.DeploymentID == "" {
-		t.Fatalf("incomplete coding-agent result: %s", resultRaw)
+		t.Fatal("incomplete coding-agent result")
 	}
 	if _, err := os.Stat(filepath.Join(workspace, "AGENTS.md")); err != nil {
 		entries, _ := os.ReadDir(workspace)
@@ -92,17 +116,32 @@ func TestA009RealCodexAgentToURL(t *testing.T) {
 		for _, entry := range entries {
 			names = append(names, entry.Name())
 		}
-		t.Fatalf("coding agent did not materialize AGENTS.md: %v; workspace=%v\n%s", err, names, raw)
+		t.Fatalf("coding agent did not materialize AGENTS.md: %v; workspace=%v", err, names)
 	}
-	parsed, err := url.Parse(result.URL)
-	if err != nil {
-		t.Fatalf("published URL is invalid: %v", err)
+	if verifyMCP {
+		completed := map[string]bool{}
+		for _, line := range bytes.Split(trace, []byte("\n")) {
+			var event struct {
+				Type string `json:"type"`
+				Item struct {
+					Type   string `json:"type"`
+					Server string `json:"server"`
+					Tool   string `json:"tool"`
+					Status string `json:"status"`
+				} `json:"item"`
+			}
+			if json.Unmarshal(line, &event) == nil && event.Type == "item.completed" &&
+				event.Item.Type == "mcp_tool_call" && event.Item.Server == "hosting" && event.Item.Status == "completed" {
+				completed[event.Item.Tool] = true
+			}
+		}
+		for _, tool := range []string{"get_development_contract", "publish_deployment"} {
+			if !completed[tool] {
+				t.Fatalf("no successful MCP call to %s in the agent trace", tool)
+			}
+		}
 	}
-	slug := strings.Split(parsed.Hostname(), ".")[0]
-	served := h.publicGet(slug, "/")
-	if served.Status != http.StatusOK || !strings.Contains(string(served.Body), "REAL_AGENT_OK") {
-		t.Fatalf("published site verification failed: status=%d body=%s", served.Status, served.Body)
-	}
+	return result
 }
 
 func issueAgentOAuthToken(t *testing.T, h *harness) string {

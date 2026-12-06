@@ -10,4 +10,4 @@ cd "$ROOT"
 : "${GOCACHE:=/tmp/mcp-hosting-agent-acceptance-gocache}"
 export GOCACHE MCP_HOSTING_REAL_AGENT=1
 
-go test ./tests -run '^TestA009RealCodexAgentToURL$' -count=1 -v
+go test ./tests -run "${1:-^TestA(009RealCodexAgentToURL|010RealCodexAgentPublishesDynamicSite)$}" -count=1 -timeout 20m -v

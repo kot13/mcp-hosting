@@ -10,14 +10,7 @@ import (
 	"mcp-hosting/internal/platform/dynamic/routes"
 )
 
-// renderPage renders one page. When a render worker pool is configured the page
-// is rendered by a supervised child process, which the pool kills when the
-// deadline expires: html/template cannot be interrupted in-process, so a
-// template that computes without emitting output would otherwise run to
-// completion (ADR-0033 §3, A010-10).
-//
-// Without a pool the render stays in-process, bounded by the writer, and the
-// capability must not be advertised as available.
+// renderDynamicHTML renders a bounded, fresh context against an immutable release.
 func (s *Server) renderDynamicHTML(ctx context.Context, site *dynamicSite, page string, data map[string]any, helper *render.HelperContext) ([]byte, error) {
 	encoded, err := json.Marshal(data)
 	if err != nil {
@@ -34,7 +27,8 @@ func (s *Server) renderDynamicHTML(ctx context.Context, site *dynamicSite, page 
 	}
 	timeout := s.dynamicLimits().RequestTimeout
 	request := renderworker.Request{
-		Templates:  make([]renderworker.Template, 0, len(site.sources)),
+		Key:        site.key,
+		Templates:  site.sources,
 		Page:       page,
 		Data:       encoded,
 		DeadlineMS: timeout.Milliseconds(),
@@ -50,9 +44,6 @@ func (s *Server) renderDynamicHTML(ctx context.Context, site *dynamicSite, page 
 			QueryValues:     helper.QueryValues,
 			RouteParams:     helper.RouteParams,
 		},
-	}
-	for _, source := range site.sources {
-		request.Templates = append(request.Templates, renderworker.Template{Path: source.Path, Body: source.Body})
 	}
 	html, err := s.renderPool.Render(ctx, request)
 	if err != nil {

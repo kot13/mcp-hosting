@@ -92,8 +92,11 @@ func newHarnessWithOptions(t *testing.T, options app.Options, mutate ...func(*co
 
 func (h *harness) start(migrationsFS fs.FS) {
 	h.t.Helper()
-	logger := slog.New(slog.NewJSONHandler(h.logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	options := h.appOptions
+	logger := options.Logger
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(h.logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
 	options.AllowInProcessRenderForTests = true
 	options.Logger = logger
 	options.Migrations = migrationsFS

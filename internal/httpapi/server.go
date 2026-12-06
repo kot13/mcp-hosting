@@ -6,6 +6,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -298,6 +299,18 @@ func (s *Server) OperatorHandler() http.Handler {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		s.deps.Metrics.WritePrometheus(w)
+		if s.renderPool != nil {
+			cache := s.renderPool.Stats()
+			fmt.Fprintf(w, "mcp_hosting_ssr_compiled_workers %d\n", cache.Workers)
+			fmt.Fprintf(w, "mcp_hosting_ssr_compiled_idle_workers %d\n", cache.Idle)
+			fmt.Fprintf(w, "mcp_hosting_ssr_compiled_bytes %d\n", cache.EstimatedBytes)
+			fmt.Fprintf(w, "mcp_hosting_ssr_compiled_hits_total %d\n", cache.Hits)
+			fmt.Fprintf(w, "mcp_hosting_ssr_compiled_misses_total %d\n", cache.Misses)
+			fmt.Fprintf(w, "mcp_hosting_ssr_compiled_evictions_total %d\n", cache.Evictions)
+			fmt.Fprintf(w, "mcp_hosting_ssr_worker_recycles_total %d\n", cache.Recycled)
+			fmt.Fprintf(w, "mcp_hosting_ssr_worker_failures_total %d\n", cache.Killed)
+		}
+
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)

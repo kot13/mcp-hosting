@@ -31,6 +31,7 @@ func newTestPool(t *testing.T, timeout time.Duration) *Pool {
 	if err != nil {
 		t.Fatalf("new pool: %v", err)
 	}
+	t.Cleanup(pool.Close)
 	return pool
 }
 
@@ -52,6 +53,75 @@ func TestPoolRendersPage(t *testing.T) {
 	}
 	if len(html) == 0 {
 		t.Fatal("empty document")
+	}
+}
+
+func TestPoolReusesCompiledReleaseWithFreshRequestData(t *testing.T) {
+	pool := newTestPool(t, 3*time.Second)
+	req := request("pages/product.html", `<p>{{ .price }}</p>`, map[string]any{"price": 10})
+	req.Key = RegistryKey{SiteID: "shop", ReleaseID: "v1", Engine: "go-html-v1", Digest: "original"}
+	if html, err := pool.Render(t.Context(), req); err != nil || string(html) != "<p>10</p>" {
+		t.Fatalf("initial render: %q, %v", html, err)
+	}
+	// The hot worker can render without receiving a second copy of the source.
+	req.Templates = nil
+	req.Data = json.RawMessage(`{"price":20}`)
+	if html, err := pool.Render(t.Context(), req); err != nil || string(html) != "<p>20</p>" {
+		t.Fatalf("warm render: %q, %v", html, err)
+	}
+	if stats := pool.Stats(); stats.Hits != 1 || stats.Misses != 1 || stats.Idle != 1 {
+		t.Fatalf("expected one retained registry: %+v", stats)
+	}
+}
+
+func TestPoolSharesOneColdLoadAcrossConcurrentRequests(t *testing.T) {
+	pool := newTestPool(t, 3*time.Second)
+	key := RegistryKey{SiteID: "shop", ReleaseID: "v1", Engine: "go-html-v1", Digest: "original"}
+	const readers = 8
+	t.Run("readers", func(t *testing.T) {
+		for i := 0; i < readers; i++ {
+			t.Run(fmt.Sprint(i), func(t *testing.T) {
+				t.Parallel()
+				req := request("pages/product.html", `<p>{{ .price }}</p>`, map[string]any{"price": i})
+				req.Key = key
+				if html, err := pool.Render(t.Context(), req); err != nil || string(html) != fmt.Sprintf("<p>%d</p>", i) {
+					t.Fatalf("render: %q, %v", html, err)
+				}
+			})
+		}
+	})
+	if stats := pool.Stats(); stats.Hits != readers-1 || stats.Misses != 1 || stats.Idle != 1 {
+		t.Fatalf("expected one cold load shared by all readers: %+v", stats)
+	}
+}
+
+func TestPoolKeepsSiteAndReleaseRegistriesSeparateAndEvictsLRU(t *testing.T) {
+	pool := newTestPool(t, 3*time.Second)
+	first := RegistryKey{SiteID: "shop", ReleaseID: "v1", Engine: "go-html-v1", Digest: "one"}
+	second := RegistryKey{SiteID: "other-shop", ReleaseID: "v1", Engine: "go-html-v1", Digest: "one"}
+	third := RegistryKey{SiteID: "shop", ReleaseID: "v2", Engine: "go-html-v1", Digest: "two"}
+	check := func(key RegistryKey, source, expected string) {
+		t.Helper()
+		req := request("pages/product.html", source, nil)
+		req.Key = key
+		if source == "" {
+			req.Templates = nil
+		}
+		if got, err := pool.Render(t.Context(), req); err != nil || string(got) != expected {
+			t.Fatalf("render for %s/%s: %q, %v", key.SiteID, key.ReleaseID, got, err)
+		}
+	}
+	check(first, "<p>original</p>", "<p>original</p>")
+	check(second, "<p>other site</p>", "<p>other site</p>")
+	check(first, "", "<p>original</p>")
+	check(third, "<p>new release</p>", "<p>new release</p>")
+	check(first, "", "<p>original</p>")
+	if stats := pool.Stats(); stats.Workers != 2 || stats.Idle != 2 || stats.Evictions != 1 || stats.Hits != 2 {
+		t.Fatalf("unexpected cache state: %+v", stats)
+	}
+	pool.Close()
+	if stats := pool.Stats(); stats.Workers != 0 || stats.EstimatedBytes != 0 {
+		t.Fatalf("pool did not clean up: %+v", stats)
 	}
 }
 

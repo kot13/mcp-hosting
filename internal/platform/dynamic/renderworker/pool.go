@@ -1,21 +1,13 @@
-// Package renderworker runs page renders in a supervised child process.
-//
-// html/template cannot be interrupted: a template that computes without
-// emitting output runs until it finishes, however the deadline is set
-// (ADR-0033 §3). The only reliable bound is another process, so a render is
-// executed by a short-lived child that the parent kills when the budget
-// expires. The child runs the same binary as the server (worker mode), holds no
-// secrets, and talks to the parent over stdin/stdout only.
+// Package renderworker supervises OS-isolated processes that each retain a
+// compiled registry for one immutable site release (ADR-0033, FR-268).
 package renderworker
 
 import (
-	"bytes"
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"os/exec"
+	"sync"
 	"time"
 )
 
@@ -30,8 +22,14 @@ var ErrTimeout = errors.New("render: exceeded the deadline")
 // ErrCrashed reports a worker that exited without a result.
 var ErrCrashed = errors.New("render: worker exited without a result")
 
+// RegistryKey identifies one immutable, site-scoped template registry.
+type RegistryKey struct {
+	SiteID, ReleaseID, Engine, Digest string
+}
+
 // Request is one render job, sent as a single JSON frame on stdin.
 type Request struct {
+	Key RegistryKey `json:"-"`
 	// Templates are the release's sources, exactly as shipped in the bundle.
 	Templates []Template `json:"templates"`
 	// Page is the entry point to render.
@@ -83,25 +81,51 @@ type RouteRef struct {
 
 // Response is the single frame written to stdout.
 type Response struct {
-	HTML string `json:"html,omitempty"`
+	HTML   string `json:"html,omitempty"`
+	Retire bool   `json:"retire,omitempty"`
 	// Code is a stable machine-readable failure code (never a message).
 	Code string `json:"code,omitempty"`
 }
 
-// Pool runs renders in supervised child processes.
+const (
+	MaxCacheEntries = 64
+	MaxCacheBytes   = 128 << 20
+)
+
+// Pool bounds live workers and retains one compiled registry per release.
+// An acquired worker is pinned until its request and IPC complete.
 type Pool struct {
-	// Path is the executable that serves worker mode (the server binary).
-	Path string
-	// Timeout bounds one render end to end, including process startup.
-	Timeout time.Duration
-	// MaxConcurrent bounds simultaneous child processes.
+	Path          string
+	Timeout       time.Duration
 	MaxConcurrent int
-	sem           chan struct{}
-	// Args are extra arguments passed before worker mode.
-	Args []string
+
+	mu      sync.Mutex
+	byKey   map[RegistryKey]*worker
+	idle    list.List
+	changed chan struct{}
+	closed  bool
+	stats   PoolStats
 }
 
-// NewPool creates a pool. Path must be the server binary; it is required.
+type worker struct {
+	key     RegistryKey
+	weight  int
+	process *childProcess
+	idle    *list.Element
+}
+
+// PoolStats contains aggregate cache counters, independent of site identities.
+type PoolStats struct {
+	Workers        int    `json:"workers"`
+	Idle           int    `json:"idle"`
+	EstimatedBytes int    `json:"estimated_bytes"`
+	Hits           uint64 `json:"hits"`
+	Misses         uint64 `json:"misses"`
+	Evictions      uint64 `json:"evictions"`
+	Recycled       uint64 `json:"recycled"`
+	Killed         uint64 `json:"killed"`
+}
+
 func NewPool(path string, timeout time.Duration, maxConcurrent int) (*Pool, error) {
 	if path == "" {
 		return nil, errors.New("renderworker: worker executable is required")
@@ -112,79 +136,183 @@ func NewPool(path string, timeout time.Duration, maxConcurrent int) (*Pool, erro
 	if maxConcurrent <= 0 {
 		maxConcurrent = 2
 	}
-	return &Pool{Path: path, Timeout: timeout, MaxConcurrent: maxConcurrent,
-		sem: make(chan struct{}, maxConcurrent)}, nil
+	return &Pool{
+		Path: path, Timeout: timeout, MaxConcurrent: min(maxConcurrent, MaxCacheEntries),
+		byKey: make(map[RegistryKey]*worker), changed: make(chan struct{}),
+	}, nil
 }
 
-// Render runs one page render in a child process.
-//
-// The child is killed when the deadline expires, so a render that computes
-// without producing output cannot outlive its budget. Every outcome that is not
-// a complete document is an error: a killed worker never yields a partial page.
+func (p *Pool) Stats() PoolStats {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	stats := p.stats
+	stats.Idle = p.idle.Len()
+	return stats
+}
+
+// Render runs a fresh request in the process assigned to its immutable release.
+// The caller supplies sources for a cold load. A zero key runs without caching.
 func (p *Pool) Render(ctx context.Context, req Request) ([]byte, error) {
-	select {
-	case p.sem <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	defer func() { <-p.sem }()
-
-	if req.DeadlineMS == 0 {
-		req.DeadlineMS = p.Timeout.Milliseconds()
-	}
-	childCtx, cancel := context.WithTimeout(ctx, p.Timeout)
+	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
 	defer cancel()
-	var payload bytes.Buffer
-	encoder := json.NewEncoder(&payload)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(req); err != nil {
-		return nil, fmt.Errorf("renderworker: encode request: %w", err)
-	}
-	if payload.Len() > MaxRequestBytes {
-		return nil, errors.New("renderworker: request too large")
-	}
-
-	args := append(append([]string{}, p.Args...), WorkerModeFlag)
-	cmd := exec.CommandContext(childCtx, p.Path, args...)
-	cmd.Env = []string{"GOMAXPROCS=1", "GOMEMLIMIT=128MiB"}
-	cmd.Dir = "/"
-	cmd.Stdin = &payload
-	stdout, err := cmd.StdoutPipe()
+	w, err := p.acquire(ctx, req.Key, registryWeight(req.Templates))
 	if err != nil {
-		return nil, fmt.Errorf("renderworker: stdout pipe: %w", err)
+		return nil, err
 	}
-	cmd.Stderr = io.Discard // never surface child output to the caller
-	cmd.WaitDelay = time.Second
+	reuse := false
+	defer func() { p.release(w, reuse) }()
 
-	if err := cmd.Start(); err != nil {
-		if childCtx.Err() != nil {
-			return nil, ErrTimeout
+	if w.process == nil {
+		w.process, err = startChild(ctx, p.Path)
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("renderworker: start: %w", err)
+	} else {
+		req.Templates = nil
 	}
-	body, readErr := io.ReadAll(io.LimitReader(stdout, maxResponseBytes+1))
-	if readErr != nil || len(body) > maxResponseBytes {
-		_ = cmd.Process.Kill()
-	}
-	waitErr := cmd.Wait()
-	if childCtx.Err() != nil {
+	deadline, _ := ctx.Deadline()
+	remaining := time.Until(deadline).Milliseconds()
+	if remaining <= 0 {
 		return nil, ErrTimeout
 	}
-	if waitErr != nil || readErr != nil || len(body) > maxResponseBytes {
+	if req.DeadlineMS <= 0 || req.DeadlineMS > remaining {
+		req.DeadlineMS = remaining
+	}
+	resp, err := w.process.exchange(ctx, req)
+	if err != nil {
+		p.mu.Lock()
+		p.stats.Killed++
+		p.mu.Unlock()
+		return nil, err
+	}
+	if resp.Retire {
+		p.mu.Lock()
+		p.stats.Recycled++
+		p.mu.Unlock()
+	}
+	switch resp.Code {
+	case "deadline_exceeded":
+		return nil, ErrTimeout
+	case "":
+		reuse = !resp.Retire && req.Key != (RegistryKey{})
+		return []byte(resp.HTML), nil
+	case "render_failed", "context_invalid":
+		reuse = !resp.Retire && req.Key != (RegistryKey{})
+		return nil, ErrCrashed
+	default:
 		return nil, ErrCrashed
 	}
+}
 
-	var resp Response
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("%w: malformed result", ErrCrashed)
+// Bound the estimated heap of retained parse trees and their source strings.
+func registryWeight(templates []Template) int {
+	weight := 1 << 20
+	for _, template := range templates {
+		weight += 16 * (len(template.Path) + len(template.Body))
 	}
-	if resp.Code == "deadline_exceeded" {
-		return nil, ErrTimeout
+	return weight
+}
+
+func (p *Pool) acquire(ctx context.Context, key RegistryKey, weight int) (*worker, error) {
+	if weight > MaxCacheBytes {
+		return nil, errors.New("renderworker: registry exceeds cache weight limit")
 	}
-	if resp.Code != "" {
-		return nil, ErrCrashed
+	for ctx.Err() == nil {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return nil, ErrCrashed
+		}
+		if w := p.byKey[key]; w != nil {
+			if w.idle != nil {
+				p.take(w)
+				p.stats.Hits++
+				p.mu.Unlock()
+				return w, nil
+			}
+		} else if p.stats.Workers < p.MaxConcurrent && p.stats.EstimatedBytes+weight <= MaxCacheBytes {
+			w := &worker{key: key, weight: weight}
+			if key != (RegistryKey{}) {
+				p.byKey[key] = w
+			}
+			p.stats.Workers++
+			p.stats.EstimatedBytes += weight
+			p.stats.Misses++
+			p.mu.Unlock()
+			return w, nil
+		} else if oldest := p.idle.Back(); oldest != nil {
+			w := oldest.Value.(*worker)
+			p.take(w)
+			p.stats.Evictions++
+			p.mu.Unlock()
+			p.drop(w)
+			continue
+		}
+		changed := p.changed
+		p.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		}
 	}
-	return []byte(resp.HTML), nil
+	return nil, ErrTimeout
+}
+
+// take removes an idle worker from the LRU while the pool lock is held.
+func (p *Pool) take(w *worker) {
+	p.idle.Remove(w.idle)
+	w.idle = nil
+}
+
+func (p *Pool) release(w *worker, reuse bool) {
+	p.mu.Lock()
+	if reuse && !p.closed {
+		w.idle = p.idle.PushFront(w)
+		p.notify()
+		p.mu.Unlock()
+		return
+	}
+	p.mu.Unlock()
+	p.drop(w)
+}
+
+func (p *Pool) drop(w *worker) {
+	if w.process != nil {
+		w.process.close()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.byKey, w.key)
+	p.stats.Workers--
+	p.stats.EstimatedBytes -= w.weight
+	p.notify()
+}
+
+func (p *Pool) notify() {
+	close(p.changed)
+	p.changed = make(chan struct{})
+}
+
+// Close drains the pool and reaps each child. Active requests keep their deadline.
+func (p *Pool) Close() {
+	p.mu.Lock()
+	p.closed = true
+	p.notify()
+	for p.stats.Workers > 0 {
+		if oldest := p.idle.Back(); oldest != nil {
+			w := oldest.Value.(*worker)
+			p.take(w)
+			p.mu.Unlock()
+			p.drop(w)
+			p.mu.Lock()
+			continue
+		}
+		changed := p.changed
+		p.mu.Unlock()
+		<-changed
+		p.mu.Lock()
+	}
+	p.mu.Unlock()
 }
 
 // WorkerModeFlag selects worker mode in the server binary.

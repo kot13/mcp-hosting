@@ -9,15 +9,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"mcp-hosting/internal/platform/app"
 	"mcp-hosting/internal/platform/capabilities"
@@ -29,8 +33,7 @@ import (
 // TestLoadDynamicPages runs the A010-17 reference workload: N products and M
 // categories per site, page_size=24, mixed GET/HEAD on catalog/product/category
 // pages plus concurrent writes, two tenants and one attacker tenant sending
-// heavy or invalid requests. It prints measured numbers; it does not assert
-// capacity on any machine.
+// heavy or invalid requests. LOAD_DYN_REFERENCE=1 enforces the ADR-0033 targets.
 //
 //	LOAD_DYN_PRODUCTS=10000 LOAD_DYN_CATEGORIES=100 LOAD_DYN_CONCURRENCY=16 \
 //	LOAD_DYN_SECONDS=10 go test -tags load ./tests -run TestLoadDynamicPages -v
@@ -50,7 +53,7 @@ func TestLoadDynamicPages(t *testing.T) {
 	// A010-17 requires the merged sitemap to hold the reference catalogue
 	// (10000 products + 100 categories), which exceeds the 10000 default: the
 	// scenario configures the limit the way an operator would.
-	options := app.Options{}
+	options := app.Options{Logger: slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))}
 	if executable := os.Getenv("LOAD_DYN_SERVER_BINARY"); executable != "" {
 		pool, err := renderworker.NewPool(executable, config.Default().DynamicRequestTimeout, config.Default().RenderWorkers)
 		if err != nil {
@@ -60,6 +63,9 @@ func TestLoadDynamicPages(t *testing.T) {
 			t.Fatalf("isolated renderer probe: %v", err)
 		}
 		options.RenderPool = pool
+	}
+	if os.Getenv("LOAD_DYN_REFERENCE") == "1" && options.RenderPool == nil {
+		t.Fatal("reference workload needs LOAD_DYN_SERVER_BINARY")
 	}
 	h := newHarnessWithOptions(t, options, func(c *config.Config) {
 		c.DynamicSitemapMaxURLs = envInt("LOAD_DYN_SITEMAP_URLS", 20000)
@@ -99,6 +105,25 @@ func TestLoadDynamicPages(t *testing.T) {
 	}
 	seed += time.Since(dataStart)
 
+	// Verify a deterministic update while holding the same active release.
+	active := h.activeDeployment(admin, tenantA)
+	update := []content.UpsertRecord{{ID: "p-0000", Fields: map[string]json.RawMessage{
+		"price_minor": json.RawMessage("12345"),
+	}}}
+	if _, err := h.app.Content.UpsertRecords(t.Context(), tenantA, "products", update, true); err != nil {
+		t.Fatal(err)
+	}
+	baselineResources := sampleDynamicResources()
+	cold := probeDynamicPages(t, h, expectedByHost)
+	if page := h.publicGet("dyn-a", "/products/p-0000/"); page.Status != http.StatusOK ||
+		!strings.Contains(string(page.Body), "₽123,45") || h.activeDeployment(admin, tenantA) != active {
+		t.Fatal("updated price is not visible on the same release")
+	}
+	cached := map[string]any{}
+	if options.RenderPool != nil {
+		cached["after_cold_samples"] = options.RenderPool.Stats()
+	}
+
 	client := &http.Client{
 		Timeout: 15 * time.Second,
 		Transport: &http.Transport{
@@ -108,8 +133,9 @@ func TestLoadDynamicPages(t *testing.T) {
 		},
 	}
 
-	var requests, failures, status5xx, status429 atomic.Int64
-	var sitemapHits, sitemapFailures, sitemapInvalid atomic.Int64
+	var requests, failures, transportFailures, status5xx, status429 atomic.Int64
+	var sitemapHits, sitemapDocuments, sitemapFailures, sitemapInvalid atomic.Int64
+	var writes, writeFailures atomic.Int64
 	var measuring atomic.Bool
 	var sitemapMu sync.Mutex
 	var sitemapFirstErr string
@@ -117,6 +143,7 @@ func TestLoadDynamicPages(t *testing.T) {
 	statusCodes := map[int]int{}
 	var latencyMu sync.Mutex
 	latencies := make([]time.Duration, 0, 100000)
+	var htmlLatencies []time.Duration
 	stop := make(chan struct{})
 	var wait sync.WaitGroup
 
@@ -131,12 +158,10 @@ func TestLoadDynamicPages(t *testing.T) {
 			default:
 			}
 			rnd = rnd*6364136223846793005 + 1442695040888963407
-			siteID := tenantA
 			slug := "dyn-a"
 			if rnd%2 == 0 {
-				siteID, slug = tenantB, "dyn-b"
+				slug = "dyn-b"
 			}
-			_ = siteID
 			var path string
 			switch b := (rnd >> 13) % 100; {
 			case b < 40:
@@ -165,27 +190,26 @@ func TestLoadDynamicPages(t *testing.T) {
 			measured := measuring.Load()
 			started := time.Now()
 			resp, err := client.Do(req)
+			var sitemapBody []byte
+			sitemapDocument := false
+			if err == nil {
+				sitemapDocument = measured && path == "/sitemap.xml" && resp.StatusCode == http.StatusOK && method == http.MethodGet
+				if sitemapDocument {
+					sitemapBody, err = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+				} else {
+					_, err = io.Copy(io.Discard, resp.Body)
+				}
+				_ = resp.Body.Close()
+			}
 			elapsed := time.Since(started)
 			if !measured {
-				if err == nil {
-					_, _ = io.Copy(io.Discard, resp.Body)
-					_ = resp.Body.Close()
-				}
 				continue
 			}
 			requests.Add(1)
 			if err != nil {
-				failures.Add(1)
+				transportFailures.Add(1)
 				continue
 			}
-			var sitemapBody []byte
-			sitemapDocument := path == "/sitemap.xml" && resp.StatusCode == http.StatusOK && method == http.MethodGet
-			if sitemapDocument {
-				// The document itself is the deliverable (A010-17): read it so the
-				// scenario validates XML, not just the status.
-				sitemapBody, _ = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-			}
-			_ = resp.Body.Close()
 			statusMu.Lock()
 			statusCodes[resp.StatusCode]++
 			statusMu.Unlock()
@@ -204,24 +228,24 @@ func TestLoadDynamicPages(t *testing.T) {
 					sitemapFailures.Add(1)
 				} else if resp.StatusCode == http.StatusOK {
 					sitemapHits.Add(1)
-					// A HEAD response legitimately has no body; only GET documents
-					// are validated.
-					err := error(nil)
 					if sitemapDocument {
-						err = validateSitemapDocument(sitemapBody, expectedByHost[slug+".localhost"])
-					}
-					if err != nil {
-						sitemapInvalid.Add(1)
-						sitemapMu.Lock()
-						if sitemapFirstErr == "" {
-							sitemapFirstErr = err.Error()
+						sitemapDocuments.Add(1)
+						if err := validateSitemapDocument(sitemapBody, expectedByHost[slug+".localhost"]); err != nil {
+							sitemapInvalid.Add(1)
+							sitemapMu.Lock()
+							if sitemapFirstErr == "" {
+								sitemapFirstErr = err.Error()
+							}
+							sitemapMu.Unlock()
 						}
-						sitemapMu.Unlock()
 					}
 				}
 			}
 			latencyMu.Lock()
 			latencies = append(latencies, elapsed)
+			if resp.StatusCode == http.StatusOK && path != "/sitemap.xml" {
+				htmlLatencies = append(htmlLatencies, elapsed)
+			}
 			latencyMu.Unlock()
 		}
 	}
@@ -248,7 +272,7 @@ func TestLoadDynamicPages(t *testing.T) {
 			case 3:
 				path = "/categories/%00/" // NUL in path
 			case 4:
-				path = "/products/" + string(make([]byte, 300)) + "/" // very long segment
+				path = "/products/" + strings.Repeat("x", 300) + "/" // very long segment
 			default:
 				path = "/catalog/?page=-5" // invalid integer
 			}
@@ -260,20 +284,19 @@ func TestLoadDynamicPages(t *testing.T) {
 			measured := measuring.Load()
 			started := time.Now()
 			resp, err := client.Do(req)
+			if err == nil {
+				_, err = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			}
 			elapsed := time.Since(started)
 			if !measured {
-				if err == nil {
-					_, _ = io.Copy(io.Discard, resp.Body)
-					_ = resp.Body.Close()
-				}
 				continue
 			}
 			requests.Add(1)
 			if err != nil {
-				failures.Add(1)
+				transportFailures.Add(1)
 				continue
 			}
-			_ = resp.Body.Close()
 			statusMu.Lock()
 			statusCodes[resp.StatusCode]++
 			statusMu.Unlock()
@@ -305,11 +328,39 @@ func TestLoadDynamicPages(t *testing.T) {
 			records := []content.UpsertRecord{{ID: id, Fields: map[string]json.RawMessage{
 				"price_minor": json.RawMessage(fmt.Sprint(price)),
 			}}}
-			_, _ = h.app.Content.UpsertRecords(context.Background(), tenantA, "products", records, true)
+			measured := measuring.Load()
+			_, err := h.app.Content.UpsertRecords(context.Background(), tenantA, "products", records, true)
+			if measured {
+				if err == nil {
+					writes.Add(1)
+				} else {
+					writeFailures.Add(1)
+				}
+			}
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
 
+	peakSamples := make(chan dynamicResourceSample, 1)
+	resourceStop := make(chan struct{})
+	go func() {
+		peak := sampleDynamicResources()
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-resourceStop:
+				peakSamples <- peak
+				return
+			case <-ticker.C:
+				current := sampleDynamicResources()
+				peak.RSSKiB = max(peak.RSSKiB, current.RSSKiB)
+				peak.FDs = max(peak.FDs, current.FDs)
+				peak.Workers = max(peak.Workers, current.Workers)
+			}
+		}
+	}()
+	cpuBefore := dynamicCPUSeconds()
 	for id := 0; id < concurrency; id++ {
 		wait.Add(1)
 		go reader(id)
@@ -329,18 +380,22 @@ func TestLoadDynamicPages(t *testing.T) {
 	wait.Wait()
 	duration := time.Since(measuredStart)
 
-	latencyMu.Lock()
-	samples := append([]time.Duration{}, latencies...)
-	latencyMu.Unlock()
-	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
-	percentile := func(p float64) float64 {
-		if len(samples) == 0 {
-			return 0
-		}
-		return float64(samples[int(float64(len(samples)-1)*p)].Microseconds()) / 1000.0
+	close(resourceStop)
+	peakResources := <-peakSamples
+	recovery := probeDynamicPages(t, h, expectedByHost)
+	if options.RenderPool != nil {
+		cached["after_recovery"] = options.RenderPool.Stats()
+		options.RenderPool.Close()
+		cached["after_close"] = options.RenderPool.Stats()
 	}
+	cpuSeconds := dynamicCPUSeconds() - cpuBefore
+	afterResources := sampleDynamicResources()
+
+	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
+	sort.Slice(htmlLatencies, func(i, j int) bool { return htmlLatencies[i] < htmlLatencies[j] })
+	htmlLatency := dynamicPercentiles(htmlLatencies)
+	htmlRPS := float64(len(htmlLatencies)) / duration.Seconds()
 	dbStats := h.app.SiteDB.Stats()
-	fdEntries, _ := os.ReadDir("/proc/self/fd")
 	result := map[string]any{
 		"dataset": map[string]any{
 			"products": products, "categories": categories,
@@ -350,14 +405,20 @@ func TestLoadDynamicPages(t *testing.T) {
 		"workload": map[string]any{
 			"concurrency": concurrency, "attackers": 2, "writers": 1,
 			"duration_seconds": int(duration.Seconds()), "warmup_seconds": warmupSeconds,
-			"mix": "40% catalog(page), 35% product, ~16% category, 4% sitemap, 5% home; 25% HEAD; plus attacker + writer",
+			"mix": "40% catalog(page), 35% product, 18% category, 4% sitemap, 3% home; 25% HEAD; plus attacker + writer",
 		},
 		"results": map[string]any{
 			"requests": requests.Load(), "rps": float64(requests.Load()) / duration.Seconds(),
-			"failures_client_4xx": failures.Load(), "http_429": status429.Load(), "http_5xx": status5xx.Load(),
-			"p50_ms": percentile(0.50), "p95_ms": percentile(0.95), "p99_ms": percentile(0.99),
-			"sitemap_ok": sitemapHits.Load(), "sitemap_failed": sitemapFailures.Load(),
+			"failures_client_4xx": failures.Load(), "transport_failures": transportFailures.Load(),
+			"http_429": status429.Load(), "http_5xx": status5xx.Load(),
+			"all_latency_ms":             dynamicPercentiles(latencies),
+			"successful_html_latency_ms": htmlLatency,
+			"successful_html":            len(htmlLatencies),
+			"successful_html_rps":        float64(len(htmlLatencies)) / duration.Seconds(),
+			"sitemap_ok":                 sitemapHits.Load(), "sitemap_failed": sitemapFailures.Load(),
+			"sitemap_documents": sitemapDocuments.Load(), "sitemap_urls_per_tenant": len(expectedByHost["dyn-a.localhost"]),
 			"sitemap_invalid": sitemapInvalid.Load(), "sitemap_first_error": sitemapFirstErr,
+			"successful_writes": writes.Load(), "failed_writes": writeFailures.Load(),
 		},
 		"status_codes": statusCodesSnapshot(&statusMu, statusCodes),
 		"sqlite": map[string]any{
@@ -365,17 +426,24 @@ func TestLoadDynamicPages(t *testing.T) {
 			"evicted": dbStats.Evicted, "busy": dbStats.Busy,
 		},
 		"environment": map[string]any{
-			"cpus": runtime.NumCPU(), "go": runtime.Version(), "rss_mb": memoryRSSMegabytes(),
-			"isolated_renderer": options.RenderPool != nil, "open_fds_after_load": len(fdEntries),
+			"cpus": runtime.NumCPU(), "go": runtime.Version(), "arch": runtime.GOARCH,
+			"isolated_renderer": options.RenderPool != nil,
+			"data_max_limit":    h.cfg.DataMaxLimit, "data_max_offset": h.cfg.DataMaxOffset,
+			"sitemap_max_urls": h.cfg.DynamicSitemapMaxURLs, "per_site_concurrency": h.cfg.DynamicMaxConcurrentPerSite,
+			"global_concurrency": h.cfg.RenderWorkers, "timeout": h.cfg.DynamicRequestTimeout.String(),
 		},
+		"cold_samples_ms": cold, "recovery_samples_ms": recovery, "compiled_cache": cached,
+		"resources": map[string]any{"before": baselineResources, "peak": peakResources, "after_close": afterResources, "cpu_seconds": cpuSeconds},
 	}
 	encoded, _ := json.MarshalIndent(result, "", "  ")
 	t.Logf("DYN_BENCH_RESULT %s", encoded)
 	if path := os.Getenv("LOAD_REPORT"); path != "" {
-		_ = os.WriteFile(path, append(encoded, '\n'), 0o600)
+		if err := os.WriteFile(path, append(encoded, '\n'), 0o600); err != nil {
+			t.Fatalf("write workload report: %v", err)
+		}
 	}
-	if sitemapHits.Load() == 0 {
-		t.Fatal("no sitemap response completed under load")
+	if sitemapDocuments.Load() == 0 {
+		t.Fatal("no sitemap GET document completed under load")
 	}
 	if sitemapInvalid.Load() > 0 {
 		t.Fatalf("the merged sitemap was malformed %d times, first: %s", sitemapInvalid.Load(), sitemapFirstErr)
@@ -387,6 +455,103 @@ func TestLoadDynamicPages(t *testing.T) {
 		t.Logf("SERVER LOGS:\n%s", h.logBuf.String())
 		t.Fatalf("dynamic workload produced %d 5xx responses", status5xx.Load())
 	}
+	if os.Getenv("LOAD_DYN_REFERENCE") == "1" {
+		if transportFailures.Load() != 0 || failures.Load() != 0 || writes.Load() == 0 || writeFailures.Load() != 0 {
+			t.Errorf("reference workload errors: transport=%d unexpected_4xx=%d writes=%d write_errors=%d",
+				transportFailures.Load(), failures.Load(), writes.Load(), writeFailures.Load())
+		}
+		if htmlRPS < 100 || htmlLatency["p95"] > 250 {
+			t.Errorf("reference HTML targets: %.1f responses/s and p95 %.1f ms", htmlRPS, htmlLatency["p95"])
+		}
+		if peakResources.RSSKiB <= 0 || peakResources.RSSKiB > 512*1024 || afterResources.Workers != 0 {
+			t.Errorf("reference process budget: peak=%+v after_close=%+v", peakResources, afterResources)
+		}
+		hot := cached["after_recovery"].(renderworker.PoolStats)
+		if hot.Hits <= hot.Misses {
+			t.Errorf("reference workload did not reuse compiled registries: %+v", hot)
+		}
+	}
+}
+
+func probeDynamicPages(t *testing.T, h *harness, expected map[string]map[string]struct{}) map[string]float64 {
+	t.Helper()
+	times := make(map[string]float64, len(expected)*4)
+	for host, want := range expected {
+		slug := strings.TrimSuffix(host, ".localhost")
+		for _, path := range []string{"/catalog/", "/products/p-0000/", "/categories/c-000/", "/sitemap.xml"} {
+			started := time.Now()
+			response := h.publicGet(slug, path)
+			times[slug+path] = float64(time.Since(started).Microseconds()) / 1000
+			if response.Status != http.StatusOK {
+				t.Fatalf("public probe %s%s returned %d", host, path, response.Status)
+			}
+			if path == "/sitemap.xml" {
+				if err := validateSitemapDocument(response.Body, want); err != nil {
+					t.Fatalf("public sitemap probe %s: %v", host, err)
+				}
+			}
+		}
+	}
+	return times
+}
+
+func dynamicPercentiles(samples []time.Duration) map[string]float64 {
+	result := make(map[string]float64, 3)
+	for name, p := range map[string]float64{"p50": 0.50, "p95": 0.95, "p99": 0.99} {
+		if len(samples) > 0 {
+			result[name] = float64(samples[int(float64(len(samples)-1)*p)].Microseconds()) / 1000
+		}
+	}
+	return result
+}
+
+type dynamicResourceSample struct {
+	RSSKiB  int `json:"rss_kib"`
+	FDs     int `json:"fds"`
+	Workers int `json:"worker_processes"`
+}
+
+// Sum the harness and renderer processes on Linux. On other hosts these
+// /proc measurements are unavailable and the load run is only a local smoke.
+func sampleDynamicResources() dynamicResourceSample {
+	tasks, _ := os.ReadDir("/proc/self/task")
+	children := map[string]struct{}{}
+	for _, task := range tasks {
+		list, _ := os.ReadFile("/proc/self/task/" + task.Name() + "/children")
+		for _, pid := range strings.Fields(string(list)) {
+			children[pid] = struct{}{}
+		}
+	}
+	result := dynamicResourceSample{Workers: len(children)}
+	children["self"] = struct{}{}
+	for pid := range children {
+		root := "/proc/" + pid
+		fds, _ := os.ReadDir(root + "/fd")
+		result.FDs += len(fds)
+		status, _ := os.ReadFile(root + "/status")
+		for _, line := range strings.Split(string(status), "\n") {
+			if value, ok := strings.CutPrefix(line, "VmRSS:"); ok {
+				fields := strings.Fields(value)
+				if len(fields) > 0 {
+					rss, _ := strconv.Atoi(fields[0])
+					result.RSSKiB += rss
+				}
+				break
+			}
+		}
+	}
+	return result
+}
+
+func dynamicCPUSeconds() float64 {
+	var total time.Duration
+	for _, who := range []int{unix.RUSAGE_SELF, unix.RUSAGE_CHILDREN} {
+		var usage unix.Rusage
+		if err := unix.Getrusage(who, &usage); err == nil {
+			total += time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
+		}
+	}
+	return total.Seconds()
 }
 
 func productsOr(p int) int { return p }
