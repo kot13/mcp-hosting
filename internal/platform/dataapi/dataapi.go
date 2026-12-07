@@ -86,6 +86,16 @@ func New(cfg Config) (*Service, error) {
 }
 
 // Params are the query parameters accepted from a visitor.
+// ParameterError identifies the rejected public API parameter.
+type ParameterError struct {
+	Parameter string
+	Reason    string
+	Cause     error
+}
+
+func (e *ParameterError) Error() string { return e.Parameter + ": " + e.Reason }
+func (e *ParameterError) Unwrap() error { return e.Cause }
+
 type Params struct {
 	Limit   int
 	Offset  int
@@ -215,15 +225,15 @@ func (s *Service) listInto(ctx context.Context, r reader, siteID, collectionName
 		limit = 20
 	}
 	if limit > s.cfg.MaxLimit {
-		return Page{}, fmt.Errorf("%w: limit must not exceed %d", ErrInvalidPagination, s.cfg.MaxLimit)
+		return Page{}, &ParameterError{"limit", fmt.Sprintf("must not exceed %d", s.cfg.MaxLimit), ErrInvalidPagination}
 	}
 	offset := params.Offset
 	if offset < 0 || offset > s.cfg.MaxOffset {
-		return Page{}, fmt.Errorf("%w: offset must be between 0 and %d", ErrInvalidPagination, s.cfg.MaxOffset)
+		return Page{}, &ParameterError{"offset", fmt.Sprintf("must be between 0 and %d", s.cfg.MaxOffset), ErrInvalidPagination}
 	}
 
 	publicFields := toSet(read.Fields)
-	projection, err := projectionFor(read.Fields, params.Fields, publicFields)
+	projection, err := projectionFor(params.Fields, publicFields)
 	if err != nil {
 		return Page{}, err
 	}
@@ -236,7 +246,7 @@ func (s *Service) listInto(ctx context.Context, r reader, siteID, collectionName
 	sort.Strings(names)
 	for _, name := range names {
 		if _, ok := allowedFilters[name]; !ok {
-			return Page{}, fmt.Errorf("%w: %s", ErrUnknownFilter, name)
+			return Page{}, &ParameterError{name, "filter is not allowed for this collection", ErrUnknownFilter}
 		}
 		field, ok := collection.Fields[name]
 		if !ok {
@@ -244,11 +254,11 @@ func (s *Service) listInto(ctx context.Context, r reader, siteID, collectionName
 				filters = append(filters, sitedb.Filter{Field: name, Value: params.Filters[name]})
 				continue
 			}
-			return Page{}, fmt.Errorf("%w: %s", ErrUnknownFilter, name)
+			return Page{}, &ParameterError{name, "filter is not allowed for this collection", ErrUnknownFilter}
 		}
 		value, problem := schemacontract.ParseFilterValue(field, params.Filters[name])
 		if problem != nil {
-			return Page{}, fmt.Errorf("%w: %s", ErrFilterValue, name)
+			return Page{}, &ParameterError{name, "filter value has an invalid type", ErrFilterValue}
 		}
 		filters = append(filters, sitedb.Filter{Field: name, Value: value})
 	}
@@ -256,7 +266,7 @@ func (s *Service) listInto(ctx context.Context, r reader, siteID, collectionName
 	sortField := params.Sort
 	if sortField != "" {
 		if _, ok := usableListFields(read.Sortable, publicFields)[sortField]; !ok {
-			return Page{}, fmt.Errorf("%w: %s", ErrUnknownSort, sortField)
+			return Page{}, &ParameterError{"sort", fmt.Sprintf("field %q is not sortable for this collection", sortField), ErrUnknownSort}
 		}
 	}
 
@@ -356,7 +366,7 @@ func (s *Service) listKeysetIn(ctx context.Context, r reader, siteID, collection
 		projection = read.Fields
 	} else {
 		var err error
-		projection, err = projectionFor(read.Fields, projection, publicFields)
+		projection, err = projectionFor(projection, publicFields)
 		if err != nil {
 			return nil, err
 		}
@@ -614,7 +624,7 @@ func (s *Service) publicFiles(ctx context.Context, r reader, ids []string) (map[
 // An empty request keeps the full public projection; anything outside it is an
 // error, because a caller asking for a non-public field must be told so rather
 // than silently receiving a different shape.
-func projectionFor(publicFields, requested []string, allowed map[string]struct{}) ([]string, error) {
+func projectionFor(requested []string, allowed map[string]struct{}) ([]string, error) {
 	if len(requested) == 0 {
 		return nil, nil
 	}
@@ -622,7 +632,7 @@ func projectionFor(publicFields, requested []string, allowed map[string]struct{}
 	seen := make(map[string]struct{}, len(requested))
 	for _, name := range requested {
 		if _, ok := allowed[name]; !ok {
-			return nil, fmt.Errorf("%w: %s", ErrUnknownFilter, name)
+			return nil, &ParameterError{"fields", fmt.Sprintf("field %q is not publicly readable", name), ErrUnknownFilter}
 		}
 		if _, dup := seen[name]; dup {
 			continue

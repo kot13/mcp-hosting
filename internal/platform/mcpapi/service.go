@@ -30,6 +30,7 @@ import (
 	"mcp-hosting/internal/platform/media"
 	"mcp-hosting/internal/platform/model"
 	"mcp-hosting/internal/platform/ops"
+	"mcp-hosting/internal/platform/seo"
 	"mcp-hosting/internal/platform/site"
 	"mcp-hosting/internal/platform/sitedb"
 	"mcp-hosting/internal/security"
@@ -72,6 +73,7 @@ var supportedProtocolVersions = []string{"2025-06-18", "2025-11-25", "2026-07-28
 type Service struct {
 	deps      Deps
 	sdkLogger *slog.Logger
+	auditSEO  func(context.Context, model.Site, *deploy.Release) (seo.Report, error)
 
 	// tool registry: the set of tool names actually registered, guarded to be
 	// safe across concurrent ServerFor invocations. It is the single source of

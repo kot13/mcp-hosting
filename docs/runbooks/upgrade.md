@@ -13,26 +13,40 @@
 релизы и повторите проверку.
 
 Сборки после 0.2.0 запускают SSR-воркер из `hosting-server`.
-Удалите `RENDER_WORKER_PATH` из systemd unit при обновлении.
+Если в systemd unit задан `RENDER_WORKER_PATH`, удалите его и выполните
+`sudo systemctl daemon-reload` перед перезапуском.
 
-## Обновление (два бинарника под systemd)
+## Обновление до 0.2.3 под systemd
 
 Актуально для запуска двумя бинарниками (`hosting-server` + `hosting`) под
 systemd (ADR-0030). См. [bare-metal.md](bare-metal.md).
 
-1. Создать pre-upgrade snapshot и зафиксировать текущую версию:
+При обновлении с 0.2.2 версия схемы остаётся `8`. Опубликованные релизы
+подхватывают исправления SEO при следующем запросе. Проверьте подключения
+к `/mcp` перед обновлением. MCP-клиентам нужен OAuth access token с аудиторией
+MCP, включая клиентов со stdio-мостом. Задачи синхронизации коллекций
+используют отзывной сервисный токен выбранного сайта через management REST.
+
+Для прямого обновления с версии до 0.1.2 выполните
+[проверку активных доменов](#обновление-с-версий-до-012) до перезапуска.
+
+1. Создать и проверить снимок, затем зафиксировать текущую версию.
 
    ```bash
-   sudo -u www-user hosting backup create
+   DATA_DIR=/var/lib/mcp-hosting
+   sudo -u www-user hosting backup create --data-dir "$DATA_DIR"
+   BACKUP_ID=backup_id_from_output  # подставьте ID из backup create
+   sudo -u www-user hosting backup verify --data-dir "$DATA_DIR" --id "$BACKUP_ID"
    sudo -u www-user hosting version
+   sudo -u www-user hosting doctor --data-dir "$DATA_DIR" --json
    ```
 
 2. Скачать release bundle нужной версии и проверить контрольную сумму:
 
    ```bash
-   VERSION=0.1.8
+   VERSION=0.2.3
    ARCH=amd64   # или arm64
-   cd /tmp
+   cd "$(mktemp -d)"
    curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
      "https://github.com/kot13/mcp-hosting/releases/download/v${VERSION}/mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz"
    curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz.sha256" \
@@ -66,37 +80,48 @@ systemd (ADR-0030). См. [bare-metal.md](bare-metal.md).
 
    ```bash
    sudo -u www-user hosting version
-   sudo -u www-user hosting doctor --json   # готовность, миграции, диск, backup
-   sudo -u www-user hosting healthcheck --url http://127.0.0.1:8080/readyz --host <management-host>
+   sudo -u www-user hosting doctor --data-dir "$DATA_DIR" --json
+   MANAGEMENT_HOST=admin.example.org  # подставьте управляющий домен
+   sudo -u www-user hosting healthcheck --url http://127.0.0.1:8080/readyz --host "$MANAGEMENT_HOST"
    sudo systemctl status mcp-hosting --no-pager
    ```
 
-   `doctor` не должен показывать `migration_error`; `bootstrapped=true`. Проверить
-   публичный сайт, форму и MCP `get_capabilities`.
+   Ожидается версия `0.2.3`, в `doctor` — `ready=true`,
+   `bootstrapped=true` и `schema_version=8`. При переносе каталога данных
+   сохраните `account-invite.key`, чтобы ранее выданные ссылки-приглашения
+   продолжали действовать.
 
-   Версия 0.1.8 добавляет миграции `0007` и `0008` для приглашений.
-   После обновления `doctor` должен показать `schema_version=8`.
-   При переносе каталога данных сохраните `account-invite.key`, чтобы
-   ранее выданные ссылки-приглашения продолжали действовать.
-
-   Обновление с 0.1.1 на 0.1.2 добавляет миграцию `0006`. Перед шагом 4
-   проверьте, что ни у одного сайта нет нескольких `active` доменов (ADR-0032):
+6. Проверить публичный сайт, форму и `get_capabilities` через OAuth-подключение.
+   Для динамического каталога откройте листинг и карточку товара. Затем
+   проверьте SEO-файлы по действующему публичному адресу:
 
    ```bash
-   sudo -u www-user sqlite3 /var/lib/mcp-hosting/platform.sqlite \
-     "SELECT site_id, COUNT(*) FROM domains WHERE status='active' GROUP BY site_id HAVING COUNT(*)>1;"
+   SITE_URL=https://catalog.example.org  # подставьте публичный адрес сайта
+   curl -fsS "$SITE_URL/robots.txt"
+   curl -fsS "$SITE_URL/sitemap.xml"
    ```
 
-   Пустой результат — обновляться можно как обычно. Если строки есть, оставьте
-   по одному `active` домену на сайт до перезапуска: иначе миграция `0006`
-   завершится ошибкой `UNIQUE constraint failed: domains.site_id`, сервис не
-   поднимется (данные не изменятся), и придётся откатываться на прежние
-   бинарники. После обновления у каждого сайта один публичный адрес: активный
-   custom-домен **или** `<slug>.<site_base_domain>`, но не оба.
+   У сгенерированного `robots.txt` первая строка — `User-agent: *`.
+   Проверьте домен в директиве `Sitemap` и в элементах `<loc>`.
+   Убедитесь, что карта содержит включённые динамические маршруты и URL
+   публичных товаров, а скрытые товары отсутствуют.
+
+## Обновление с версий до 0.1.2
+
+Перед перезапуском проверьте, что у каждого сайта максимум один активный
+домен (миграция `0006`, ADR-0032):
+
+```bash
+sudo -u www-user sqlite3 /var/lib/mcp-hosting/platform.sqlite \
+  "SELECT site_id, COUNT(*) FROM domains WHERE status='active' GROUP BY site_id HAVING COUNT(*)>1;"
+```
+
+При наличии строк оставьте по одному активному домену на сайт до
+перезапуска. Миграция `0006` применит это ограничение при старте.
 
 ## Если обновление не стало ready
 
-1. Не удалять каталог данных (`/var/lib/mcp-hosting`) и не удалять volumes.
+1. Сохранить каталог данных (`/var/lib/mcp-hosting`).
 2. Собрать логи без токенов: `journalctl -u mcp-hosting -n 200` и `doctor --json`.
 3. Если схема совместима с предыдущей версией: вернуть прежние бинарники и
    `sudo systemctl restart mcp-hosting`. Сравнить `schema_version` в `doctor`.

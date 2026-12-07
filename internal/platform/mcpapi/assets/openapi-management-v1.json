@@ -1,14 +1,14 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "MCP-native Hosting — management API v1 (stage 001)",
+    "title": "MCP-native Hosting API v1",
     "version": "1.0.0",
-    "description": "Management API of the platform Core. Available on the management origin only. Authentication uses bearer credentials; scopes are enforced server-side. Stage 001 exposes the site registry and a capability catalog only: bundles, deployments, collections, forms, MCP, backups and analytics are not implemented."
+    "description": "Management REST operations run on the management origin with bearer credentials. Public collection operations run on a site origin. MCP tools use Streamable HTTP at /mcp with OAuth; management bearer credentials are for REST."
   },
   "servers": [
     {
       "url": "http://localhost:8080",
-      "description": "Local management origin (stage 001, HTTP on loopback)."
+      "description": "Local management origin (HTTP on loopback)."
     }
   ],
   "security": [
@@ -673,7 +673,7 @@
       "post": {
         "operationId": "rollbackDeployment",
         "summary": "Activate a previous release with CAS.",
-        "description": "The target must be a fully materialized and intact release of the same site. Data and media are never rolled back.",
+        "description": "Supply expected_active_deployment_id when the site has an active release. An omitted or empty value then returns 400 validation_failed. A different active deployment ID returns 409 stale_active_deployment.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -723,6 +723,9 @@
           },
           "503": {
             "$ref": "#/components/responses/Unavailable"
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
           }
         }
       }
@@ -1229,7 +1232,8 @@
           "429": {
             "$ref": "#/components/responses/RateLimited"
           }
-        }
+        },
+        "description": "Management bearer token with sites:read, or a service token bound to this site with collections:read. MCP equivalent: list_records via tools/call on /mcp with OAuth and sites:read. Additional query parameters are equality filters on declared fields."
       }
     },
     "/management/v1/sites/{site_id}/collections/{collection}/records/{record_id}": {
@@ -1288,7 +1292,8 @@
           "429": {
             "$ref": "#/components/responses/RateLimited"
           }
-        }
+        },
+        "description": "Management bearer token with sites:read, or a service token bound to this site with collections:read. MCP equivalent: get_record with OAuth and sites:read."
       }
     },
     "/management/v1/sites/{site_id}/collections/{collection}/records:upsert": {
@@ -1315,7 +1320,7 @@
       "post": {
         "operationId": "upsertRecords",
         "summary": "Create or update up to 100 records atomically.",
-        "description": "Records may be given as {\"id\":...,\"fields\":{...}} or as flat objects. Any invalid record rolls back the whole batch.",
+        "description": "Management bearer token with sites:read and sites:write, or a service token bound to this site with collections:write. MCP equivalent: upsert_records via tools/call on /mcp with OAuth scopes sites:read and sites:write; send flat records. Any invalid record rolls back the batch.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -1332,6 +1337,16 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UpsertRecordsRequest"
+              },
+              "example": {
+                "match_field": "source_id",
+                "partial": true,
+                "records": [
+                  {
+                    "source_id": "trout-42",
+                    "active": false
+                  }
+                ]
               }
             }
           }
@@ -1392,7 +1407,7 @@
       "post": {
         "operationId": "deleteRecords",
         "summary": "Delete up to 100 records atomically.",
-        "description": "Requires confirm=true. Records referenced by a relation cannot be deleted (409).",
+        "description": "Management bearer token with sites:read and sites:write. MCP equivalent: delete_records with OAuth and a confirmation token from the dry-run.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1723,7 +1738,7 @@
       "get": {
         "operationId": "publicListRecords",
         "summary": "Public read of an allowlisted collection.",
-        "description": "Served on the site origin. Only collections with public_read, only allowlisted fields, only allowlisted filters and sorts, always combined with the server predicate. Hidden or missing collections and records return the same 404.",
+        "description": "Served on the site origin. Only collections with public_read, only allowlisted fields, only allowlisted filters and sorts, always combined with the server predicate. Hidden or missing collections and records return the same 404. Example: /_api/v1/collections/products?limit=100&offset=0&sort=sort_order&fields=url_key,title. Additional query parameters are allowlisted equality filters. Invalid parameters are named in error.details.field.",
         "parameters": [
           {
             "name": "limit",
@@ -1755,6 +1770,16 @@
               "type": "string"
             },
             "description": "Allowlisted field, prefix with - for descending."
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated names from public_read.fields. Omit for the full public projection.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "url_key,title"
           }
         ],
         "responses": {
@@ -1777,7 +1802,8 @@
           "503": {
             "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "security": []
       }
     },
     "/_api/v1/collections/{collection}/{record_id}": {
@@ -1821,7 +1847,8 @@
           "503": {
             "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "security": []
       }
     },
     "/_media/{media_id}": {
@@ -1862,10 +1889,10 @@
       "post": {
         "operationId": "mcpEndpoint",
         "summary": "MCP Streamable HTTP endpoint.",
-        "description": "Model Context Protocol endpoint (revisions 2025-06-18 and 2025-11-25), stateless. Each request must carry Authorization: Bearer <token>; the session is not a credential. Handles initialize, tools/list, tools/call, resources/list and resources/read. GET and DELETE are not supported.",
+        "description": "Stateless Model Context Protocol endpoint. Each request carries an OAuth access token issued for the MCP resource. Handles initialize, tools/list, tools/call, resources/list and resources/read.",
         "security": [
           {
-            "bearerAuth": []
+            "mcpOAuth": []
           }
         ],
         "requestBody": {
@@ -2189,12 +2216,23 @@
             "name": "account",
             "in": "query",
             "description": "Selected account ID from the signed-in user's memberships.",
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "tab",
             "in": "query",
-            "schema": { "type": "string", "enum": ["sites", "members", "tokens", "mcp", "accounts"] }
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sites",
+                "members",
+                "tokens",
+                "mcp",
+                "accounts"
+              ]
+            }
           }
         ],
         "security": [
@@ -3335,11 +3373,42 @@
     }
   },
   "components": {
+    "parameters": {
+      "SiteID": {
+        "name": "site_id",
+        "in": "path",
+        "required": true,
+        "schema": {"type": "string", "pattern": "^site_[a-z2-7]{26}$"}
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}
+      },
+      "Offset": {
+        "name": "offset",
+        "in": "query",
+        "schema": {"type": "integer", "minimum": 0, "default": 0}
+      }
+    },
     "securitySchemes": {
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Opaque platform credential, e.g. mch_... . Shown once at issuance; only a SHA-256 digest is stored. Scopes: admin, sites:read, sites:write, tokens:write, accounts:write."
+        "description": "Opaque platform credential, e.g. mch_... . Shown once at issuance; only a SHA-256 digest is stored. Scopes: admin, sites:read, sites:write, tokens:write, accounts:write, collections:read, collections:write."
+      },
+      "mcpOAuth": {
+        "type": "oauth2",
+        "flows": {
+          "authorizationCode": {
+            "authorizationUrl": "/oauth/authorize",
+            "tokenUrl": "/oauth/token",
+            "scopes": {
+              "sites:read": "Read sites and their records for the selected account.",
+              "sites:write": "Change sites and their records for the selected account."
+            }
+          }
+        }
       },
       "portalSession": {
         "type": "apiKey",
@@ -4390,15 +4459,20 @@
         "properties": {
           "partial": {
             "type": "boolean",
-            "description": "Keep fields that are not provided."
+            "description": "Keep unspecified values when updating. For unique-key upserts with partial omitted or false, omitted fields use their default or null and required fields must be provided or defaulted."
           },
           "records": {
             "type": "array",
             "minItems": 1,
             "maxItems": 100,
             "items": {
-              "$ref": "#/components/schemas/Record"
+              "type": "object",
+              "description": "Flat collection fields with optional id, or an object containing optional id and a fields object."
             }
+          },
+          "match_field": {
+            "type": "string",
+            "description": "Unique collection field supplied in each record. Omit record IDs when matching by this field."
           }
         }
       },

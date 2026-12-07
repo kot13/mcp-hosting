@@ -144,6 +144,9 @@ func (a *Authenticator) Authenticate(ctx context.Context, authorization string) 
 	if audience == "" {
 		audience = "management"
 	}
+	if err := ValidateCollectionToken(kind, cred.SiteID, scopes); err != nil {
+		return Principal{}, ErrUnauthenticated
+	}
 	return Principal{
 		ID:          cred.PrincipalID,
 		UserID:      cred.UserID,

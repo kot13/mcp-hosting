@@ -343,7 +343,7 @@ func (s *Server) loadPortalTab(r *http.Request, user identity.User, role securit
 	ctx := r.Context()
 	accountID := view.SelectedAccount.ID
 	switch view.Tab {
-	case "sites":
+	case "sites", "tokens":
 		principal := security.Principal{
 			ID: "usr:" + user.ID, UserID: user.ID, AccountID: accountID,
 			Role: role, Kind: "user", Audience: "portal",
@@ -356,7 +356,9 @@ func (s *Server) loadPortalTab(r *http.Request, user identity.User, role securit
 		for _, site := range sites {
 			view.Sites = append(view.Sites, s.toSiteDTO(site))
 		}
-	case "tokens":
+		if view.Tab == "sites" {
+			return nil
+		}
 		tokens, err := s.deps.Identity.Tokens(ctx, user.ID)
 		if err != nil {
 			return err
@@ -451,7 +453,13 @@ func (s *Server) handlePortalCreateToken(w http.ResponseWriter, r *http.Request)
 		scopes = []string{"sites:read"}
 	}
 	kind := r.PostFormValue("kind")
-	plaintext, _, err := s.deps.Identity.IssueToken(r.Context(), user.ID, accountID, kind, scopes, 0)
+	var plaintext string
+	var err error
+	if kind == "collection_sync" {
+		plaintext, _, err = s.deps.Identity.IssueCollectionToken(r.Context(), user.ID, accountID, r.PostFormValue("site_id"))
+	} else {
+		plaintext, _, err = s.deps.Identity.IssueToken(r.Context(), user.ID, accountID, kind, scopes, 0)
+	}
 	if err != nil {
 		s.renderPage(w, http.StatusBadRequest, "Ошибка", user,
 			template.HTML(`<p class="error">`+template.HTMLEscapeString(err.Error())+`</p><p><a href="`+

@@ -104,6 +104,22 @@ func TestA004_01_InitializeAndDiscovery(t *testing.T) {
 		t.Fatalf("bundle schema resource content = %+v", read.Contents)
 	}
 
+	openAPI, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: "platform://openapi/management-v1"})
+	if err != nil || len(openAPI.Contents) != 1 {
+		t.Fatalf("read management OpenAPI resource: %v", err)
+	}
+	var document struct {
+		Version string                                `json:"openapi"`
+		Paths   map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal([]byte(openAPI.Contents[0].Text), &document); err != nil {
+		t.Fatalf("management OpenAPI content is invalid JSON: %v", err)
+	}
+	records := "/management/v1/sites/{site_id}/collections/{collection}/records"
+	if document.Version != "3.1.0" || document.Paths[records]["get"] == nil || document.Paths[records+":upsert"]["post"] == nil {
+		t.Fatal("management OpenAPI resource is missing collection record operations")
+	}
+
 	// A tool call returns structured content.
 	payload := callToolOK(t, session, "get_capabilities", map[string]any{})
 	if payload["total"] == nil || payload["items"] == nil {

@@ -95,10 +95,6 @@ func (s *Server) handleSetPrimaryDomain(w http.ResponseWriter, r *http.Request) 
 		s.writeError(w, r, domainError(err))
 		return
 	}
-	// Canonical URLs and sitemap must follow the new primary domain.
-	if seoErr := s.deps.Deployments.RegenerateSEO(r.Context(), siteID); seoErr != nil {
-		s.deps.Logger.Warn("seo_regeneration_failed", "site_id", siteID, "error", seoErr.Error())
-	}
 	s.writeJSON(w, r, http.StatusOK, map[string]any{"domain": domainDTO(record)})
 }
 

@@ -101,7 +101,7 @@ curl -H "Host: demo.localhost" http://127.0.0.1:8080/
   `Host: localhost`/`127.0.0.1`), сайты — `http://<slug>.localhost:8080`,
   Account Portal — `http://localhost:8080/portal`.
 - MCP: endpoint `http://localhost:8080/mcp` (OAuth обязателен), либо stdio-bridge
-  `./bin/hosting mcp serve --api http://127.0.0.1:8080` с `HOSTING_API_TOKEN`.
+  `./bin/hosting mcp serve --api http://127.0.0.1:8080` с OAuth access token в `HOSTING_API_TOKEN`.
 - TLS в локальном профиле выключен (`TLS_ENABLE=0`, `PUBLIC_SCHEME=http`);
   остальные переменные — [docs/reference.md](./docs/reference.md#конфигурация).
 - Сброс окружения: остановить сервер и удалить `data/`.

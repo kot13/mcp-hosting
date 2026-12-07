@@ -159,6 +159,8 @@ func mapError(err error) *APIError {
 		return newAPIError(http.StatusConflict, CodeInvalidState, "operation is not allowed in the current state")
 	case errors.Is(err, deploy.ErrChecksumMismatch):
 		return newAPIError(http.StatusConflict, CodeChecksumMismatch, "uploaded bytes do not match the requested size and SHA-256")
+	case errors.Is(err, deploy.ErrMissingExpectedActive):
+		return errValidation("expected_active_deployment_id", "is required when the site has an active release")
 	case errors.Is(err, deploy.ErrStaleActive):
 		return newAPIError(http.StatusConflict, CodeStaleActive, "active deployment changed; refresh and retry")
 	case errors.Is(err, deploy.ErrIntegrity):

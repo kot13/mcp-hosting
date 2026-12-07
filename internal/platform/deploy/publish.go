@@ -224,6 +224,8 @@ func (s *Service) bundleDeclarations(dep model.Deployment) ([]byte, []byte, erro
 // RegenerateSEO re-runs SEO processing for the active release (for example
 // after the primary domain changed). Failures are logged, not fatal.
 func (s *Service) RegenerateSEO(ctx context.Context, siteID string) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	if s.cfg.SEO == nil {
 		return nil
 	}
@@ -261,6 +263,9 @@ func (s *Service) Rollback(ctx context.Context, actor security.Principal, siteID
 	dep, err := s.store.GetDeployment(ctx, siteID, deploymentID)
 	if err != nil {
 		return model.Deployment{}, model.Site{}, s.mapStoreError(err)
+	}
+	if site.ActiveDeploymentID != "" && strings.TrimSpace(expectedActive) == "" {
+		return model.Deployment{}, model.Site{}, ErrMissingExpectedActive
 	}
 	if replay, err := s.idempotentReplay(ctx, site.ID, idem); err != nil {
 		return model.Deployment{}, model.Site{}, err

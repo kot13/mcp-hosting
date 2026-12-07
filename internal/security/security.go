@@ -23,6 +23,10 @@ const (
 	ScopeSitesRead Scope = "sites:read"
 	// ScopeSitesWrite allows creating and updating sites of the principal's account.
 	ScopeSitesWrite Scope = "sites:write"
+	// ScopeCollectionsRead allows reading records through the management REST API.
+	ScopeCollectionsRead Scope = "collections:read"
+	// ScopeCollectionsWrite allows batch upsert through the management REST API.
+	ScopeCollectionsWrite Scope = "collections:write"
 	// ScopeTokensWrite allows issuing and revoking credentials (admin only).
 	ScopeTokensWrite Scope = "tokens:write"
 	// ScopeAccountsWrite allows creating accounts (admin only).
@@ -35,6 +39,8 @@ var AllScopes = []Scope{
 	ScopeAdmin,
 	ScopeSitesRead,
 	ScopeSitesWrite,
+	ScopeCollectionsRead,
+	ScopeCollectionsWrite,
 	ScopeTokensWrite,
 	ScopeAccountsWrite,
 }
@@ -179,9 +185,9 @@ func (r Role) Rank() int {
 func (r Role) Allows(scope Scope) bool {
 	required := RoleViewer
 	switch scope {
-	case ScopeSitesRead:
+	case ScopeSitesRead, ScopeCollectionsRead:
 		required = RoleViewer
-	case ScopeSitesWrite:
+	case ScopeSitesWrite, ScopeCollectionsWrite:
 		required = RoleMember
 	case ScopeTokensWrite, ScopeAccountsWrite:
 		required = RoleAdmin
@@ -277,6 +283,22 @@ func ValidateScopesForAccount(accountKind string, scopes ScopeSet) error {
 	for _, scope := range adminScopes {
 		if scopes.Granted(scope) {
 			return fmt.Errorf("%w: scope %q requires the installation admin account", ErrForbidden, scope)
+		}
+	}
+	return nil
+}
+
+// ValidateCollectionToken requires record-only scopes on a site-bound service token.
+func ValidateCollectionToken(kind, siteID string, scopes ScopeSet) error {
+	if !scopes.Granted(ScopeCollectionsRead) && !scopes.Granted(ScopeCollectionsWrite) {
+		return nil
+	}
+	if kind != "service" || siteID == "" {
+		return fmt.Errorf("%w: collection scopes require a site-bound service token", ErrForbidden)
+	}
+	for scope := range scopes {
+		if scope != ScopeCollectionsRead && scope != ScopeCollectionsWrite {
+			return fmt.Errorf("%w: collection scopes cannot be combined with broader scopes", ErrForbidden)
 		}
 	}
 	return nil

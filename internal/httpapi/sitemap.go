@@ -31,7 +31,7 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 	if preview || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		return false
 	}
-	if len(release.RoutesJSON) == 0 || !release.Manifest.SitemapEnabled() {
+	if len(release.RoutesJSON) == 0 || !release.Manifest.DynamicSitemapAllowed() {
 		return false
 	}
 	if state := stateFrom(r.Context()); state != nil {
@@ -69,6 +69,16 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 		return true
 	}
 	if site == nil {
+		return false
+	}
+	hasEntries := false
+	for _, route := range site.routesDoc.Routes {
+		if route.Sitemap != nil && (route.Sitemap.Enabled || route.Sitemap.IsObject) {
+			hasEntries = true
+			break
+		}
+	}
+	if !hasEntries {
 		return false
 	}
 	limits := s.dynamicLimits()
@@ -153,11 +163,13 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 	// Static pages and literal routes are part of the same document: dropping
 	// them would replace a complete sitemap with a partial one (FR-276). They
 	// are charged against the same budget before the document is built.
-	staticURLs, staticErr := s.readStaticSitemap(release, limits.SitemapMaxBytes)
+	staticURLs, staticErr := s.readStaticSitemap(release, baseURL, s.deps.Config.SiteURL(hostInfoFrom(ctx).Slug), limits.SitemapMaxBytes)
 	if staticErr != nil {
 		fail(staticErr)
 		return true
 	}
+	// Entries owned by dynamic routes must come from the live public snapshot.
+	staticURLs = filterStaticSitemapURLs(staticURLs, site)
 	literal := literalSitemapURLs(baseURL, &compatible)
 	body, err := mergeSitemap(ctx, baseURL, staticURLs, dynamicURLs, literal, sitemapOutput{
 		maxBytes: limits.SitemapMaxBytes, maxURLs: limits.SitemapMaxURLs, lastModified: lastModified,
@@ -168,6 +180,31 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 	}
 
 	urlCount = len(literal) + len(dynamicURLs) + len(staticURLs)
+	writeSitemapResponse(w, r, body)
+	return true
+}
+
+func (s *Server) serveGeneratedSitemap(w http.ResponseWriter, r *http.Request, release *deploy.Release) {
+	limits := s.dynamicLimits()
+	baseURL := s.siteBaseURL(release, r)
+	locations, _, err := readSitemapFile(release.OverlayDir, int64(limits.SitemapMaxBytes))
+	if err == nil {
+		body, buildErr := mergeSitemap(r.Context(), baseURL, rebaseSitemapURLs(locations, baseURL, ""), nil, nil,
+			sitemapOutput{maxBytes: limits.SitemapMaxBytes, maxURLs: limits.SitemapMaxURLs})
+		if buildErr == nil {
+			writeSitemapResponse(w, r, body)
+			return
+		}
+		err = buildErr
+	}
+	logDynamicFailure(s.deps.Logger, dynamicFailure{
+		Event: eventSitemapFailed, RequestID: requestIDFrom(r.Context()),
+		SiteID: release.SiteID, ReleaseID: release.DeploymentID, Error: err, StatusClass: "5xx",
+	})
+	s.writeDynamicError(w, r, http.StatusServiceUnavailable, false)
+}
+
+func writeSitemapResponse(w http.ResponseWriter, r *http.Request, body []byte) {
 	header := w.Header()
 	header.Set("Content-Type", "application/xml; charset=utf-8")
 	header.Set("X-Content-Type-Options", "nosniff")
@@ -177,42 +214,90 @@ func (s *Server) serveDynamicSitemap(w http.ResponseWriter, r *http.Request, rel
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(body)
 	}
-	return true
 }
 
-// readStaticSitemap extracts locations from the release's bounded XML inputs.
-func (s *Server) readStaticSitemap(release *deploy.Release, maxBytes int) ([]string, error) {
-	limit := int64(maxBytes)
-	// Both roots contribute: the SEO overlay holds the derived document, and the
-	// bundle's own public/sitemap.xml is preserved when it is not derived. The
-	// overlay used to win outright, silently dropping the bundled entries.
-	var bodies []string
-	for _, root := range []string{release.OverlayDir, release.PublicDir} {
-		if root == "" {
-			continue
-		}
-		path := filepath.Join(root, "sitemap.xml")
-		file, err := os.Open(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			// An unreadable document is not "absent": dropping it would serve a
-			// partial sitemap with 200 (review P2).
-			return nil, err
-		}
-		body, readErr := io.ReadAll(io.LimitReader(file, limit+1))
-		_ = file.Close()
-		if readErr != nil {
-			return nil, readErr
-		}
-		if int64(len(body)) > limit {
-			return nil, resolver.ErrSitemapLimitExceeded
-		}
-		limit -= int64(len(body))
-		bodies = append(bodies, string(body))
+// readStaticSitemap merges generated and authored entries on the current origin.
+func (s *Server) readStaticSitemap(release *deploy.Release, baseURL, slugURL string, maxBytes int) ([]string, error) {
+	derived, size, err := readSitemapFile(release.OverlayDir, int64(maxBytes))
+	if err != nil {
+		return nil, err
 	}
-	return sitemapLocations(bodies)
+	authored, _, err := readSitemapFile(release.PublicDir, int64(maxBytes)-size)
+	if err != nil {
+		return nil, err
+	}
+	if slugURL == "" {
+		slugURL = baseURL
+	}
+	return append(rebaseSitemapURLs(derived, baseURL, ""), rebaseSitemapURLs(authored, baseURL, slugURL)...), nil
+}
+
+func readSitemapFile(root string, limit int64) ([]string, int64, error) {
+	if root == "" {
+		return nil, 0, nil
+	}
+	file, err := os.Open(filepath.Join(root, "sitemap.xml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	defer file.Close()
+	body, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, 0, err
+	}
+	size := int64(len(body))
+	if size > limit {
+		return nil, 0, resolver.ErrSitemapLimitExceeded
+	}
+	locations, err := sitemapLocations([]string{string(body)})
+	return locations, size, err
+}
+
+// rebaseSitemapURLs accepts every host in the platform-generated overlay. For
+// authored entries it only accepts the current origin or this site's slug host.
+func rebaseSitemapURLs(locations []string, baseURL, authoredSlugURL string) []string {
+	base, err := url.Parse(baseURL)
+	if err != nil || base.Host == "" {
+		return nil
+	}
+	slug, err := url.Parse(authoredSlugURL)
+	if err != nil {
+		return nil
+	}
+	filtered := locations[:0]
+	for _, loc := range locations {
+		u, err := url.Parse(loc)
+		if err != nil || u.Host == "" || u.User != nil {
+			continue
+		}
+		if authoredSlugURL != "" && u.Hostname() != base.Hostname() && u.Hostname() != slug.Hostname() {
+			continue
+		}
+		u.Scheme, u.Host = base.Scheme, base.Host
+		filtered = append(filtered, u.String())
+	}
+	return filtered
+}
+
+func filterStaticSitemapURLs(locations []string, site *dynamicSite) []string {
+	filtered := locations[:0]
+	for _, loc := range locations {
+		u, err := url.Parse(loc)
+		if err != nil {
+			continue
+		}
+		route, _, matched := site.table.Match(u.Path)
+		if !matched && !strings.HasSuffix(u.Path, "/") {
+			route, _, matched = site.table.Match(u.Path + "/")
+		}
+		if !matched || route.Sitemap == nil {
+			filtered = append(filtered, loc)
+		}
+	}
+	return filtered
 }
 
 // sitemapLocations extracts the <loc> values of one or more sitemap documents.

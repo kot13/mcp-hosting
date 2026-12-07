@@ -1,11 +1,15 @@
 package tests
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // A002-04: publish is idempotent, concurrent CAS has at most one winner and
@@ -110,6 +114,23 @@ func TestA002_04_PublishRollbackAndCAS(t *testing.T) {
 	}
 	if stale.errorCode() != "invalid_state" {
 		t.Fatalf("stale publish code = %q", stale.errorCode())
+	}
+
+	rollbackPath := "/management/v1/sites/" + siteID + "/deployments/" + plain.ID + "/rollback"
+	withoutExpected := h.request(http.MethodPost, managementHost, rollbackPath, map[string]any{}, withToken(admin))
+	if withoutExpected.Status != http.StatusBadRequest || !strings.Contains(string(withoutExpected.Body), "expected_active_deployment_id") {
+		t.Fatalf("rollback without expected active release: %s", withoutExpected)
+	}
+	session := h.mcpConnect(t, admin)
+	rejected, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "rollback_deployment", Arguments: map[string]any{"site_id": siteID, "deployment_id": plain.ID},
+	})
+	if err != nil || !rejected.IsError || len(rejected.Content) == 0 {
+		t.Fatalf("MCP accepted rollback without an expectation: %v", err)
+	}
+	details, ok := rejected.Content[0].(*mcp.TextContent)
+	if !ok || !strings.Contains(details.Text, "expected_active_deployment_id") {
+		t.Fatalf("missing field is absent from MCP error: %+v", rejected.Content)
 	}
 
 	// Rollback to the first release.

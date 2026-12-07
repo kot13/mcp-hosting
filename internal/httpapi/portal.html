@@ -224,7 +224,7 @@
         {{range .Tokens}}
         <tr>
           <th scope="row"><code>{{.Prefix}}…</code></th>
-          <td>{{.Kind}}</td>
+          <td>{{.Kind}}{{if .SiteID}} <code>{{.SiteID}}</code>{{end}}</td>
           <td>{{range .Scopes}}<code class="scope">{{.}}</code>{{end}}</td>
           <td>{{if .RevokedAt}}<span class="pill">Отозван</span>{{else}}{{.CreatedAt.Format "2006-01-02"}}{{end}}</td>
           {{if $.CanManage}}
@@ -262,6 +262,18 @@
       </fieldset>
       <button>Создать</button>
     </form>
+    {{if .Sites}}
+    <form method="post" action="/portal/tokens" class="row fields">
+      {{template "account-fields" .}}
+      <input type="hidden" name="kind" value="collection_sync">
+      <label class="field">Сайт для синхронизации коллекций
+        <select name="site_id" required>
+          {{range .Sites}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+        </select>
+      </label>
+      <button>Создать токен синхронизации</button>
+    </form>
+    {{end}}
   </div>
   {{end}}
 {{end}}

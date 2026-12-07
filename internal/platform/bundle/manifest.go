@@ -57,9 +57,9 @@ type SiteMeta struct {
 
 // Features declares desired behaviour. Stage 002 reports them as planned.
 type Features struct {
-	Analytics bool `json:"analytics,omitempty"`
-	SEO       bool `json:"seo,omitempty"`
-	Sitemap   bool `json:"sitemap,omitempty"`
+	Analytics bool  `json:"analytics,omitempty"`
+	SEO       bool  `json:"seo,omitempty"`
+	Sitemap   *bool `json:"sitemap,omitempty"`
 }
 
 // CleanURLsEnabled reports the effective clean_urls value (default true).
@@ -78,9 +78,10 @@ func (m Manifest) NotFoundPath() string {
 	return m.Routing.NotFound
 }
 
-// SitemapEnabled reports whether the release declares the sitemap feature.
-func (m Manifest) SitemapEnabled() bool {
-	return m.Features != nil && m.Features.Sitemap
+// DynamicSitemapAllowed lets explicit route declarations enable the sitemap
+// unless the manifest opts out.
+func (m Manifest) DynamicSitemapAllowed() bool {
+	return m.Features == nil || m.Features.Sitemap == nil || *m.Features.Sitemap
 }
 
 // ParseManifest strictly validates a manifest document. Errors are returned as
@@ -155,7 +156,7 @@ func ParseManifest(body []byte, maxBytes int64) (Manifest, []model.ValidationIss
 			issues = append(issues, model.ValidationIssue{Code: "capability_planned", Path: "manifest.json",
 				Message: "features.seo is accepted but SEO generation is implemented in stage 006", Severity: "warning"})
 		}
-		if manifest.Features.Sitemap {
+		if manifest.Features.Sitemap != nil && *manifest.Features.Sitemap {
 			issues = append(issues, model.ValidationIssue{Code: "capability_planned", Path: "manifest.json",
 				Message: "features.sitemap is accepted but sitemap generation is implemented in stage 006", Severity: "warning"})
 		}

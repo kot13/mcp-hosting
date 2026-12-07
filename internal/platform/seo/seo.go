@@ -22,13 +22,14 @@ import (
 
 // Report is the machine-readable SEO audit of a release.
 type Report struct {
-	Valid    bool         `json:"valid"`
-	Pages    []PageReport `json:"pages"`
-	Errors   int          `json:"errors"`
-	Warnings int          `json:"warnings"`
-	Sitemap  []string     `json:"sitemap"`
-	Robots   bool         `json:"robots"`
-	JSONLD   int          `json:"jsonld_blocks"`
+	DynamicLinksSkipped int          `json:"dynamic_links_skipped,omitempty"`
+	Valid               bool         `json:"valid"`
+	Pages               []PageReport `json:"pages"`
+	Errors              int          `json:"errors"`
+	Warnings            int          `json:"warnings"`
+	Sitemap             []string     `json:"sitemap"`
+	Robots              bool         `json:"robots"`
+	JSONLD              int          `json:"jsonld_blocks"`
 }
 
 // PageReport describes one HTML page.
@@ -105,11 +106,11 @@ func Process(publicDir, overlayDir string, manifest bundle.Manifest, publicURL s
 	}
 	report.JSONLD = jsonldBlocks
 	sitemap := renderSitemap(report, publicURL)
-	if writeDerived(filepath.Join(overlayDir, "sitemap.xml"), sitemap) {
+	if (len(report.Sitemap) > 0 || !HasAuthoredDiscoveryFile(publicDir, "sitemap.xml")) && writeDerived(filepath.Join(overlayDir, "sitemap.xml"), sitemap) {
 		report.Sitemap = sitemapRoutes(report)
 	}
-	robots := renderRobots(publicURL)
-	if writeDerived(filepath.Join(overlayDir, "robots.txt"), robots) {
+	robots := RenderRobots(publicURL)
+	if !HasAuthoredDiscoveryFile(publicDir, "robots.txt") && writeDerived(filepath.Join(overlayDir, "robots.txt"), robots) {
 		report.Robots = true
 	}
 	return report, nil
@@ -117,7 +118,7 @@ func Process(publicDir, overlayDir string, manifest bundle.Manifest, publicURL s
 
 // AuditEffective audits the served output: the overlay file wins over the
 // original when present.
-func AuditEffective(publicDir, overlayDir string) (Report, error) {
+func AuditEffective(publicDir, overlayDir string, dynamicLinkExists func(string) bool) (Report, error) {
 	files, err := htmlFiles(publicDir)
 	if err != nil {
 		return Report{}, err
@@ -146,7 +147,7 @@ func AuditEffective(publicDir, overlayDir string) (Report, error) {
 			return Report{}, readErr
 		}
 		route := routeFor(publicDir, file)
-		page := auditPage(file, route, body, all)
+		page := auditPage(file, route, body, all, dynamicLinkExists)
 		page.Path = route
 		if len(page.Errors) > 0 {
 			report.Valid = false
@@ -160,6 +161,10 @@ func AuditEffective(publicDir, overlayDir string) (Report, error) {
 	}
 	sort.Strings(report.Sitemap)
 	return report, nil
+}
+
+func HasAuthoredDiscoveryFile(publicDir, name string) bool {
+	return fileExists(filepath.Join(publicDir, name))
 }
 
 func fileExists(path string) bool {
@@ -187,7 +192,7 @@ func Audit(publicDir string) (Report, error) {
 			return Report{}, err
 		}
 		route := routeFor(publicDir, file)
-		page := auditPage(file, route, body, all)
+		page := auditPage(file, route, body, all, nil)
 		if len(page.Errors) > 0 {
 			report.Valid = false
 		}
@@ -204,7 +209,7 @@ func Audit(publicDir string) (Report, error) {
 
 // AuditDynamicPage checks the rendered public document from a sampled SSR URL.
 func AuditDynamicPage(route string, body []byte) (PageReport, int) {
-	page := auditPage(route, route, body, nil)
+	page := auditPage(route, route, body, nil, nil)
 	document, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
 		return page, 0
@@ -241,7 +246,7 @@ func AuditDynamicPage(route string, body []byte) (PageReport, int) {
 	return page, validBlocks
 }
 
-func auditPage(file, route string, body []byte, all map[string]bool) PageReport {
+func auditPage(file, route string, body []byte, all map[string]bool, dynamicLinkExists func(string) bool) PageReport {
 	page := PageReport{Path: file, Route: route, Indexable: true}
 	if strings.Contains(path.Base(route), "404") {
 		page.Indexable = false
@@ -271,7 +276,11 @@ func auditPage(file, route string, body []byte, all map[string]bool) PageReport 
 		page.Warnings = append(page.Warnings, "page looks like a JavaScript-only shell: indexed content may be empty")
 	}
 	for _, link := range internalLinks(document) {
-		if all != nil && !linkExists(link, all) {
+		target := link
+		if relative, err := url.Parse(link); err == nil {
+			target = (&url.URL{Path: route}).ResolveReference(relative).String()
+		}
+		if all != nil && !linkExists(target, all) && (dynamicLinkExists == nil || !dynamicLinkExists(target)) {
 			page.Errors = append(page.Errors, "broken internal link: "+link)
 		}
 	}
@@ -456,14 +465,21 @@ func writeDerived(path, content string) bool {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		return false
-	case bytes.Contains(existing, []byte(derivedMarker)):
+	case bytes.Contains(existing, []byte(derivedMarker)), bytes.HasPrefix(existing, []byte("User-agent: *\nAllow: /\n")) && filepath.Base(path) == "robots.txt":
 	default:
 		return false
 	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	file, err := os.CreateTemp(filepath.Dir(path), ".seo-*")
+	if err != nil {
 		return false
 	}
-	return true
+	defer os.Remove(file.Name())
+	_, writeErr := file.WriteString(content)
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		return false
+	}
+	return os.Rename(file.Name(), path) == nil
 }
 
 func renderSitemap(report Report, publicURL string) string {
@@ -484,8 +500,8 @@ func renderSitemap(report Report, publicURL string) string {
 	return builder.String()
 }
 
-func renderRobots(publicURL string) string {
-	return derivedMarker + "\n" + "User-agent: *\nAllow: /\nDisallow: /_api/\nDisallow: /_forms/\nDisallow: /_media/\nDisallow: /_platform/\nSitemap: " +
+func RenderRobots(publicURL string) string {
+	return "User-agent: *\nAllow: /\nDisallow: /_api/\nDisallow: /_forms/\nDisallow: /_media/\nDisallow: /_platform/\nSitemap: " +
 		strings.TrimSuffix(publicURL, "/") + "/sitemap.xml\n"
 }
 

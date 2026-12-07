@@ -39,7 +39,7 @@ func TestA004_04_ScopesAreEnforced(t *testing.T) {
 		{"prepare_deployment", map[string]any{"site_id": siteID, "size_bytes": 10, "sha256": strings.Repeat("a", 64)}},
 		{"validate_deployment", map[string]any{"site_id": siteID, "deployment_id": "dep_x"}},
 		{"publish_deployment", map[string]any{"site_id": siteID, "deployment_id": "dep_x"}},
-		{"rollback_deployment", map[string]any{"site_id": siteID, "deployment_id": "dep_x"}},
+		{"rollback_deployment", map[string]any{"site_id": siteID, "deployment_id": "dep_x", "expected_active_deployment_id": "dep_y"}},
 		{"plan_schema_change", map[string]any{"site_id": siteID, "expected_revision": 2, "schema": map[string]any{}}},
 		{"apply_schema_change", map[string]any{"site_id": siteID, "plan_id": "plan_x"}},
 		{"upsert_records", map[string]any{"site_id": siteID, "collection": "products", "records": []map[string]any{}}},

@@ -1,8 +1,11 @@
 package tests
 
 import (
+	"context"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -93,7 +96,7 @@ func TestA006_06_SEOProcessing(t *testing.T) {
 		}
 	}
 	robots := h.request(http.MethodGet, "seo-site.localhost", "/robots.txt", nil)
-	if robots.Status != http.StatusOK || !strings.Contains(string(robots.Body), "Sitemap: http://seo-site.localhost:8080/sitemap.xml") {
+	if robots.Status != http.StatusOK || strings.HasPrefix(string(robots.Body), "<!--") || !strings.Contains(string(robots.Body), "Sitemap: http://seo-site.localhost:8080/sitemap.xml") {
 		t.Fatalf("robots: %d %s", robots.Status, robots.Body)
 	}
 
@@ -141,9 +144,10 @@ func TestA006_07_PrimaryDomainUpdatesCanonical(t *testing.T) {
 	if !strings.Contains(string(verified.Body), `"status":"active"`) {
 		t.Fatalf("domain is not active: %s", verified)
 	}
-	if response := h.request(http.MethodPost, managementHost,
-		"/management/v1/sites/"+siteID+"/domains/shop.example.com/primary", nil, withToken(admin)); response.Status != http.StatusOK {
-		t.Fatalf("primary: %s", response)
+
+	robots := h.request(http.MethodGet, "shop.example.com", "/robots.txt", nil)
+	if robots.Status != http.StatusOK || !strings.Contains(string(robots.Body), "Sitemap: http://shop.example.com:8080/sitemap.xml") {
+		t.Fatalf("robots after domain verification: %s", robots)
 	}
 
 	sitemap := h.request(http.MethodGet, "shop.example.com", "/sitemap.xml", nil)
@@ -164,6 +168,21 @@ func TestA006_07_PrimaryDomainUpdatesCanonical(t *testing.T) {
 	}
 	if strings.Contains(string(sitemap.Body), "seo-domain.localhost") {
 		t.Fatalf("sitemap still mentions the retired slug host: %s", sitemap.Body)
+	}
+
+	// A persisted overlay from before activation must also use the verified host.
+	release, err := h.app.Deployments.ResolveActive(context.Background(), "seo-domain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := strings.ReplaceAll(string(sitemap.Body), "shop.example.com", "seo-domain.localhost")
+	if err := os.WriteFile(filepath.Join(release.OverlayDir, "sitemap.xml"), []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sitemap = h.request(http.MethodGet, "shop.example.com", "/sitemap.xml", nil)
+	if sitemap.Status != http.StatusOK || !strings.Contains(string(sitemap.Body), "http://shop.example.com:8080/about.html") ||
+		strings.Contains(string(sitemap.Body), "seo-domain.localhost") {
+		t.Fatalf("persisted sitemap did not follow the verified host: %s", sitemap)
 	}
 
 	// Preview is explicitly excluded from indexing.

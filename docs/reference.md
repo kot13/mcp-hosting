@@ -155,9 +155,58 @@ JSON
 ./bin/hosting media list    --site site_... --delete ...
 
 # 4. Публичное чтение на origin сайта
-curl -sS -H 'Host: bikes.localhost' 'http://localhost:8080/_api/v1/collections/products?sort=title'
+curl -sS -H 'Host: bikes.localhost' 'http://localhost:8080/_api/v1/collections/products?limit=20&offset=0&sort=title&fields=slug,title'
+curl -sS -H 'Host: bikes.localhost' 'http://localhost:8080/_api/v1/collections/products?limit=20&offset=20&sort=-title&fields=slug,title'
 curl -sS -H 'Host: bikes.localhost' 'http://localhost:8080/_api/v1/collections/products?slug=city-bike'
 ```
+
+Публичный список принимает `limit` (по умолчанию 20, максимум 100),
+`offset` (по умолчанию 0, максимум 10 000), `sort` (имя из
+`public_read.sortable`, с префиксом `-` для убывания) и `fields`
+(список имён через запятую из `public_read.fields`). Без `fields` ответ
+содержит все публичные поля. Максимумы задаются конфигурацией сервера.
+Остальные параметры — фильтры на равенство из `public_read.filterable`.
+К каждому запросу применяется предикат `public_read.where`. Ошибка
+`400 validation_failed` указывает параметр в `error.details.field`.
+
+Для схемы каталога «Осетрович» подходит запрос
+`GET /_api/v1/collections/products?limit=100&offset=0&sort=sort_order&fields=url_key,title`.
+Следующую страницу запрашивают с `offset=100`.
+
+### Сервисная синхронизация коллекций
+
+Администратор аккаунта создаёт токен в разделе «Токены» портала, выбрав
+сайт в форме синхронизации коллекций. Планировщик передаёт токен в
+`Authorization: Bearer …` на management origin. `collections:read` разрешает
+`GET /management/v1/sites/{site_id}/collections/{collection}/records` и чтение
+одной записи. `collections:write` разрешает `POST` на тот же путь с суффиксом
+`:upsert`. Отзыв конкретного токена в портале сразу прекращает доступ.
+Оператор может выдать такой токен командой
+`hosting token create --account <account-id> --site <site-id> --scope collections:read,collections:write`
+и отозвать его через `hosting token revoke --id <token-id>`.
+
+В REST-запросе на `records:upsert` и в аргументах MCP-инструмента
+`upsert_records` можно задать `match_field`. MCP также требует `site_id`,
+`collection` и OAuth с правами на управление сайтом.
+
+```json
+{
+  "match_field": "source_id",
+  "partial": true,
+  "records": [
+    {"source_id": "trout-42", "active": false}
+  ]
+}
+```
+
+Поле сопоставления должно иметь `unique: true` в схеме. Каждая запись
+передаёт ненулевое значение этого поля и опускает `id`. Уже существующая
+запись сохраняет свой `id`, новая проходит обычную проверку обязательных полей.
+Значения ключа внутри пакета должны быть различны. С `partial: true`
+пропущенные поля существующей записи сохраняются. При полном обновлении
+по ключу пропущенные поля получают значение по умолчанию или `null`.
+Весь пакет до 100 записей применяется атомарно. Чтобы выключить товар из
+публичных выдач, предикат коллекции должен включать `"active": true`.
 
 Правила, которые обеспечивает платформа: доступ закрыт по умолчанию; проекция/
 фильтры/сортировка только из allowlist; скрытая запись и отсутствующая неотличимы
@@ -279,7 +328,7 @@ Endpoint `POST /mcp`, Streamable HTTP. OAuth 2.1 + PKCE. Подключение:
 
 Access token живёт 1 час с audience `/mcp`; PAT/сервисные токены — для CLI/CI.
 
-stdio bridge: `hosting mcp serve --api http://localhost:8080` (токен из env).
+stdio bridge: `hosting mcp serve --api http://localhost:8080` (OAuth access token в `HOSTING_API_TOKEN`).
 
 Tools (23): `get_capabilities`, `get_development_contract`, `create_site`,
 `list_sites`, `get_site`, `update_site`, `prepare_deployment`, `validate_deployment`,

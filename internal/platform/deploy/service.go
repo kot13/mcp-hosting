@@ -33,18 +33,19 @@ import (
 // Service errors. HTTP adapters map them to stable codes; they never carry file
 // contents or credentials.
 var (
-	ErrNotFound         = errors.New("deploy: not found")
-	ErrInvalidState     = errors.New("deploy: invalid state")
-	ErrChecksumMismatch = errors.New("deploy: checksum mismatch")
-	ErrTooLarge         = errors.New("deploy: upload is too large")
-	ErrUploadExpired    = errors.New("deploy: upload credential expired")
-	ErrStaleActive      = errors.New("deploy: expected active deployment differs")
-	ErrUnavailable      = errors.New("deploy: insufficient storage")
-	ErrBusy             = errors.New("deploy: too many concurrent uploads")
-	ErrNotPublished     = errors.New("deploy: site has no active deployment")
-	ErrPreviewInvalid   = errors.New("deploy: invalid preview token")
-	ErrIntegrity        = errors.New("deploy: release integrity check failed")
-	ErrInvalidRequest   = errors.New("deploy: invalid request")
+	ErrNotFound              = errors.New("deploy: not found")
+	ErrInvalidState          = errors.New("deploy: invalid state")
+	ErrChecksumMismatch      = errors.New("deploy: checksum mismatch")
+	ErrTooLarge              = errors.New("deploy: upload is too large")
+	ErrUploadExpired         = errors.New("deploy: upload credential expired")
+	ErrMissingExpectedActive = errors.New("deploy: expected_active_deployment_id is required")
+	ErrStaleActive           = errors.New("deploy: expected active deployment differs")
+	ErrUnavailable           = errors.New("deploy: insufficient storage")
+	ErrBusy                  = errors.New("deploy: too many concurrent uploads")
+	ErrNotPublished          = errors.New("deploy: site has no active deployment")
+	ErrPreviewInvalid        = errors.New("deploy: invalid preview token")
+	ErrIntegrity             = errors.New("deploy: release integrity check failed")
+	ErrInvalidRequest        = errors.New("deploy: invalid request")
 	// ErrDynamicUnavailable is returned when a dynamic release is published or
 	// rolled back while the dynamic_pages capability is not wired.
 	ErrDynamicUnavailable = errors.New("deploy: dynamic_pages is not available")

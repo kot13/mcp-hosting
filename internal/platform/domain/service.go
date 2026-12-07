@@ -127,7 +127,8 @@ type Config struct {
 	ChallengePrefix string
 	// Addresses are the public IPs of this installation. When set, a custom
 	// domain must resolve to one of them before it can become active.
-	Addresses []string
+	Addresses         []string
+	OnCanonicalChange func(context.Context, string)
 }
 
 // Service implements domain management and host resolution.
@@ -334,6 +335,7 @@ func (s *Service) promote(ctx context.Context, record DomainRecord) (DomainRecor
 	}
 	record.Status = StatusActive
 	record.LastError = ""
+	s.canonicalChanged(ctx, record.SiteID)
 	return record, nil
 }
 
@@ -398,7 +400,13 @@ func (s *Service) Remove(ctx context.Context, actor security.Principal, siteID, 
 			}
 		}
 	}
-	return s.cfg.Store.DeleteDomain(ctx, record.ID)
+	if err := s.cfg.Store.DeleteDomain(ctx, record.ID); err != nil {
+		return err
+	}
+	if record.Status == StatusActive {
+		s.canonicalChanged(ctx, siteID)
+	}
+	return nil
 }
 
 // SetPrimary marks a verified/active domain as primary for canonical URLs.
@@ -421,7 +429,14 @@ func (s *Service) SetPrimary(ctx context.Context, actor security.Principal, site
 		return DomainRecord{}, err
 	}
 	record.IsPrimary = true
+	s.canonicalChanged(ctx, siteID)
 	return record, nil
+}
+
+func (s *Service) canonicalChanged(ctx context.Context, siteID string) {
+	if s.cfg.OnCanonicalChange != nil {
+		s.cfg.OnCanonicalChange(ctx, siteID)
+	}
 }
 
 // ResolveSite maps an active custom hostname to a site.

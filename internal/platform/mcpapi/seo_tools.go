@@ -5,12 +5,19 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcp-hosting/internal/platform/deploy"
+	"mcp-hosting/internal/platform/model"
 	"mcp-hosting/internal/platform/seo"
 	"mcp-hosting/internal/security"
 )
 
 type auditSEOInput struct {
 	SiteID string `json:"site_id" jsonschema:"site identifier"`
+}
+
+// SetSEOAuditor connects the public route evaluator before serving requests.
+func (s *Service) SetSEOAuditor(audit func(context.Context, model.Site, *deploy.Release) (seo.Report, error)) {
+	s.auditSEO = audit
 }
 
 func (s *Service) registerSEOTools(server *mcp.Server, principal security.Principal) {
@@ -30,7 +37,11 @@ func (s *Service) registerSEOTools(server *mcp.Server, principal security.Princi
 		if err != nil {
 			return nil, newError("not_found", "site is not published")
 		}
-		report, err := seo.AuditEffective(release.PublicDir, release.OverlayDir)
+		audit := s.auditSEO
+		if audit == nil {
+			return nil, newError("capability_unavailable", "SEO audit is unavailable")
+		}
+		report, err := audit(ctx, site, release)
 		if err != nil {
 			return nil, err
 		}

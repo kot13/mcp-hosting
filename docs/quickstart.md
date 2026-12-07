@@ -15,14 +15,17 @@ runbooks по эксплуатации — в [runbooks/](runbooks/).
 `hosting-server` и `hosting` плюс каталог данных.
 
 ```bash
-# Скачать релиз (пример v0.1.7, amd64)
-VERSION=0.1.7; ARCH=amd64
-curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
-  "https://github.com/<owner>/<repo>/releases/download/v${VERSION}/mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz"
-sha256sum -c "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz.sha256"
+VERSION=0.2.3
+ARCH=amd64  # или arm64
+BUNDLE="mcp-hosting-${VERSION}-linux-${ARCH}"
+DOWNLOAD="https://github.com/kot13/mcp-hosting/releases/download/v${VERSION}"
+curl -fLO "$DOWNLOAD/$BUNDLE.tar.gz"
+curl -fLO "$DOWNLOAD/$BUNDLE.tar.gz.sha256"
+sha256sum -c "$BUNDLE.tar.gz.sha256"
+tar -xzf "$BUNDLE.tar.gz"
 
-sudo install -m 0755 <extracted>/bin/hosting-server /usr/local/bin/hosting-server
-sudo install -m 0755 <extracted>/bin/hosting           /usr/local/bin/hosting
+sudo install -m 0755 "$BUNDLE/bin/hosting-server" /usr/local/bin/hosting-server
+sudo install -m 0755 "$BUNDLE/bin/hosting" /usr/local/bin/hosting
 
 export DATA_DIR=/var/lib/mcp-hosting HTTP_ADDR=127.0.0.1:8080
 hosting init --data-dir "$DATA_DIR"
@@ -92,7 +95,7 @@ curl -H "Host: demo.localhost" http://127.0.0.1:8080/
   отклоняется, это default deny); сайты — `http://<slug>.localhost:8080`
   (в URLs релиза порт — из `PUBLIC_PORT`); портал — `http://localhost:8080/portal`.
 - MCP: `http://localhost:8080/mcp` (OAuth 2.1 обязателен) или stdio-bridge
-  `./bin/hosting mcp serve --api http://127.0.0.1:8080` с `HOSTING_API_TOKEN`.
+  `./bin/hosting mcp serve --api http://127.0.0.1:8080` с OAuth access token в `HOSTING_API_TOKEN`.
 - Локальный профиль: `TLS_ENABLE=0`, `PUBLIC_SCHEME=http`; остальные
   переменные — [reference: конфигурация](reference.md#конфигурация).
 - Сброс: остановить `hosting-server` и удалить `data/`.

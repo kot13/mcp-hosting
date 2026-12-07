@@ -40,7 +40,7 @@ const dynamicHelperSchema = `{"schema_version":1,"collections":[
 ]}`
 
 const dynamicHelperRoutes = `{"schema_version":1,"template_engine":"go-html-v1","routes":[
- {"name":"home","path":"/","template":"pages/home.html"},
+ {"name":"home","path":"/","template":"pages/home.html","sitemap":true},
  {"name":"catalog","path":"/catalog/","template":"pages/catalog.html","sitemap":true,
   "query_parameters":{"page":{"type":"integer","min":1,"default":1},"ref":{"type":"string","max_length":200}},
   "queries":{"products":{"collection":"products","mode":"many","fields":["id","slug","title","image"],"sort":"title",
@@ -74,10 +74,10 @@ func dynamicHelperBundle(t *testing.T, sitemap bool) []byte {
 	writer := zip.NewWriter(&buf)
 	for name, body := range map[string]string{
 		"manifest.json":           manifest,
-		"public/404.html":         `<!doctype html><title>404</title>`,
+		"public/404.html":         `<!doctype html><title>404</title><a href="/catalog/">Catalog</a><a href="/products/missing/">Missing</a>`,
 		"public/about/index.html": `<!doctype html><title>About</title>`,
 		// A bundle may ship its own sitemap; a dynamic release must still merge.
-		"public/sitemap.xml":           `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>http://helpers.localhost:8080/only-this/</loc></url></urlset>`,
+		"public/sitemap.xml":           `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>http://helpers.localhost:8080/only-this/</loc></url><url><loc>http://helpers.localhost:8080/products/hidden/</loc></url></urlset>`,
 		"backend/collections.json":     dynamicHelperSchema,
 		"backend/routes.json":          dynamicHelperRoutes,
 		"templates/pages/home.html":    `<!doctype html><html lang="{{ .site.language }}"><head><title>Home</title></head><body><h1>Home</h1></body></html>`,
@@ -580,4 +580,33 @@ func TestSEOReportSamplesRenderedDynamicPage(t *testing.T) {
 		}
 	}
 	t.Fatalf("no valid rendered product audit: %s", response)
+}
+
+func TestDynamicSEOUsesRouteDeclarations(t *testing.T) {
+	setup := setupDynamicSite(t, false)
+	response := setup.h.publicGet(setup.slug, "/sitemap.xml")
+	if strings.Contains(string(response.Body), "/products/hidden/") {
+		t.Errorf("sitemap includes a stale dynamic record: %s", response)
+	}
+	for _, path := range []string{"http://helpers.localhost:8080/</loc>", "/catalog/", "/products/bike/"} {
+		if response.Status != http.StatusOK || !strings.Contains(string(response.Body), path) {
+			t.Errorf("sitemap misses %s: %s", path, response)
+		}
+	}
+	response = setup.h.request(http.MethodGet, managementHost, "/management/v1/sites/"+setup.siteID+"/seo", nil, withToken(setup.admin))
+	if response.Status != http.StatusOK {
+		t.Fatalf("unexpected SEO response: %s", response)
+	}
+	session := setup.h.mcpConnect(t, setup.admin)
+	report := callToolOK(t, session, "audit_seo", map[string]any{"site_id": setup.siteID})
+	mcpBody, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{string(response.Body), string(mcpBody)} {
+		if strings.Contains(body, "broken internal link: /catalog/") ||
+			!strings.Contains(body, "broken internal link: /products/missing/") {
+			t.Errorf("unexpected SEO report: %s", body)
+		}
+	}
 }

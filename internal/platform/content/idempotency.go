@@ -23,9 +23,9 @@ type IdempotencyStore interface {
 // UpsertRecordsIdempotent performs UpsertRecords with a durable idempotency
 // record. An empty key means no replay protection.
 func (s *Service) UpsertRecordsIdempotent(ctx context.Context, siteID, collection, principalID, key, requestHash string,
-	records []UpsertRecord, partial bool) ([]sitedb.Record, bool, error) {
+	records []UpsertRecord, partial bool, matchField string) ([]sitedb.Record, bool, error) {
 	if key == "" || s.idempotency == nil {
-		out, err := s.UpsertRecords(ctx, siteID, collection, records, partial)
+		out, err := s.upsertRecords(ctx, siteID, collection, records, partial, matchField)
 		return out, false, err
 	}
 	operation := "content.records.upsert:" + collection
@@ -38,7 +38,7 @@ func (s *Service) UpsertRecordsIdempotent(ctx context.Context, siteID, collectio
 		return nil, false, err
 	}
 
-	out, err := s.UpsertRecords(ctx, siteID, collection, records, partial)
+	out, err := s.upsertRecords(ctx, siteID, collection, records, partial, matchField)
 	if err != nil {
 		return nil, false, err
 	}

@@ -95,6 +95,10 @@ func toAPIError(err error, requestID string) apiError {
 		base.Code = "checksum_mismatch"
 		base.Message = "uploaded bytes do not match the requested size and SHA-256"
 		base.Details = map[string]any{"hint": "recompute SHA-256 of the ZIP and prepare again"}
+	case errors.Is(err, deploy.ErrMissingExpectedActive):
+		base.Code = "validation_failed"
+		base.Message = "expected_active_deployment_id is required"
+		base.Details = map[string]any{"field": "expected_active_deployment_id"}
 	case errors.Is(err, deploy.ErrStaleActive):
 		base.Code = "stale_active_deployment"
 		base.Message = "the active deployment changed; re-read the site and retry"

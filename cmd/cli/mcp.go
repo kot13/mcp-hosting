@@ -19,7 +19,7 @@ import (
 func (e *env) cmdMCPServe(args []string) int {
 	flags := newFlagSet("mcp serve", e.stderr)
 	apiURL := flags.String("api", envOr(e.getenv, "HOSTING_API_URL", "http://127.0.0.1:8080"), "management API URL")
-	token := flags.String("token", envOr(e.getenv, "HOSTING_API_TOKEN", ""), "management token (prefer HOSTING_API_TOKEN)")
+	token := flags.String("token", envOr(e.getenv, "HOSTING_API_TOKEN", ""), "MCP OAuth access token (prefer HOSTING_API_TOKEN)")
 	if err := parseFlexible(flags, args); err != nil {
 		return 2
 	}

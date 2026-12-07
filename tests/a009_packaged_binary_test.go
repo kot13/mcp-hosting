@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,11 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"mcp-hosting/internal/platform/app"
+	"mcp-hosting/internal/platform/config"
+	"mcp-hosting/internal/platform/identity"
+	"mcp-hosting/internal/security"
 )
 
 // TestA009PackagedBinaryServesKnowledgeAfterRestart is intentionally gated: it
@@ -43,6 +49,7 @@ func TestA009PackagedBinaryServesKnowledgeAfterRestart(t *testing.T) {
 	operatorAddr := reserveTCPAddress(t)
 	_, publicPort, _ := net.SplitHostPort(httpAddr)
 	dataDir := filepath.Join(runDir, "data")
+	endpoint := "http://" + httpAddr
 	environment := append(os.Environ(),
 		"DATA_DIR="+dataDir,
 		"HTTP_ADDR="+httpAddr,
@@ -52,6 +59,8 @@ func TestA009PackagedBinaryServesKnowledgeAfterRestart(t *testing.T) {
 		"PUBLIC_SCHEME=http",
 		"PUBLIC_PORT="+publicPort,
 		"TLS_ENABLE=false",
+		"OAUTH_ISSUER="+endpoint,
+		"OAUTH_RESOURCE="+endpoint+"/mcp",
 		"LOG_LEVEL=error",
 	)
 
@@ -66,15 +75,82 @@ func TestA009PackagedBinaryServesKnowledgeAfterRestart(t *testing.T) {
 		Token string `json:"token"`
 	}
 	if err := json.Unmarshal(output, &credentials); err != nil || credentials.Token == "" {
-		t.Fatalf("decode bootstrap output: %v, output=%s", err, output)
+		t.Fatalf("decode bootstrap output: %v", err)
 	}
 
-	endpoint := "http://" + httpAddr
+	authorization := packagedAuthorization(t, dataDir, endpoint)
+	var accessToken string
 	for restart := 0; restart < 2; restart++ {
 		process, logPath := startPackagedServer(t, serverBin, runDir, environment)
 		waitForPackagedReady(t, endpoint, process, logPath)
-		readAllPackagedKnowledge(t, endpoint+"/mcp", credentials.Token)
+		if restart == 0 {
+			client := &http.Client{Timeout: 5 * time.Second, Transport: mcpAuthTransport{token: credentials.Token}}
+			rejected, err := client.Post(endpoint+"/mcp", "application/json", strings.NewReader("{}"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = rejected.Body.Close()
+			if rejected.StatusCode != http.StatusUnauthorized || rejected.Header.Get("WWW-Authenticate") == "" {
+				t.Fatalf("packaged MCP accepted a management credential: %d", rejected.StatusCode)
+			}
+
+			client = &http.Client{Timeout: 5 * time.Second}
+			response, err := client.PostForm(endpoint+"/oauth/token", authorization)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tokens identity.TokenResponse
+			decodeErr := json.NewDecoder(response.Body).Decode(&tokens)
+			_ = response.Body.Close()
+			if response.StatusCode != http.StatusOK || decodeErr != nil || tokens.AccessToken == "" {
+				t.Fatalf("packaged OAuth exchange returned %d: %v", response.StatusCode, decodeErr)
+			}
+			accessToken = tokens.AccessToken
+		}
+		readAllPackagedKnowledge(t, endpoint+"/mcp", accessToken)
 		stopPackagedServer(t, process, logPath)
+	}
+}
+
+func packagedAuthorization(t *testing.T, dataDir, endpoint string) url.Values {
+	t.Helper()
+	ctx := context.Background()
+	cfg := config.Default()
+	cfg.DataDir = dataDir
+	cfg.OAuthIssuer, cfg.OAuthResource = endpoint, endpoint+"/mcp"
+	application, err := app.Open(ctx, cfg, app.Options{SkipRecovery: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer application.Close()
+	user, err := application.Identity.CreateUser(ctx, "package-fixture@example.com", "Package fixture", "packaged smoke fixture passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := application.Identity.CreateAccount(ctx, user.ID, "Package fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect := "http://127.0.0.1:7777/callback"
+	client, err := application.OAuth.RegisterClient(ctx, identity.RegisterClientParams{Name: "Packaged smoke", RedirectURIs: []string{redirect}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const verifier = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV"
+	request, _, err := application.OAuth.ParseAuthorize(ctx, url.Values{
+		"client_id": {client.ID}, "redirect_uri": {redirect}, "response_type": {"code"},
+		"code_challenge": {pkcePair(verifier)}, "code_challenge_method": {"S256"}, "scope": {"sites:read"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := application.OAuth.IssueCode(ctx, request, user.ID, account.ID, security.RoleOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return url.Values{
+		"grant_type": {"authorization_code"}, "client_id": {client.ID}, "code": {code},
+		"redirect_uri": {redirect}, "code_verifier": {verifier},
 	}
 }
 
@@ -117,7 +193,13 @@ func startPackagedServer(t *testing.T, binary, dir string, environment []string)
 		_ = logFile.Close()
 		t.Fatalf("start packaged server: %v", err)
 	}
-	t.Cleanup(func() { _ = logFile.Close() })
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+		_ = logFile.Close()
+	})
 	return cmd, logPath
 }
 

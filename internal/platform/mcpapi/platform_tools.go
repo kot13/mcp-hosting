@@ -1,6 +1,7 @@
 package mcpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -664,7 +665,13 @@ func (s *Service) registerResources(server *mcp.Server) {
 			return kg.Example("forms")
 		}},
 		{"platform://openapi/management-v1", "openapi", "OpenAPI 3.1 description of the management HTTP API.", "application/json", func() (string, error) {
-			return assets.OpenAPI, nil
+			// Keep the full schema in one JSON resource and reduce its size on
+			// the wire, where the model client receives it as a string.
+			var body bytes.Buffer
+			if err := json.Compact(&body, []byte(assets.OpenAPI)); err != nil {
+				return "", err
+			}
+			return body.String(), nil
 		}},
 		{"platform://examples/plain-html", "example-plain-html", "Minimal plain HTML bundle example.", "text/markdown", func() (string, error) {
 			return kg.Example("plain")

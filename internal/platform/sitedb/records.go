@@ -93,8 +93,34 @@ type UpsertInput struct {
 	Fields map[string]json.RawMessage
 	// CreateOnly rejects an update of an existing record.
 	CreateOnly bool
-	// Partial keeps fields that are not mentioned (used for PATCH-like updates).
-	Partial bool
+	// ReplaceMissing replaces omitted fields with their default or null.
+	ReplaceMissing bool
+}
+
+// FindUpsertID resolves a schema-validated unique key within the write
+// transaction. Unmatched values get a new ID from Upsert.
+func FindUpsertID(ctx context.Context, tx *sql.Tx, collection *schemacontract.Collection, matchField, explicitID string, raw json.RawMessage, seen map[any]struct{}) (string, error) {
+	if explicitID != "" {
+		return "", validation("invalid_match_field", "id", "omit id when matching by a unique field")
+	}
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return "", validation("field_required", matchField, "unique match value is required")
+	}
+	value, problem := schemacontract.CoerceValue(collection.Fields[matchField], raw)
+	if problem != nil {
+		return "", validation(problem.Code, matchField, problem.Message)
+	}
+	if _, duplicate := seen[value.Store]; duplicate {
+		return "", validation("duplicate_match_value", matchField, "unique match value repeats in this batch")
+	}
+	seen[value.Store] = struct{}{}
+	var id string
+	err := tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT id FROM %s WHERE %s = ?`,
+		quoteIdent(TableName(collection.Name)), quoteIdent(ColumnName(matchField))), value.Store).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 // Upsert validates and writes one record. It must run inside a transaction.
@@ -122,22 +148,13 @@ func Upsert(ctx context.Context, tx *sql.Tx, collection *schemacontract.Collecti
 	recordID := input.ID
 	exists := false
 	if recordID != "" {
-		current, err := getRecordTx(ctx, tx, collection, recordID)
+		_, err := getRecordTx(ctx, tx, collection, recordID)
 		switch {
 		case err == nil:
 			exists = true
 			if input.CreateOnly {
 				return Record{}, validation("record_exists", "id", "a record with this id already exists")
 			}
-			// Preserve unspecified fields for partial updates.
-			if input.Partial {
-				for name, value := range current.Values {
-					if _, provided := stored[name]; !provided {
-						stored[name] = value
-					}
-				}
-			}
-			_ = current
 		case errors.Is(err, ErrNotFound):
 			exists = false
 		default:
@@ -191,6 +208,16 @@ func Upsert(ctx context.Context, tx *sql.Tx, collection *schemacontract.Collecti
 		return getRecordTx(ctx, tx, collection, recordID)
 	}
 
+	if input.ReplaceMissing {
+		if err := applyCreateDefaults(collection, stored, sortKeys); err != nil {
+			return Record{}, err
+		}
+		for name := range collection.Fields {
+			if _, provided := stored[name]; !provided {
+				stored[name] = nil
+			}
+		}
+	}
 	// Required fields must not be nulled by an update.
 	for name, field := range collection.Fields {
 		if !field.Required {

@@ -5,6 +5,11 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strings"
+	"time"
+
+	"mcp-hosting/internal/platform/deploy"
+	"mcp-hosting/internal/platform/model"
 
 	"mcp-hosting/internal/platform/seo"
 )
@@ -31,7 +36,7 @@ func (s *Server) handleSEOReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer unpin()
-	report, err := seo.AuditEffective(release.PublicDir, release.OverlayDir)
+	report, err := s.auditSEOLinks(r.Context(), site, release)
 	if err != nil {
 		s.writeError(w, r, err)
 		return
@@ -75,14 +80,93 @@ func (s *Server) handleSEOReport(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusOK, response)
 }
 
+// AuditSEO uses the same release and dynamic request evaluator as public serving.
+func (s *Server) AuditSEO(ctx context.Context, site model.Site, release *deploy.Release) (seo.Report, error) {
+	unpin, ok := s.deps.Deployments.PinRelease(release)
+	if !ok {
+		return seo.Report{}, errUnavailable("release_unavailable")
+	}
+	defer unpin()
+	return s.auditSEOLinks(ctx, site, release)
+}
+
+func (s *Server) auditSEOLinks(ctx context.Context, site model.Site, release *deploy.Release) (seo.Report, error) {
+	if len(release.RoutesJSON) == 0 {
+		return seo.AuditEffective(release.PublicDir, release.OverlayDir, nil)
+	}
+	dynamic, err := s.dynamicSiteFor(ctx, release)
+	if err != nil {
+		return seo.Report{}, err
+	}
+	origin, err := url.Parse(s.potentialURL(site))
+	if err != nil {
+		return seo.Report{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, seoAuditKey{}, true)
+	ctx = withHostInfo(ctx, HostInfo{Origin: OriginSite, Host: origin.Hostname(), Slug: site.Slug, SiteID: site.ID})
+	checked := map[string]bool{}
+	skipped := 0
+	report, err := seo.AuditEffective(release.PublicDir, release.OverlayDir, func(link string) bool {
+		u, err := url.Parse(link)
+		if err != nil || u.Host != "" || u.Scheme != "" {
+			return false
+		}
+		path := u.Path
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		if _, _, valid := parseSitePath(path); !valid {
+			return false
+		}
+		if _, _, matched := dynamic.table.Match(path); !matched {
+			path = strings.TrimSuffix(path, "/") + "/"
+			if _, _, matched := dynamic.table.Match(path); !matched {
+				return false
+			}
+		}
+		u.Path, u.RawPath, u.Fragment = path, "", ""
+		key := u.RequestURI()
+		if result, ok := checked[key]; ok {
+			return result
+		}
+		if len(checked) >= 100 || ctx.Err() != nil {
+			skipped++
+			return true
+		}
+		req := (&http.Request{Method: http.MethodGet, URL: u}).WithContext(withRequestState(ctx, &requestState{}))
+		capture := &seoPageCapture{header: make(http.Header), discardBody: true}
+		s.serveDynamic(capture, req, release, path, false)
+		if capture.status == 0 || capture.status == http.StatusTooManyRequests || capture.status >= 500 {
+			skipped++
+			checked[key] = true
+			return true
+		}
+		checked[key] = capture.status == http.StatusOK
+		return checked[key]
+	})
+	if skipped > 0 {
+		report.Warnings++
+		report.DynamicLinksSkipped = skipped
+	}
+	return report, err
+}
+
 type seoAuditKey struct{}
 
 type seoPageCapture struct {
-	header http.Header
-	status int
-	body   bytes.Buffer
+	header      http.Header
+	status      int
+	body        bytes.Buffer
+	discardBody bool
 }
 
-func (w *seoPageCapture) Header() http.Header            { return w.header }
-func (w *seoPageCapture) WriteHeader(status int)         { w.status = status }
-func (w *seoPageCapture) Write(data []byte) (int, error) { return w.body.Write(data) }
+func (w *seoPageCapture) Header() http.Header    { return w.header }
+func (w *seoPageCapture) WriteHeader(status int) { w.status = status }
+func (w *seoPageCapture) Write(data []byte) (int, error) {
+	if w.discardBody {
+		return len(data), nil
+	}
+	return w.body.Write(data)
+}

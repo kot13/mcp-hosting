@@ -374,6 +374,12 @@ func (s *Service) Get(ctx context.Context, actor security.Principal, siteID, req
 	if err := actor.Require(security.ScopeSitesRead); err != nil {
 		return model.Site{}, err
 	}
+	return s.GetOwned(ctx, actor, siteID, requestID)
+}
+
+// GetOwned checks tenant ownership and site binding. The calling operation
+// must first check the scope appropriate for its action.
+func (s *Service) GetOwned(ctx context.Context, actor security.Principal, siteID, requestID string) (model.Site, error) {
 	site, err := s.store.GetSite(ctx, siteID)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {

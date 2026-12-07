@@ -64,6 +64,7 @@ type Token struct {
 	Prefix    string     `json:"prefix"`
 	Scopes    []string   `json:"scopes"`
 	CreatedAt time.Time  `json:"created_at"`
+	SiteID    string     `json:"site_id,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 }
@@ -673,12 +674,41 @@ func (s *Service) OwnerEmail(ctx context.Context, accountID string) (string, err
 
 // IssueToken creates a personal or service credential for a user in an account.
 func (s *Service) IssueToken(ctx context.Context, userID, accountID, kind string, scopes []string, ttl time.Duration) (string, Token, error) {
+	return s.issueToken(ctx, userID, accountID, kind, "", scopes, ttl)
+}
+
+// IssueCollectionToken creates a revocable credential for the records of one site.
+func (s *Service) IssueCollectionToken(ctx context.Context, userID, accountID, siteID string) (string, Token, error) {
+	return s.issueToken(ctx, userID, accountID, "service", strings.TrimSpace(siteID),
+		[]string{string(security.ScopeCollectionsRead), string(security.ScopeCollectionsWrite)}, 0)
+}
+
+func (s *Service) issueToken(ctx context.Context, userID, accountID, kind, siteID string, scopes []string, ttl time.Duration) (string, Token, error) {
 	if kind != "personal" && kind != "service" {
 		return "", Token{}, errors.New("identity: credential kind must be personal or service")
 	}
 	role, err := s.RoleIn(ctx, userID, accountID)
 	if err != nil {
 		return "", Token{}, err
+	}
+	scopeSet, err := security.ParseScopeList(scopes)
+	if err != nil {
+		return "", Token{}, err
+	}
+	if err := security.ValidateCollectionToken(kind, siteID, scopeSet); err != nil {
+		return "", Token{}, err
+	}
+	if siteID != "" {
+		if role.Rank() < security.RoleAdmin.Rank() {
+			return "", Token{}, ErrForbidden
+		}
+		var exists bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sites WHERE id = ? AND account_id = ?)`, siteID, accountID).Scan(&exists); err != nil {
+			return "", Token{}, err
+		}
+		if !exists {
+			return "", Token{}, ErrNotFound
+		}
 	}
 	// The credential cannot carry scopes above the member's role.
 	for _, scope := range scopes {
@@ -710,13 +740,13 @@ func (s *Service) IssueToken(ctx context.Context, userID, accountID, kind string
 	}
 	encoded, _ := json.Marshal(scopes)
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO tokens (id, principal_id, user_id, account_id, kind, audience, token_hash, token_prefix, scopes, created_at, expires_at)
-		 VALUES (?, ?, ?, ?, ?, 'management', ?, ?, ?, ?, ?)`,
-		id, principalID, userID, accountID, kind, hash, prefix, string(encoded), formatTime(now), nullableTime(expires)); err != nil {
+		`INSERT INTO tokens (id, principal_id, user_id, account_id, kind, audience, site_id, token_hash, token_prefix, scopes, created_at, expires_at)
+		 VALUES (?, ?, ?, ?, ?, 'management', NULLIF(?, ''), ?, ?, ?, ?, ?)`,
+		id, principalID, userID, accountID, kind, siteID, hash, prefix, string(encoded), formatTime(now), nullableTime(expires)); err != nil {
 		return "", Token{}, fmt.Errorf("identity: insert credential: %w", err)
 	}
 	return plaintext, Token{ID: id, UserID: userID, AccountID: accountID, Kind: kind, Prefix: prefix,
-		Scopes: scopes, CreatedAt: now, ExpiresAt: expires}, nil
+		Scopes: scopes, SiteID: siteID, CreatedAt: now, ExpiresAt: expires}, nil
 }
 
 func (s *Service) ensurePrincipal(ctx context.Context, accountID, userID, kind string) (string, error) {
@@ -755,7 +785,7 @@ func nullableTime(value *time.Time) any {
 // Tokens lists credentials of a user.
 func (s *Service) Tokens(ctx context.Context, userID string) ([]Token, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, COALESCE(user_id,''), COALESCE(account_id,''), kind, token_prefix, scopes, created_at,
+		`SELECT id, COALESCE(user_id,''), COALESCE(account_id,''), kind, COALESCE(site_id,''), token_prefix, scopes, created_at,
 		        COALESCE(expires_at,''), COALESCE(revoked_at,'')
 		 FROM tokens WHERE user_id = ? ORDER BY created_at DESC`, userID)
 	if err != nil {
@@ -766,7 +796,7 @@ func (s *Service) Tokens(ctx context.Context, userID string) ([]Token, error) {
 	for rows.Next() {
 		var token Token
 		var scopes, createdAt, expiresAt, revokedAt string
-		if err := rows.Scan(&token.ID, &token.UserID, &token.AccountID, &token.Kind, &token.Prefix,
+		if err := rows.Scan(&token.ID, &token.UserID, &token.AccountID, &token.Kind, &token.SiteID, &token.Prefix,
 			&scopes, &createdAt, &expiresAt, &revokedAt); err != nil {
 			return nil, err
 		}

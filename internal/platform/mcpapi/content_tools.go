@@ -142,7 +142,8 @@ type getRecordInput struct {
 type upsertRecordsInput struct {
 	SiteID         string           `json:"site_id" jsonschema:"site identifier"`
 	Collection     string           `json:"collection" jsonschema:"collection name"`
-	Records        []map[string]any `json:"records" jsonschema:"1-100 records; include id to update, omit it to create"`
+	Records        []map[string]any `json:"records" jsonschema:"1-100 records; include id to update or set match_field to look up by a unique value"`
+	MatchField     string           `json:"match_field,omitempty" jsonschema:"optional unique collection field used to find records; each record supplies a non-null value and omits id"`
 	Partial        bool             `json:"partial,omitempty" jsonschema:"keep fields that are not provided in an update"`
 	IdempotencyKey string           `json:"idempotency_key,omitempty" jsonschema:"optional idempotency key"`
 }
@@ -317,9 +318,11 @@ func (s *Service) registerContentTools(server *mcp.Server, principal security.Pr
 		for _, record := range in.Records {
 			input := content.UpsertRecord{Fields: map[string]json.RawMessage{}}
 			if rawID, ok := record["id"]; ok {
-				if id, ok := rawID.(string); ok {
-					input.ID = id
+				id, ok := rawID.(string)
+				if !ok {
+					return nil, &apiError{Code: "validation_failed", Message: "record id must be a string", Details: map[string]any{"field": "id"}}
 				}
+				input.ID = id
 			}
 			for key, value := range record {
 				if key == "id" {
@@ -337,13 +340,17 @@ func (s *Service) registerContentTools(server *mcp.Server, principal security.Pr
 		key := strings.TrimSpace(in.IdempotencyKey)
 		hash := ""
 		if key != "" {
-			hash = canonicalHash(map[string]any{
+			payload := map[string]any{
 				"site_id": in.SiteID, "collection": in.Collection,
 				"records": in.Records, "partial": in.Partial,
-			})
+			}
+			if in.MatchField != "" {
+				payload["match_field"] = in.MatchField
+			}
+			hash = canonicalHash(payload)
 		}
 		records, _, err := s.deps.Content.UpsertRecordsIdempotent(ctx, in.SiteID, in.Collection,
-			principal.ID, key, hash, inputs, in.Partial)
+			principal.ID, key, hash, inputs, in.Partial, in.MatchField)
 		if err != nil {
 			return nil, err
 		}

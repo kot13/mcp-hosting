@@ -35,6 +35,13 @@ type publishDeploymentInput struct {
 	IdempotencyKey             string `json:"idempotency_key,omitempty" jsonschema:"optional idempotency key"`
 }
 
+type rollbackDeploymentInput struct {
+	SiteID                     string `json:"site_id" jsonschema:"site identifier"`
+	DeploymentID               string `json:"deployment_id" jsonschema:"previous deployment to activate"`
+	ExpectedActiveDeploymentID string `json:"expected_active_deployment_id" jsonschema:"current active deployment id from get_site"`
+	IdempotencyKey             string `json:"idempotency_key,omitempty" jsonschema:"optional idempotency key"`
+}
+
 type listDeploymentsInput struct {
 	SiteID string `json:"site_id" jsonschema:"site identifier"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"maximum deployments to return (default 20, max 100)"`
@@ -152,9 +159,9 @@ func (s *Service) registerDeploymentTools(server *mcp.Server, principal security
 
 	addTool(s, server, principal, security.ScopeSitesWrite, &mcp.Tool{
 		Name:        "rollback_deployment",
-		Description: "Reactivate a previous, intact release of the same site. Content and access policy are not changed.",
+		Description: "Reactivate a previous, intact release of the same site. Supply expected_active_deployment_id from get_site.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(true), IdempotentHint: true},
-	}, func(ctx context.Context, in publishDeploymentInput) (map[string]any, error) {
+	}, func(ctx context.Context, in rollbackDeploymentInput) (map[string]any, error) {
 		dep, activatedSite, err := s.deps.Deployments.Rollback(ctx, principal, in.SiteID, in.DeploymentID,
 			strings.TrimSpace(in.ExpectedActiveDeploymentID), requestIDFromContext(ctx),
 			s.deployIdempotency(principal, "mcp.rollback_deployment", map[string]any{

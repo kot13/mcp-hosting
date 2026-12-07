@@ -37,5 +37,6 @@
 | [0031](./0031-agent-knowledge-and-contract.md) | Единая база знаний агента и расширение development contract | предлагается |
 | [0032](./0032-one-public-domain-per-site.md) | Один сайт — один публичный домен (slug-хост или custom-домен) | принято |
 | [0033](./0033-dynamic-pages-declarative-ssr.md) | Динамические страницы: декларативный SSR на коллекциях, go-html-v1, bounded execution | предлагается |
+| [0035](./0035-collection-sync.md) | Сервисный доступ к записям сайта и пакетная синхронизация по уникальному полю | принято |
 
 План и задачи этапа: [docs/plans](../plans/).

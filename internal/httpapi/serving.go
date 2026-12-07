@@ -14,6 +14,7 @@ import (
 
 	"mcp-hosting/internal/platform/bundle"
 	"mcp-hosting/internal/platform/deploy"
+	"mcp-hosting/internal/platform/seo"
 )
 
 var hashedAssetPattern = regexp.MustCompile(`[.-][0-9a-f]{8,}\.`)
@@ -146,7 +147,7 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 	if !trailing {
 		// sitemap.xml is handled below: a dynamic release must go through the
 		// merge and its budget even when the bundle ships public/sitemap.xml.
-		if _, exists := release.Index[rel]; exists && readMethod && rel != "sitemap.xml" {
+		if _, exists := release.Index[rel]; exists && readMethod && rel != "sitemap.xml" && rel != "robots.txt" {
 			s.serveReleaseFile(w, r, release, rel, http.StatusOK, preview)
 			return
 		}
@@ -160,12 +161,27 @@ func (s *Server) serveRelease(w http.ResponseWriter, r *http.Request, release *d
 					return
 				}
 			}
-			for _, root := range []string{release.OverlayDir, release.PublicDir} {
+			for _, root := range []string{release.PublicDir, release.OverlayDir} {
 				if root == "" {
 					continue
 				}
 				if candidate, ok := siteSafeJoin(root, rel); ok {
 					if info, statErr := os.Stat(candidate); statErr == nil && info.Mode().IsRegular() {
+						if root == release.OverlayDir && rel == "sitemap.xml" {
+							s.serveGeneratedSitemap(w, r, release)
+							return
+						}
+						if root == release.OverlayDir && rel == "robots.txt" {
+							body := seo.RenderRobots(s.siteBaseURL(release, r))
+							w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+							w.Header().Set("X-Content-Type-Options", "nosniff")
+							w.Header().Set("Cache-Control", "no-store")
+							w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+							if r.Method == http.MethodGet {
+								_, _ = io.WriteString(w, body)
+							}
+							return
+						}
 						s.serveReleaseFile(w, r, release, rel, http.StatusOK, preview)
 						return
 					}
@@ -265,7 +281,7 @@ func (s *Server) serveReleaseFile(w http.ResponseWriter, r *http.Request, releas
 	}
 	destination, ok := siteSafeJoin(release.PublicDir, rel)
 	// Derived SEO output overlays the original release without modifying it.
-	if release.OverlayDir != "" {
+	if release.OverlayDir != "" && ((rel != "sitemap.xml" && rel != "robots.txt") || !seo.HasAuthoredDiscoveryFile(release.PublicDir, rel)) {
 		if overlay, overlayOK := siteSafeJoin(release.OverlayDir, rel); overlayOK {
 			if info, err := os.Stat(overlay); err == nil && info.Mode().IsRegular() {
 				destination = overlay

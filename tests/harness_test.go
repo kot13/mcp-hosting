@@ -98,6 +98,7 @@ func (h *harness) start(migrationsFS fs.FS) {
 		logger = slog.New(slog.NewJSONHandler(h.logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
 	options.AllowInProcessRenderForTests = true
+	options.AllowManagementMCPForTests = true
 	options.Logger = logger
 	options.Migrations = migrationsFS
 	application, err := app.Open(context.Background(), h.cfg, options)

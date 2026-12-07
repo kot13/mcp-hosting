@@ -549,6 +549,10 @@ type UpsertRecord struct {
 
 // UpsertRecords writes a batch atomically (batch ≤ 100, FR-048).
 func (s *Service) UpsertRecords(ctx context.Context, siteID, collectionName string, records []UpsertRecord, partial bool) ([]sitedb.Record, error) {
+	return s.upsertRecords(ctx, siteID, collectionName, records, partial, "")
+}
+
+func (s *Service) upsertRecords(ctx context.Context, siteID, collectionName string, records []UpsertRecord, partial bool, matchField string) ([]sitedb.Record, error) {
 	if len(records) == 0 {
 		return nil, &sitedb.ErrValidation{Code: "invalid_batch", Message: "at least one record is required"}
 	}
@@ -572,6 +576,11 @@ func (s *Service) UpsertRecords(ctx context.Context, siteID, collectionName stri
 	if !ok {
 		return nil, ErrNotFound
 	}
+	if matchField != "" {
+		if field, ok := collection.Fields[matchField]; !ok || !field.Unique {
+			return nil, &sitedb.ErrValidation{Code: "invalid_match_field", Field: "match_field", Message: "must name a field declared unique in the collection schema"}
+		}
+	}
 	if err := s.manager.CheckQuota(siteID, int64(len(records))*1024); err != nil {
 		return nil, mapSiteDBError(err)
 	}
@@ -584,10 +593,22 @@ func (s *Service) UpsertRecords(ctx context.Context, siteID, collectionName stri
 
 	now := s.now().UTC()
 	out := make([]sitedb.Record, 0, len(records))
+	var matchedValues map[any]struct{}
+	if matchField != "" {
+		matchedValues = make(map[any]struct{}, len(records))
+	}
 	for index, input := range records {
-		record, err := sitedb.Upsert(ctx, tx, collection, sitedb.UpsertInput{
-			ID: input.ID, Fields: input.Fields, Partial: partial,
-		}, now)
+		var record sitedb.Record
+		var err error
+		if matchField != "" {
+			input.ID, err = sitedb.FindUpsertID(ctx, tx, collection, matchField, input.ID, input.Fields[matchField], matchedValues)
+		}
+		if err == nil {
+			record, err = sitedb.Upsert(ctx, tx, collection, sitedb.UpsertInput{
+				ID: input.ID, Fields: input.Fields,
+				ReplaceMissing: matchField != "" && !partial,
+			}, now)
+		}
 		if err != nil {
 			var validation *sitedb.ErrValidation
 			if errors.As(err, &validation) {

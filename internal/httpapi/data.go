@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -216,7 +217,7 @@ func (s *Server) handleSetAccess(w http.ResponseWriter, r *http.Request) {
 // --- management: records --------------------------------------------------
 
 func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
-	siteID, ok := s.authorizeSiteParam(w, r)
+	siteID, ok := s.authorizeRecordSiteParam(w, r)
 	if !ok {
 		return
 	}
@@ -248,7 +249,7 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	filters := map[string]string{}
 	for key, values := range query {
-		if isReservedQueryParam(key) || len(values) == 0 {
+		if key == "limit" || key == "offset" || key == "sort" {
 			continue
 		}
 		if len(values) > 1 {
@@ -279,7 +280,7 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetRecord(w http.ResponseWriter, r *http.Request) {
-	siteID, ok := s.authorizeSiteParam(w, r)
+	siteID, ok := s.authorizeRecordSiteParam(w, r)
 	if !ok {
 		return
 	}
@@ -295,14 +296,15 @@ func (s *Server) handleGetRecord(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpsertRecords(w http.ResponseWriter, r *http.Request) {
-	siteID, ok := s.authorizeSiteParam(w, r)
+	siteID, ok := s.authorizeRecordSiteParam(w, r)
 	if !ok {
 		return
 	}
 	name := strings.TrimSpace(r.PathValue("collection"))
 	var request struct {
-		Records []recordInput `json:"records"`
-		Partial bool          `json:"partial"`
+		Records    []recordInput `json:"records"`
+		MatchField string        `json:"match_field"`
+		Partial    bool          `json:"partial"`
 	}
 	body, apiErr := s.readJSONBody(w, r, &request)
 	if apiErr != nil {
@@ -334,7 +336,7 @@ func (s *Server) handleUpsertRecords(w http.ResponseWriter, r *http.Request) {
 		key = idempotency.Key
 		hash = idempotency.RequestHash
 	}
-	records, _, err := s.deps.Content.UpsertRecordsIdempotent(r.Context(), siteID, name, principalID, key, hash, inputs, request.Partial)
+	records, _, err := s.deps.Content.UpsertRecordsIdempotent(r.Context(), siteID, name, principalID, key, hash, inputs, request.Partial, request.MatchField)
 	if err != nil {
 		s.writeError(w, r, dataAPIError(err))
 		return
@@ -553,35 +555,52 @@ func (s *Server) publicDataHandler() http.Handler {
 }
 
 func parsePublicParams(r *http.Request) (dataapi.Params, *APIError) {
-	query := r.URL.Query()
+	query, err := url.ParseQuery(r.URL.RawQuery)
 	params := dataapi.Params{Filters: map[string]string{}}
-	if raw := query.Get("limit"); raw != "" {
+	if err != nil {
+		return params, errValidation("query", "must be a valid URL query")
+	}
+	for key, values := range query {
+		if len(values) != 1 {
+			return params, errValidation(key, "may only be specified once")
+		}
+	}
+	if query.Has("fields") {
+		for _, name := range strings.Split(query.Get("fields"), ",") {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				return params, errValidation("fields", "must contain comma-separated field names")
+			}
+			params.Fields = append(params.Fields, name)
+		}
+	}
+	if raw := query.Get("limit"); query.Has("limit") {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 {
 			return params, errValidation("limit", "must be a positive integer")
 		}
 		params.Limit = parsed
 	}
-	if raw := query.Get("offset"); raw != "" {
+	if raw := query.Get("offset"); query.Has("offset") {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 0 {
 			return params, errValidation("offset", "must be a non-negative integer")
 		}
 		params.Offset = parsed
 	}
-	if raw := query.Get("sort"); raw != "" {
+	if raw := query.Get("sort"); query.Has("sort") {
 		if strings.HasPrefix(raw, "-") {
 			params.Desc = true
 			raw = strings.TrimPrefix(raw, "-")
 		}
+		if raw == "" {
+			return params, errValidation("sort", "must contain a field name")
+		}
 		params.Sort = raw
 	}
 	for key, values := range query {
-		if isReservedQueryParam(key) || len(values) == 0 {
+		if isReservedQueryParam(key) {
 			continue
-		}
-		if len(values) > 1 {
-			return params, errValidation(key, "filter may only be specified once")
 		}
 		params.Filters[key] = values[0]
 	}
@@ -694,9 +713,22 @@ func (s *Server) authorizeSiteParam(w http.ResponseWriter, r *http.Request) (str
 	return siteID, true
 }
 
+func (s *Server) authorizeRecordSiteParam(w http.ResponseWriter, r *http.Request) (string, bool) {
+	siteID := strings.TrimSpace(r.PathValue("site_id"))
+	if siteID == "" {
+		s.writeError(w, r, errValidation("site_id", "must not be empty"))
+		return "", false
+	}
+	if _, err := s.deps.Sites.GetOwned(r.Context(), principalFrom(r.Context()), siteID, requestIDFrom(r.Context())); err != nil {
+		s.writeError(w, r, err)
+		return "", false
+	}
+	return siteID, true
+}
+
 func isReservedQueryParam(key string) bool {
 	switch key {
-	case "limit", "offset", "sort":
+	case "limit", "offset", "sort", "fields":
 		return true
 	default:
 		return false
@@ -795,6 +827,10 @@ func mediaLink(object media.Object) any {
 
 // dataAPIError maps domain errors to the shared error contract.
 func dataAPIError(err error) error {
+	var parameter *dataapi.ParameterError
+	if errors.As(err, &parameter) {
+		return errValidation(parameter.Parameter, parameter.Reason)
+	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		return apiErr
@@ -811,7 +847,7 @@ func dataAPIError(err error) error {
 			"invalid_decimal_scale", "max_length_exceeded", "min_violation", "max_violation",
 			"invalid_datetime", "invalid_json", "json_too_deep", "json_too_large",
 			"invalid_media_id", "invalid_relation", "unknown_filter", "invalid_filter_value",
-			"empty_record", "record_exists":
+			"empty_record", "record_exists", "invalid_match_field", "duplicate_match_value":
 			code = CodeValidation
 		case "record_referenced", "invalid_reference", "record_referenced_by_relation", "unique_violation":
 			code = CodeConflict

@@ -24,6 +24,8 @@ canonical and JSON-LD in the template itself.
 "sitemap": { "query": "product", "params": { "slug": "slug" } }
 ```
 
+An explicit `features.sitemap: false` in the manifest disables dynamic merging.
+
 The source must be a required `one` query on a unique field. Entries are generated
 from live public data on every request; hidden records, invalid slugs and preview
 URLs are never listed. If the sitemap would exceed the site limit the endpoint

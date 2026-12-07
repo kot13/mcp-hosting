@@ -80,6 +80,8 @@ type Options struct {
 	RenderPool *renderworker.Pool
 	// AllowInProcessRenderForTests supports adapter tests on development hosts.
 	AllowInProcessRenderForTests bool
+	// AllowManagementMCPForTests supports legacy integration fixtures.
+	AllowManagementMCPForTests bool
 	// Logger receives structured events (default: JSON to stderr).
 	Logger *slog.Logger
 	// Now overrides the clock in tests.
@@ -214,7 +216,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 	var domainService *domain.Service
 	// Canonical URLs (sitemap, robots, <link rel=canonical>) name the single
 	// public domain of the site, never a secondary one.
-	seoPublicURL := func(site model.Site) string {
+	seoPublicURL := func(ctx context.Context, site model.Site) string {
 		host := ""
 		if domainService != nil {
 			host = domainService.CanonicalHost(ctx, site)
@@ -252,7 +254,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 			if siteErr != nil {
 				return siteErr
 			}
-			_, seoErr := seo.Process(release.PublicDir, release.OverlayDir, release.Manifest, seoPublicURL(site))
+			_, seoErr := seo.Process(release.PublicDir, release.OverlayDir, release.Manifest, seoPublicURL(ctx, site))
 			return seoErr
 		},
 	})
@@ -414,6 +416,11 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		ManagementHosts: cfg.ManagementHosts,
 		BaseDomain:      cfg.SiteBaseDomain,
 		Addresses:       cfg.PublicAddresses,
+		OnCanonicalChange: func(ctx context.Context, siteID string) {
+			if err := deployments.RegenerateSEO(ctx, siteID); err != nil && !errors.Is(err, deploy.ErrNotPublished) {
+				logger.Warn("seo_regeneration_failed", "site_id", siteID, "error", err.Error())
+			}
+		},
 	})
 
 	// Self-contained TLS (ADR-0030). Only configured when the operator enables
@@ -547,6 +554,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Config:                       cfg,
 		RenderPool:                   renderPool,
 		AllowInProcessRenderForTests: opts.AllowInProcessRenderForTests,
+		AllowManagementMCPForTests:   opts.AllowManagementMCPForTests,
 		Sites:                        sites,
 		Deployments:                  deployments,
 		Content:                      contentService,
@@ -572,6 +580,8 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		_ = store.Close()
 		return nil, err
 	}
+
+	mcpService.SetSEOAuditor(server.AuditSEO)
 
 	if !opts.SkipRecovery {
 		if cleanup, cleanupErr := deployments.Cleanup(ctx); cleanupErr != nil {

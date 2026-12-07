@@ -47,6 +47,7 @@ type Deps struct {
 	// RenderPool runs dynamic pages in supervised child processes.
 	RenderPool                   *renderworker.Pool
 	AllowInProcessRenderForTests bool
+	AllowManagementMCPForTests   bool
 
 	Domains       *domain.Service
 	Analytics     *analytics.Service
@@ -233,9 +234,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /management/v1/sites/{site_id}/schema/plan", s.management(security.ScopeSitesWrite, s.handlePlanSchema))
 	mux.Handle("POST /management/v1/sites/{site_id}/schema/apply", s.management(security.ScopeSitesWrite, s.handleApplySchema))
 	mux.Handle("POST /management/v1/sites/{site_id}/collections/{collection}/access", s.management(security.ScopeSitesWrite, s.handleSetAccess))
-	mux.Handle("GET /management/v1/sites/{site_id}/collections/{collection}/records", s.management(security.ScopeSitesRead, s.handleListRecords))
-	mux.Handle("GET /management/v1/sites/{site_id}/collections/{collection}/records/{record_id}", s.management(security.ScopeSitesRead, s.handleGetRecord))
-	mux.Handle("POST /management/v1/sites/{site_id}/collections/{collection}/records:upsert", s.management(security.ScopeSitesWrite, s.handleUpsertRecords))
+	mux.Handle("GET /management/v1/sites/{site_id}/collections/{collection}/records", s.management(security.ScopeCollectionsRead, s.handleListRecords))
+	mux.Handle("GET /management/v1/sites/{site_id}/collections/{collection}/records/{record_id}", s.management(security.ScopeCollectionsRead, s.handleGetRecord))
+	mux.Handle("POST /management/v1/sites/{site_id}/collections/{collection}/records:upsert", s.management(security.ScopeCollectionsWrite, s.handleUpsertRecords))
 	mux.Handle("POST /management/v1/sites/{site_id}/collections/{collection}/records:delete", s.management(security.ScopeSitesWrite, s.handleDeleteRecords))
 	mux.Handle("POST /management/v1/sites/{site_id}/media", s.management(security.ScopeSitesWrite, s.handlePrepareMedia))
 	mux.Handle("GET /management/v1/sites/{site_id}/media", s.management(security.ScopeSitesRead, s.handleListMedia))
@@ -600,14 +601,33 @@ func (s *Server) management(scope security.Scope, next http.HandlerFunc) http.Ha
 			return
 		}
 
+		if r.URL.Path == "/mcp" && principal.Audience != "mcp" &&
+			(!s.deps.AllowManagementMCPForTests || principal.Scopes.Granted(security.ScopeCollectionsRead) ||
+				principal.Scopes.Granted(security.ScopeCollectionsWrite)) {
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+s.deps.Config.OAuthIssuer+`/.well-known/oauth-protected-resource"`)
+			s.writeError(w, r, errUnauthorized())
+			return
+		}
+
 		// OAuth access tokens are audience-bound to the MCP endpoint and must not
 		// be usable against the management REST API (or vice versa).
 		if principal.Audience == "mcp" && r.URL.Path != "/mcp" {
 			s.writeError(w, r, errUnauthorized())
 			return
 		}
-		if scope != "" {
-			if err := principal.Require(scope); err != nil {
+		required := scope
+		switch scope {
+		case security.ScopeCollectionsRead:
+			if !principal.Scopes.Granted(scope) {
+				required = security.ScopeSitesRead
+			}
+		case security.ScopeCollectionsWrite:
+			if !principal.Scopes.Granted(scope) && principal.Can(security.ScopeSitesRead) {
+				required = security.ScopeSitesWrite
+			}
+		}
+		if required != "" {
+			if err := principal.Require(required); err != nil {
 				s.writeError(w, r, err)
 				return
 			}
