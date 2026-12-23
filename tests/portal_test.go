@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -422,5 +423,75 @@ func TestPortalAccountBlockStopsManagement(t *testing.T) {
 	}
 	if _, err := h.app.OAuth.Refresh(ctx, client.ID, oauth.RefreshToken); err != nil {
 		t.Fatalf("OAuth did not resume after unblock: %v", err)
+	}
+}
+
+func TestPortalOrdersConsoleReadsAndUpdatesWithoutPII(t *testing.T) {
+	h := newHarness(t)
+	user, account, password, _ := h.oauthSetup()
+	issued, _, err := h.app.Identity.IssueToken(context.Background(), user.ID, account.ID, "personal",
+		[]string{"sites:read", "sites:write"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := issued
+	siteID, ids := publishCommerceSite(t, h, token, "portal-orders")
+	client := newCommerceTestClient(t, h, "portal-orders")
+	if response := client.do(t, http.MethodPost, "/cart/items", map[string]any{"product_id": ids["coffee"], "quantity": 1}); response.Status != http.StatusOK {
+		t.Fatalf("add: %s", response)
+	}
+	quote := commerceQuoteToken(t, client.do(t, http.MethodGet, "/cart", nil))
+	checkout := h.request(http.MethodPost, "portal-orders.localhost", "/_api/commerce/v1/checkout",
+		map[string]any{"customer": commerceCustomer(), "quote_token": quote},
+		withHeader("Cookie", client.cookie), withHeader("X-Commerce-CSRF", client.csrf),
+		withHeader("Idempotency-Key", "portal-console-order"),
+		withHeader("Origin", "http://portal-orders.localhost:8080"), withHeader("Sec-Fetch-Site", "same-origin"))
+	if checkout.Status != http.StatusCreated {
+		t.Fatalf("checkout: %s", checkout)
+	}
+	var created struct {
+		Order struct {
+			ID      string `json:"id"`
+			Number  string `json:"number"`
+			Version int64  `json:"version"`
+		} `json:"order"`
+	}
+	checkout.decode(t, &created)
+
+	portal := h.newPortalClient()
+	csrf := portal.login(user.Email, password)
+	listPath := "/portal?tab=orders&account=" + url.QueryEscape(account.ID)
+	response, page := portal.do(http.MethodGet, listPath, nil)
+	if response.StatusCode != http.StatusOK || !strings.Contains(page, "Заказы") || !strings.Contains(page, created.Order.Number) {
+		t.Fatalf("orders tab did not list the order: status=%d page=%s", response.StatusCode, page)
+	}
+	if strings.Contains(page, "Иван") || strings.Contains(page, "+79991234567") {
+		t.Fatal("orders tab exposes customer data without the PII API scope")
+	}
+	if !strings.Contains(page, "1299.00 RUB") {
+		t.Fatal("orders tab must display RUB in rubles, including its fractional digits")
+	}
+	detailPath := listPath + "&site_id=" + url.QueryEscape(siteID) + "&order_id=" + url.QueryEscape(created.Order.ID)
+	response, page = portal.do(http.MethodGet, detailPath, nil)
+	if response.StatusCode != http.StatusOK || !strings.Contains(page, "Кофе") || !strings.Contains(page, "commerce:pii:read") {
+		t.Fatalf("order detail did not render: status=%d page=%s", response.StatusCode, page)
+	}
+	if strings.Contains(page, "Иван") || strings.Contains(page, "+79991234567") {
+		t.Fatal("order detail in the portal exposed PII")
+	}
+	if strings.Count(page, "1299.00 RUB") != 3 {
+		t.Fatal("order detail must format the order total, unit price, and line total consistently")
+	}
+	update := url.Values{
+		"csrf": {csrf}, "account_id": {account.ID}, "site_id": {siteID}, "order_id": {created.Order.ID},
+		"status": {"processing"}, "expected_version": {strconv.FormatInt(created.Order.Version, 10)},
+	}
+	response, _ = portal.do(http.MethodPost, "/portal/orders/status", update)
+	if response.StatusCode != http.StatusSeeOther {
+		t.Fatalf("portal status update: status=%d location=%s", response.StatusCode, response.Header.Get("Location"))
+	}
+	response, page = portal.do(http.MethodGet, detailPath, nil)
+	if response.StatusCode != http.StatusOK || !strings.Contains(page, "processing") {
+		t.Fatalf("status change not visible: status=%d page=%s", response.StatusCode, page)
 	}
 }

@@ -45,6 +45,7 @@ func (p *Package) BundleRules() []string {
 		"hidden files, source maps, nested archives and executable bits are rejected; .well-known/ is allowed",
 		"_api, _forms, _media, _analytics and _platform are reserved roots",
 		"backend/collections.json declares typed collections; backend/forms.json declares the site's forms",
+		"backend/commerce.json declares optional Commerce: a public catalog mapping, exact quantities and checkout fields. The cart API requires the session cookie, same-origin request and X-Commerce-CSRF",
 		"every site must ship a 404 page: provide public/404.html and set routing.not_found to \"404.html\" so unknown paths render a real error page",
 	}
 }
@@ -91,6 +92,12 @@ func (p *Package) ErrorCatalog() []ErrorCode {
 		{"confirmation_invalid", false, "state changed or the token expired; run the dry-run again"},
 		{"unavailable", true, "retry shortly"},
 		{"rate_limit", true, "back off and retry"},
+		{"idempotency_conflict", false, "reuse the key only for the identical request body"},
+		{"cart_empty", false, "add at least one available product before checkout"},
+		{"cart_incompatible", false, "clear the cart after a catalog or currency change and add products again"},
+		{"product_unavailable", false, "refresh the cart and remove or replace unavailable items"},
+		{"invalid_transition", false, "use only the documented order status transitions"},
+		{"stale_order_version", true, "read the order again and retry with its current version"},
 	}
 }
 

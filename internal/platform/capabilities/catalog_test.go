@@ -51,6 +51,11 @@ func TestStageOneCapabilitiesAreHonest(t *testing.T) {
 		t.Fatalf("core.forms must be available in stage 005: %+v", formsCapability)
 	}
 
+	commerceCapability, ok := byID["core.commerce"]
+	if !ok || commerceCapability.Status != StatusAvailable {
+		t.Fatalf("core.commerce must be available in stage 011: %+v", commerceCapability)
+	}
+
 	domainsCapability, ok := byID["core.domains"]
 	if !ok || domainsCapability.Status != StatusAvailable {
 		t.Fatalf("core.domains must be available in stage 006: %+v", domainsCapability)

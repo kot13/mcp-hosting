@@ -27,6 +27,13 @@ const (
 	ScopeCollectionsRead Scope = "collections:read"
 	// ScopeCollectionsWrite allows batch upsert through the management REST API.
 	ScopeCollectionsWrite Scope = "collections:write"
+	// Commerce management scopes are intentionally separate from site and
+	// collection access: an integration allowed to read a catalog must not
+	// thereby read orders or customer data.
+	ScopeCommerceOrdersRead  Scope = "commerce:orders:read"
+	ScopeCommerceOrdersWrite Scope = "commerce:orders:write"
+	ScopeCommercePIIRead     Scope = "commerce:pii:read"
+	ScopeCommercePIIErase    Scope = "commerce:pii:erase"
 	// ScopeTokensWrite allows issuing and revoking credentials (admin only).
 	ScopeTokensWrite Scope = "tokens:write"
 	// ScopeAccountsWrite allows creating accounts (admin only).
@@ -41,6 +48,10 @@ var AllScopes = []Scope{
 	ScopeSitesWrite,
 	ScopeCollectionsRead,
 	ScopeCollectionsWrite,
+	ScopeCommerceOrdersRead,
+	ScopeCommerceOrdersWrite,
+	ScopeCommercePIIRead,
+	ScopeCommercePIIErase,
 	ScopeTokensWrite,
 	ScopeAccountsWrite,
 }
@@ -185,10 +196,12 @@ func (r Role) Rank() int {
 func (r Role) Allows(scope Scope) bool {
 	required := RoleViewer
 	switch scope {
-	case ScopeSitesRead, ScopeCollectionsRead:
+	case ScopeSitesRead, ScopeCollectionsRead, ScopeCommerceOrdersRead, ScopeCommercePIIRead:
 		required = RoleViewer
-	case ScopeSitesWrite, ScopeCollectionsWrite:
+	case ScopeSitesWrite, ScopeCollectionsWrite, ScopeCommerceOrdersWrite:
 		required = RoleMember
+	case ScopeCommercePIIErase:
+		required = RoleAdmin
 	case ScopeTokensWrite, ScopeAccountsWrite:
 		required = RoleAdmin
 	case ScopeAdmin:

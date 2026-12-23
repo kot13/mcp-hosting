@@ -436,6 +436,16 @@ func (s *Service) Get(ctx context.Context, siteID, collectionName, recordID stri
 	return s.getIn(ctx, txReader{tx: tx}, siteID, collectionName, recordID)
 }
 
+// GetInTx reads one public record through the shared read path inside a caller
+// transaction. Commerce uses it to price a cart in the same write transaction
+// that creates an order, without bypassing public_read or media policy.
+func (s *Service) GetInTx(ctx context.Context, tx *sql.Tx, siteID, collectionName, recordID string) (map[string]any, error) {
+	if tx == nil {
+		return nil, fmt.Errorf("dataapi: a transaction is required")
+	}
+	return s.getIn(ctx, txReader{tx: tx}, siteID, collectionName, recordID)
+}
+
 // getIn implements Get against an open read session.
 func (s *Service) getIn(ctx context.Context, r reader, siteID, collectionName, recordID string) (map[string]any, error) {
 	_, collection, err := s.publicSchema(ctx, r, siteID, collectionName)

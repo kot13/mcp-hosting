@@ -530,7 +530,9 @@ func (s *Server) publicDataHandler() http.Handler {
 		if origins := s.deps.DataAPI.CORSOrigins(r.Context(), siteID, collection); len(origins) > 0 {
 			setCORS(w, r, origins)
 		}
-		w.Header().Set("Cache-Control", "no-cache")
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		if len(parts) == 2 && parts[1] != "" {
 			item, err := s.deps.DataAPI.Get(r.Context(), siteID, collection, parts[1])
 			if err != nil {
@@ -642,7 +644,9 @@ func (s *Server) publicMediaHandler() http.Handler {
 		}
 		w.Header().Set("Content-Type", object.MIME)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
 		w.Header().Set("ETag", `"sha256-`+object.SHA256+`"`)
 		disposition := "attachment"
 		if strings.HasPrefix(object.MIME, "image/") || object.MIME == "application/pdf" {

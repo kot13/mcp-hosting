@@ -5,7 +5,7 @@
 ## О чём проект
 
 Платформа для размещения статических сайтов и декларативных backend-возможностей
-(коллекции, формы, медиа, SEO, аналитика) с управлением через MCP и независимым
+(коллекции, формы, магазин, медиа, SEO, аналитика) с управлением через MCP и независимым
 операторским CLI. Self-hosted, без обязательной регистрации или внешнего облака.
 
 Ключевые свойства:
@@ -15,7 +15,7 @@
   и публикуется через pipeline `prepare → upload → validate → publish → rollback`
   с неизменяемыми релизами (CAS) и crash recovery.
 - **Backend as Configuration**: коллекции со схемой, публичный Data API, формы,
-  медиа — декларативно, без серверного кода.
+  Commerce с серверной корзиной и заказами, медиа — декларативно, без серверного кода.
 - **Management as MCP**: 20+ tools + resources + development contract; OAuth 2.1
   (+ PKCE) обязателен для MCP.
 - **Self-contained TLS**: HTTPS через Let's Encrypt (CertMagic) внутри Core —
@@ -57,13 +57,16 @@
 | 007 Release | [specs/007-release](./specs/007-release/spec.md) | A007 |
 | 008 Self-contained | [specs/008-self-contained](./specs/008-self-contained/spec.md) | A008 |
 | 009 Agent knowledge | [specs/009-agent-knowledge](./specs/009-agent-knowledge/spec.md) | A009 |
+| 010 Dynamic pages | [specs/010-dynamic-pages](./specs/010-dynamic-pages/spec.md) | A010 |
+| 011 Commerce | [specs/011-commerce](./specs/011-commerce/spec.md) | A011 |
+| 012 Agent Skills | [specs/012-mcp-agent-skills](./specs/012-mcp-agent-skills/spec.md) | предлагается |
 
 Локальная проверка перед PR — `go test ./...` (unit + интеграционные) и
 `scripts/ci.sh` (gofmt, vet, race, govulncheck, release gates).
 
 ## Локальный запуск (из исходников)
 
-Нужен только Go 1.26+ (CGO не требуется); Node/npm и базы данных нет.
+Нужен только Go 1.26.12+ (CGO не требуется); Node/npm и базы данных нет.
 
 ```bash
 git clone <repo> && cd mcp-hosting

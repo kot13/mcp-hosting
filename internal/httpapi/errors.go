@@ -53,6 +53,14 @@ const (
 	CodeChecksumMismatch ErrorCode = "checksum_mismatch"
 	CodeStaleActive      ErrorCode = "stale_active_deployment"
 	CodeIntegrity        ErrorCode = "integrity_failed"
+	// Stage 011 Commerce codes.
+	CodeConfirmationRequired ErrorCode = "confirmation_required"
+	CodeCartEmpty            ErrorCode = "cart_empty"
+	CodeCartIncompatible     ErrorCode = "cart_incompatible"
+	CodeProductUnavailable   ErrorCode = "product_unavailable"
+	CodeInvalidTransition    ErrorCode = "invalid_transition"
+	CodeOrderStaleVersion    ErrorCode = "stale_order_version"
+	CodeCommerceIdempotency  ErrorCode = "idempotency_conflict"
 )
 
 // APIError is an error that can be rendered with the shared contract.

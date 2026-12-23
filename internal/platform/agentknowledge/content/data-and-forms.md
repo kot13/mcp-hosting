@@ -74,3 +74,17 @@ The original bundle keeps working, because forms are only replaced when a new
 release is published.
 
 {{forms_example}}
+
+## Commerce (optional)
+
+For a storefront add `backend/commerce.json` and reference it as `backend.commerce`
+in the manifest. The catalog maps one collection's public fields; the
+`public_read` allowlist still applies on every request. `POST /_api/commerce/v1/checkout`
+requires the `quote_token` from the current cart, an `Idempotency-Key`, the
+session cookie, same-origin request and `X-Commerce-CSRF`; the headless SDK at
+`/_platform/commerce/v1.js` handles those headers. A 409 `confirmation_required`
+means show the refreshed cart and submit again; do not loop automatically.
+Orders remain after product deletion and release rollback. Order PII requires
+`commerce:pii:read`; the list never includes it. The sign-off scopes are
+`commerce:orders:read`, `commerce:orders:write`, `commerce:pii:read` and
+`commerce:pii:erase`.

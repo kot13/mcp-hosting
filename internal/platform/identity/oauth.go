@@ -161,7 +161,7 @@ func (o *OAuth) RegisterClient(ctx context.Context, params RegisterClientParams)
 	}
 	for _, scope := range scopes {
 		parsed, err := security.ParseScope(scope)
-		if err != nil || (parsed != security.ScopeSitesRead && parsed != security.ScopeSitesWrite) {
+		if err != nil || !grantableOAuthScope(parsed) {
 			return Client{}, oauthError(OAuthInvalidRequest, "unsupported scope: "+scope)
 		}
 	}
@@ -409,6 +409,19 @@ func roleAllowsScopes(role security.Role, scopes []string) bool {
 		}
 	}
 	return true
+}
+
+// grantableOAuthScope is the scope allowlist for MCP clients. Installation
+// administration and token-management scopes are deliberately absent.
+func grantableOAuthScope(scope security.Scope) bool {
+	switch scope {
+	case security.ScopeSitesRead, security.ScopeSitesWrite,
+		security.ScopeCommerceOrdersRead, security.ScopeCommerceOrdersWrite,
+		security.ScopeCommercePIIRead:
+		return true
+	default:
+		return false
+	}
 }
 
 // narrowScopes drops scopes the current role no longer grants. A demoted user

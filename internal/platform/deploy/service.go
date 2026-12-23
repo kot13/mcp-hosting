@@ -118,9 +118,13 @@ type SchemaIntegrator interface {
 	LockSchemaChange(ctx context.Context, siteID string) (func(), error)
 	CheckBundleSchema(ctx context.Context, siteID string, desired []byte) error
 	CheckBundleForms(ctx context.Context, siteID string, desiredSchema, desiredForms []byte) error
+	CheckBundleCommerce(ctx context.Context, siteID string, desiredSchema, desiredCommerce []byte) error
 	// StoreReleaseForms records a release's forms declaration without activating
 	// anything.
 	StoreReleaseForms(ctx context.Context, siteID, deploymentID string, payload []byte) error
+	// StoreReleaseCommerce records a release's Commerce declaration without
+	// activating it.
+	StoreReleaseCommerce(ctx context.Context, siteID, deploymentID string, payload []byte) error
 	ApplyBundleSchema(ctx context.Context, siteID, deploymentID string, desired []byte) error
 	CompleteSchemaTransition(ctx context.Context, siteID, deploymentID string) error
 	AbandonSchemaTransition(ctx context.Context, siteID, deploymentID string) error
@@ -658,6 +662,13 @@ func (s *Service) Validate(ctx context.Context, actor security.Principal, siteID
 		if err := s.integrator.CheckBundleForms(ctx, dep.SiteID, report.DesiredSchema, report.DesiredForms); err != nil {
 			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "forms_conflict",
 				"bundle forms declaration is invalid for the effective schema", report, siteDir)
+			return ValidateResult{Deployment: s.reload(ctx, dep.ID), Report: *report}, err
+		}
+	}
+	if len(report.DesiredCommerce) > 0 && s.integrator != nil {
+		if err := s.integrator.CheckBundleCommerce(ctx, dep.SiteID, report.DesiredSchema, report.DesiredCommerce); err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "commerce_conflict",
+				"bundle commerce declaration is invalid for the effective schema", report, siteDir)
 			return ValidateResult{Deployment: s.reload(ctx, dep.ID), Report: *report}, err
 		}
 	}

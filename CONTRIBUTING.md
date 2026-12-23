@@ -19,7 +19,7 @@ go test ./...
 scripts/ci.sh
 ```
 
-Requirements: Go 1.26+, no CGO. Integration tests use `httptest` and temp
+Requirements: Go 1.26.12+, no CGO. Integration tests use `httptest` and temp
 directories; `scripts/smoke-bare-metal.sh` exercises the two binaries end to end
 on a host without extra runtimes.
 

@@ -22,6 +22,7 @@ import (
 	"mcp-hosting/internal/platform/analytics"
 	"mcp-hosting/internal/platform/backup"
 	"mcp-hosting/internal/platform/capabilities"
+	"mcp-hosting/internal/platform/commerce"
 	"mcp-hosting/internal/platform/config"
 	"mcp-hosting/internal/platform/content"
 	"mcp-hosting/internal/platform/deploy"
@@ -44,6 +45,7 @@ type Deps struct {
 	Content     *content.Service
 	Media       *media.Service
 	Forms       *formsapi.Service
+	Commerce    *commerce.Service
 	Domains     *domain.Service
 	Backup      *backup.Service
 	Analytics   *analytics.Service
@@ -139,6 +141,7 @@ func (s *Service) ServerFor(principal security.Principal) *mcp.Server {
 	s.registerContentTools(server, principal)
 	s.registerMediaTools(server, principal)
 	s.registerFormTools(server, principal)
+	s.registerCommerceTools(server, principal)
 	s.registerDomainTools(server, principal)
 	s.registerBackupTools(server, principal)
 	s.registerSEOTools(server, principal)

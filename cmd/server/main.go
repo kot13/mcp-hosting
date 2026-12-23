@@ -131,7 +131,7 @@ func run(stdout, stderr io.Writer) int {
 	jobsCtx, stopJobs := context.WithCancel(context.Background())
 	defer stopJobs()
 	var jobsWG sync.WaitGroup
-	jobsWG.Add(3)
+	jobsWG.Add(4)
 	go func() {
 		defer jobsWG.Done()
 		application.StartJobs(jobsCtx)
@@ -143,6 +143,10 @@ func run(stdout, stderr io.Writer) int {
 	go func() {
 		defer jobsWG.Done()
 		application.StartBackups(jobsCtx)
+	}()
+	go func() {
+		defer jobsWG.Done()
+		application.StartCommerce(jobsCtx)
 	}()
 
 	listenerErrors := make(chan error, 4)

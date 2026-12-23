@@ -38,6 +38,7 @@ type Manifest struct {
 type Backend struct {
 	Collections string `json:"collections,omitempty"`
 	Forms       string `json:"forms,omitempty"`
+	Commerce    string `json:"commerce,omitempty"`
 	Routes      string `json:"routes,omitempty"`
 }
 
@@ -136,6 +137,11 @@ func ParseManifest(body []byte, maxBytes int64) (Manifest, []model.ValidationIss
 	if manifest.Backend != nil && strings.TrimSpace(manifest.Backend.Routes) != "" {
 		if manifest.Backend.Routes != "backend/routes.json" {
 			return fail("unsupported_field", `backend.routes must reference "backend/routes.json"`)
+		}
+	}
+	if manifest.Backend != nil && strings.TrimSpace(manifest.Backend.Commerce) != "" {
+		if manifest.Backend.Commerce != "backend/commerce.json" {
+			return fail("unsupported_field", `backend.commerce must reference "backend/commerce.json"`)
 		}
 	}
 

@@ -419,6 +419,62 @@ func ensureServiceTables(ctx context.Context, db *sql.DB) error {
 			forms_json TEXT NOT NULL,
 			updated_at TEXT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS _release_commerce (
+			deployment_id TEXT PRIMARY KEY,
+			commerce_json TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS _commerce_carts (
+			id TEXT PRIMARY KEY,
+			session_token_hash BLOB NOT NULL UNIQUE,
+			currency TEXT NOT NULL,
+			catalog_fingerprint TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			expires_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS _commerce_carts_expiry ON _commerce_carts (expires_at)`,
+		`CREATE TABLE IF NOT EXISTS _commerce_cart_items (
+			id TEXT PRIMARY KEY,
+			cart_id TEXT NOT NULL REFERENCES _commerce_carts(id) ON DELETE CASCADE,
+			product_id TEXT NOT NULL,
+			quantity_units INTEGER NOT NULL CHECK (quantity_units > 0),
+			quantity_scale INTEGER NOT NULL CHECK (quantity_scale >= 0 AND quantity_scale <= 6),
+			UNIQUE (cart_id, product_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS _commerce_orders (
+			id TEXT PRIMARY KEY,
+			number TEXT NOT NULL UNIQUE,
+			status TEXT NOT NULL CHECK (status IN ('new','processing','completed','cancelled')),
+			customer_data TEXT,
+			customer_redacted_at TEXT,
+			total_minor INTEGER NOT NULL CHECK (total_minor >= 0),
+			currency TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			version INTEGER NOT NULL DEFAULT 1
+		)`,
+		`CREATE INDEX IF NOT EXISTS _commerce_orders_created ON _commerce_orders (created_at, id)`,
+		`CREATE INDEX IF NOT EXISTS _commerce_orders_status ON _commerce_orders (status, created_at)`,
+		`CREATE TABLE IF NOT EXISTS _commerce_order_items (
+			id TEXT PRIMARY KEY,
+			order_id TEXT NOT NULL REFERENCES _commerce_orders(id) ON DELETE RESTRICT,
+			product_id TEXT NOT NULL,
+			product_snapshot TEXT NOT NULL,
+			price_minor INTEGER NOT NULL CHECK (price_minor >= 0),
+			quantity_units INTEGER NOT NULL CHECK (quantity_units > 0),
+			quantity_scale INTEGER NOT NULL CHECK (quantity_scale >= 0 AND quantity_scale <= 6),
+			total_minor INTEGER NOT NULL CHECK (total_minor >= 0)
+		)`,
+		`CREATE INDEX IF NOT EXISTS _commerce_order_items_order ON _commerce_order_items (order_id)`,
+		`CREATE TABLE IF NOT EXISTS _commerce_checkout_requests (
+			session_token_hash BLOB NOT NULL,
+			key_hash BLOB NOT NULL,
+			request_fingerprint TEXT NOT NULL,
+			order_id TEXT NOT NULL REFERENCES _commerce_orders(id) ON DELETE RESTRICT,
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (session_token_hash, key_hash)
+		)`,
 		`CREATE TABLE IF NOT EXISTS _forms (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			deployment_id TEXT NOT NULL DEFAULT '',

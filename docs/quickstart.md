@@ -15,7 +15,7 @@ runbooks по эксплуатации — в [runbooks/](runbooks/).
 `hosting-server` и `hosting` плюс каталог данных.
 
 ```bash
-VERSION=0.2.3
+VERSION=0.3.0
 ARCH=amd64  # или arm64
 BUNDLE="mcp-hosting-${VERSION}-linux-${ARCH}"
 DOWNLOAD="https://github.com/kot13/mcp-hosting/releases/download/v${VERSION}"
@@ -50,7 +50,7 @@ hosting bootstrap --json          # печатает admin-токен один �
 
 ## Локальная разработка
 
-Требуется только Go 1.26+ (CGO не нужен). Краткая версия — в
+Требуется только Go 1.26.12+ (CGO не нужен). Краткая версия — в
 [README](../README.md#локальный-запуск-из-исходников).
 
 ### Сборка и первый запуск

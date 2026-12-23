@@ -26,6 +26,12 @@ var CollectionsSchema string
 //go:embed forms-v1.json
 var FormsSchema string
 
+// CommerceSchema is schemas/commerce/v1.schema.json: the declarative Commerce
+// configuration (backend/commerce.json).
+//
+//go:embed commerce-v1.json
+var CommerceSchema string
+
 // OpenAPI is schemas/openapi/management-v1.json.
 //
 //go:embed openapi-management-v1.json

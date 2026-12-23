@@ -3370,6 +3370,534 @@
           }
         }
       }
+    },
+    "/_api/commerce/v1/cart": {
+      "get": {
+        "operationId": "commerceCartGet",
+        "summary": "Read the anonymous server-side cart.",
+        "description": "Returns cart state, quote and CSRF token. An absent cart is empty, not 404. Sets the HttpOnly session cookie.",
+        "responses": {
+          "200": {
+            "description": "Cart state."
+          }
+        }
+      },
+      "delete": {
+        "operationId": "commerceCartClear",
+        "summary": "Clear the cart.",
+        "description": "Requires the Commerce session cookie, same-origin request and X-Commerce-CSRF header.",
+        "parameters": [
+          {
+            "name": "X-Commerce-CSRF",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success."
+          }
+        }
+      }
+    },
+    "/_api/commerce/v1/cart/items": {
+      "post": {
+        "operationId": "commerceCartAddItem",
+        "summary": "Add a product to the cart.",
+        "description": "Uses current server-side price and availability. Requires the session cookie, same-origin request and X-Commerce-CSRF header.",
+        "parameters": [
+          {
+            "name": "X-Commerce-CSRF",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "product_id",
+                  "quantity"
+                ],
+                "properties": {
+                  "product_id": {
+                    "type": "string"
+                  },
+                  "quantity": {
+                    "oneOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?$"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success."
+          }
+        }
+      }
+    },
+    "/_api/commerce/v1/cart/items/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "patch": {
+        "operationId": "commerceCartUpdateItem",
+        "summary": "Set the quantity of a cart item.",
+        "description": "Absolute quantity; integer or decimal string. Requires the session cookie, same-origin request and X-Commerce-CSRF header.",
+        "parameters": [
+          {
+            "name": "X-Commerce-CSRF",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "quantity"
+                ],
+                "properties": {
+                  "quantity": {
+                    "oneOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?$"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success."
+          }
+        }
+      },
+      "delete": {
+        "operationId": "commerceCartRemoveItem",
+        "summary": "Remove a cart item.",
+        "description": "Idempotent. Requires the session cookie, same-origin request and X-Commerce-CSRF header.",
+        "parameters": [
+          {
+            "name": "X-Commerce-CSRF",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success."
+          }
+        }
+      }
+    },
+    "/_api/commerce/v1/checkout": {
+      "post": {
+        "operationId": "commerceCheckout",
+        "summary": "Confirm the quote and create an order.",
+        "description": "Customer, quote_token and Idempotency-Key are required. A stale quote returns 409 confirmation_required with a fresh cart and creates no order.",
+        "parameters": [
+          {
+            "name": "X-Commerce-CSRF",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "customer",
+                  "quote_token"
+                ],
+                "properties": {
+                  "customer": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "quote_token": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Order created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "order",
+                    "replayed"
+                  ],
+                  "properties": {
+                    "order": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "status",
+                        "total_minor",
+                        "currency"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "total_minor": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "currency": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "replayed": {
+                      "type": "boolean"
+                    },
+                    "cart": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Stored order replayed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "order",
+                    "replayed"
+                  ],
+                  "properties": {
+                    "order": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "status",
+                        "total_minor",
+                        "currency"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "total_minor": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "currency": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "replayed": {
+                      "type": "boolean"
+                    },
+                    "cart": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Confirmation required or idempotency conflict."
+          }
+        }
+      }
+    },
+    "/_platform/commerce/v1.js": {
+      "get": {
+        "operationId": "commerceSDK",
+        "summary": "Download the headless Commerce SDK.",
+        "description": "Static dependency-free wrapper over the same REST endpoints; no UI or CSS.",
+        "responses": {
+          "200": {
+            "description": "Success."
+          }
+        }
+      }
+    },
+    "/management/v1/sites/{site_id}/commerce": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SiteID"
+        }
+      ],
+      "get": {
+        "operationId": "getCommerceConfig",
+        "summary": "Read the active Commerce declaration.",
+        "description": "Catalog mappings and checkout field rules of the active release. Never returns orders or customer data.",
+        "responses": {
+          "200": {
+            "description": "Configuration or enabled=false."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/management/v1/sites/{site_id}/orders": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SiteID"
+        }
+      ],
+      "get": {
+        "operationId": "listCommerceOrders",
+        "summary": "List order summaries.",
+        "description": "Newest-first summaries without customer data. Requires commerce:orders:read.",
+        "responses": {
+          "200": {
+            "description": "Order summaries."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/management/v1/sites/{site_id}/orders/{order_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SiteID"
+        },
+        {
+          "name": "order_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getCommerceOrder",
+        "summary": "Read one order.",
+        "description": "Customer data requires commerce:pii:read; otherwise it is explicitly marked restricted.",
+        "responses": {
+          "200": {
+            "description": "Order detail."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/management/v1/sites/{site_id}/orders/{order_id}/status": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SiteID"
+        },
+        {
+          "name": "order_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "updateCommerceOrderStatus",
+        "summary": "Change an order status.",
+        "description": "Fixed state machine. Requires commerce:orders:write. expected_version rejects lost updates.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "status",
+                  "expected_version"
+                ],
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "processing",
+                      "completed",
+                      "cancelled",
+                      "new"
+                    ]
+                  },
+                  "expected_version": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated order."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/management/v1/sites/{site_id}/orders/{order_id}/redact": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SiteID"
+        },
+        {
+          "name": "order_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "redactCommerceOrder",
+        "summary": "Erase customer data from an order.",
+        "description": "Requires commerce:pii:erase. Irreversible and audited; financial records and idempotency are preserved.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "confirm"
+                ],
+                "properties": {
+                  "confirm": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Redacted order."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "description": "Explicit confirmation is required."
+          }
+        }
+      }
+    },
+    "/portal/orders/status": {
+      "post": {
+        "operationId": "portalUpdateCommerceOrderStatus",
+        "summary": "Update an order status from the Account Portal.",
+        "description": "Portal session, CSRF and account role check. Uses the same order state machine as the management API.",
+        "responses": {
+          "303": {
+            "description": "Order status redirect."
+          },
+          "401": {
+            "description": "Portal authentication required."
+          },
+          "403": {
+            "description": "CSRF or role check failed."
+          },
+          "409": {
+            "description": "Invalid transition or stale version."
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3395,7 +3923,7 @@
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Opaque platform credential, e.g. mch_... . Shown once at issuance; only a SHA-256 digest is stored. Scopes: admin, sites:read, sites:write, tokens:write, accounts:write, collections:read, collections:write."
+        "description": "Opaque platform credential, e.g. mch_... . Shown once at issuance; only a SHA-256 digest is stored. Scopes: admin, sites:read, sites:write, tokens:write, accounts:write, collections:read, collections:write, commerce:orders:read, commerce:orders:write, commerce:pii:read, commerce:pii:erase."
       },
       "mcpOAuth": {
         "type": "oauth2",
@@ -3405,7 +3933,10 @@
             "tokenUrl": "/oauth/token",
             "scopes": {
               "sites:read": "Read sites and their records for the selected account.",
-              "sites:write": "Change sites and their records for the selected account."
+              "sites:write": "Change sites and their records for the selected account.",
+              "commerce:orders:read": "Read Commerce orders without customer data.",
+              "commerce:orders:write": "Change Commerce order statuses.",
+              "commerce:pii:read": "Read customer contact data in Commerce orders."
             }
           }
         }

@@ -10,6 +10,7 @@
 - [Website Bundle v1](#website-bundle-v1)
 - [Коллекции и Data API](#коллекции-и-data-api)
 - [Формы и заявки](#формы-и-заявки)
+- [Commerce](#commerce-011)
 - [Пользователи, аккаунты и OAuth](#пользователи-аккаунты-и-oauth)
 - [MCP (управление агентом)](#mcp-управление-агентом)
 - [Бэкапы, экспорт и восстановление](#бэкапы-экспорт-и-восстановление)
@@ -34,12 +35,15 @@
 | 007 Release | [specs/007-release/spec.md](../specs/007-release/spec.md) | release candidate; ограничения — в [отчёте](reports/007-release-readiness.md) |
 | 008 Self-contained | [specs/008-self-contained/spec.md](../specs/008-self-contained/spec.md) | частично реализован; см. [отчёт](reports/008-self-contained-report.md) |
 | 009 Agent knowledge | [specs/009-agent-knowledge/spec.md](../specs/009-agent-knowledge/spec.md) | реализован; см. [отчёт](reports/009-agent-knowledge-report.md) |
+| 010 Dynamic pages | [specs/010-dynamic-pages/spec.md](../specs/010-dynamic-pages/spec.md) | реализован в 0.2.2; см. [отчёт](reports/010-dynamic-pages-report.md) |
+| 011 Commerce | [specs/011-commerce/spec.md](../specs/011-commerce/spec.md) | реализован, A011 покрывается тестами |
+| 012 Agent Skills | [specs/012-mcp-agent-skills/spec.md](../specs/012-mcp-agent-skills/spec.md) | предлагается |
 
 Работает: Core (Go, один процесс), auth/RBAC и scoped credentials, реестр сайтов,
 Website Bundle v1 с безопасной валидацией ZIP, pipeline
 `prepare → upload → validate → publish → rollback`, неизменяемые релизы с CAS и
 crash recovery, статическая раздача, preview, SQLite на сайт (LRU), типизированные
-коллекции, public Data API, медиа, MCP-сервер (23 tool'а), CLI, self-contained TLS
+коллекции, public Data API, медиа, MCP-сервер (42 tool'а), CLI, self-contained TLS
 (CertMagic в Core), аудит, метрики, CI.
 
 Не реализовано: SPA fallback, произвольный SQL/JOIN, полнотекстовый поиск,
@@ -76,6 +80,9 @@ wildcard TLS и автоматический DNS, S3-адаптер бэкапо
 - Upload credential привязан к site/deployment, живёт `UPLOAD_TTL`, проверяет размер и SHA-256.
 - Чужой сайт/деплой неотличим от отсутствующего (`404`); site-scoped токен ограничен одним сайтом.
 - Превью: `/_platform/preview/<signed-token>/...` на origin сайта, только GET/HEAD.
+  Скрипты выполняются в изолированном контексте. Модули и таблицы стилей
+  из bundle загружаются по подписанному пути. Для чтения публичных коллекций
+  из JavaScript используется тот же префикс перед `/_api/v1/collections/...`.
 
 Раздача: `/` → `index.html`; `/path/` → `path/index.html`; `/path` → 301 `/path/`;
 404 — настроенная HTML-страница; `ETag`/`If-None-Match`, `Last-Modified`, MIME
@@ -245,6 +252,71 @@ manifest.json  ... unsupported fields at build_command: unknown field
 Путь, оканчивающийся на поле формы — ошибка поля, на `actions[i]` — ошибка действия.
 Те же правила проверяет локальный `hosting bundle validate <zip|dir> [--json]`
 до загрузки ZIP (`platform://schema/forms/v1` доступен и как MCP-ресурс).
+
+---
+
+## Commerce (011)
+
+Commerce — необязательная capability `core.commerce`. Она включается только
+действующим релизом и описывается файлом `backend/commerce.json`, который
+подключается полем `backend.commerce` manifest. Это не отдельный сервис и не
+исполняемый код: платформа использует существующие per-site SQLite, Data Engine
+и проверки доступа.
+
+Конфигурация задаёт валюту, одну коллекцию с отображением полей `title`,
+`price_minor`, `available` и необязательных `image`/`external_id`, TTL корзины,
+точность количества `quantity_scale` (0–6) и поля checkout. Все отображаемые поля
+должны входить в текущий `public_read`; скрытые записи не продаются. Цены
+хранятся целыми в минимальных единицах, количество — целыми единицами с
+фиксированной шкалой. Деньги и итоги считает только сервер; публичный товар
+имеет системный `id`, а `external_id` служит лишь отображением.
+
+Публичное API на origin сайта: `/_api/commerce/v1/cart`, `cart/items`,
+`cart/items/{id}`, `checkout`. Мутации — JSON, требуют session cookie, проверки
+same-origin и заголовка `X-Commerce-CSRF`; SDK получает его через `GET cart`.
+Cookie анонимной сессии HttpOnly и хранится на сервере только как хеш. Корзина
+создаётся при первом добавлении товара и очищается после checkout; заказы и
+записи идемпотентности не удаляются вместе с ней. `GET cart` возвращает `quote`
+и `quote_token`, когда корзина непуста и все строки доступны. `POST checkout`
+принимает `customer`, `quote_token` и обязательный `Idempotency-Key`. Если цена,
+доступность, состав или количество изменились, возвращается
+`409 confirmation_required` со свежей корзиной и новый заказ не создаётся.
+Заказ, строки-снимки, запись идемпотентности и очистка корзины
+фиксируются одной транзакцией; повтор с тем же ключом возвращает тот же заказ.
+
+Headless SDK без зависимостей и UI отдаётся по `/_platform/commerce/v1.js`:
+`commerce.cart.get/add/update/remove/clear`, `commerce.checkout(customer)`,
+`commerce.on/off`. События `cart.changed` и `order.created` — локальные
+уведомления, не очередь. SDK не повторяет `confirmation_required`
+автоматически. REST использует snake_case, SDK — camelCase. Декларация
+проверяется строго: JSON Schema — `platform://schema/commerce/v1`.
+
+Системные таблицы сайта: `_commerce_carts`, `_commerce_cart_items`,
+`_commerce_orders`, `_commerce_order_items`, `_commerce_checkout_requests`.
+Они принадлежат платформе, не входят в пользовательскую схему и переживают
+rollback и миграции коллекций. Очистка по TTL удаляет только корзины. Заказы
+в v1 автоматически не истекают; полный экспорт сайта с `customer_data` требует
+`commerce:pii:read`.
+
+Scope’ы управления: `commerce:orders:read`, `commerce:orders:write`,
+`commerce:pii:read`, `commerce:pii:erase`. `commerce_get_config`, `orders_list`,
+`orders_get` и `orders_update_status` доступны через MCP; изменение статуса
+использует confirmation-flow. Список заказов PII не содержит, а `orders_get`
+показывает её только при `commerce:pii:read`. В Account Portal есть вкладка
+«Заказы»: она показывает заказы сайтов аккаунта, карточку с позициями и
+изменяет статус по той же матрице переходов. Портал использует те же доменные
+методы и отдельные проверки доступа к заказам; PII в нём намеренно не
+отображается — для этого нужен management API с `commerce:pii:read`.
+`orders_get` и управление статусом остаются доступны после отключения Commerce
+в новом релизе. Management API требует положительный `expected_version` для
+изменения статуса и тело `{"confirm":true}` для стирания PII. Стирание обнуляет
+`customer_data`, сохраняя сумму, снимки и идемпотентность; уже выданные экспорты
+и резервные копии оно не отзывает.
+
+Не входят в этап: платежи, доставка, налоги, скидки, резервирование склада,
+варианты товара и публичный просмотр истории заказов. Нормативная спецификация —
+[011 Commerce](../specs/011-commerce/spec.md), решения —
+[ADR-0036](adr/0036-commerce.md).
 
 ---
 
@@ -495,3 +567,7 @@ additive-миграции; нет JOIN/агрегаций/полнотексто
 **Hosting (002):** SPA fallback не реализован; preview-ссылка не отзывается досрочно;
 один экземпляр Core на SQLite-базу; multi-node/HA не поддерживаются; лимиты
 технические, не лицензионные.
+
+**Commerce (011):** нет платежей, доставки, налогов, скидок, вариантов и складского
+учёта; заказы и PII автоматически не удаляются; TTL применяется к корзинам, а не
+к заказам. Автоматическая retention-политика заказов — будущий этап.

@@ -91,6 +91,7 @@ func TestParseManifest(t *testing.T) {
 		"unknown public_dir": `{"schema_version":1,"name":"x","public_dir":"dist"}`,
 		"unsafe not_found":   `{"schema_version":1,"name":"x","routing":{"not_found":"../secret"}}`,
 		"bad routes path":    `{"schema_version":1,"name":"x","backend":{"routes":"backend/wrong.json"}}`,
+		"bad commerce path":  `{"schema_version":1,"name":"x","backend":{"commerce":"backend/other.json"}}`,
 		"two objects":        `{"schema_version":1,"name":"x"}{"schema_version":1,"name":"y"}`,
 		"trailing garbage":   `{"schema_version":1,"name":"x"} garbage`,
 		"wrong type":         `{"schema_version":"1","name":"x"}`,
@@ -102,6 +103,7 @@ func TestParseManifest(t *testing.T) {
 		"unknown public_dir": "unsupported_field",
 		"unsafe not_found":   "manifest_invalid",
 		"bad routes path":    "unsupported_field",
+		"bad commerce path":  "unsupported_field",
 		"two objects":        "manifest_invalid",
 		"trailing garbage":   "manifest_invalid",
 		"wrong type":         "invalid JSON",
@@ -531,6 +533,7 @@ func TestManifestSchemaMatchesGoStruct(t *testing.T) {
 	}
 	for _, needle := range []string{
 		`"schema_version"`, `"name"`, `"public_dir"`, `"backend"`, `"routing"`, `"site"`, `"features"`,
+		`"commerce"`,
 		`"additionalProperties": false`,
 	} {
 		if !bytes.Contains(body, []byte(needle)) {

@@ -157,6 +157,7 @@ func (s *Service) developmentContract() map[string]any {
 			"public_read": "/_api/v1/collections/<collection>",
 			"media":       "/_media/<media_id>",
 			"forms":       "/_forms/v1/<form>",
+			"commerce":    "/_api/commerce/v1/cart",
 		},
 		"tools":    s.contractTools(),
 		"workflow": kg.Workflow(),
@@ -169,12 +170,21 @@ func (s *Service) developmentContract() map[string]any {
 			"forms":      agentknowledge.ExampleFormsURI,
 		},
 		"forms": s.formsContract(),
+		"commerce": map[string]any{
+			"declaration": "backend/commerce.json",
+			"schema":      agentknowledge.CommerceSchemaURI,
+			"api":         "/_api/commerce/v1/cart",
+			"sdk":         "/_platform/commerce/v1.js",
+			"quote":       "checkout requires the quote_token from the current cart; a stale quote returns 409 confirmation_required with refreshed state",
+			"idempotency": "checkout requires Idempotency-Key and replays the same order for the same session, key and request",
+		},
 		"resources": map[string]string{
 			"instructions":       "platform://instructions",
 			"bundle_schema":      "platform://schema/bundle/v1",
 			"collections_schema": "platform://schema/collections/v1",
 			"routes_schema":      "platform://schema/routes/v1",
 			"forms_schema":       agentknowledge.FormsSchemaURI,
+			"commerce_schema":    agentknowledge.CommerceSchemaURI,
 			"forms_topic":        agentknowledge.TopicURI(agentknowledge.TopicDataAndForms),
 			"openapi":            "platform://openapi/management-v1",
 			"example_plain_html": "platform://examples/plain-html",
@@ -194,6 +204,7 @@ func (s *Service) developmentContract() map[string]any {
 		bundleContract["home_page"] = "Exactly one of public/index.html or a dynamic route with path /"
 		body["dynamic_pages"] = dynamicPagesContract()
 	}
+	body["bundle"].(map[string]any)["layout"] = append(body["bundle"].(map[string]any)["layout"].([]string), "backend/commerce.json")
 	return body
 }
 
@@ -660,6 +671,9 @@ func (s *Service) registerResources(server *mcp.Server) {
 		}},
 		{agentknowledge.FormsSchemaURI, "forms-schema", "Forms declaration v1, backend/forms.json (JSON Schema 2020-12).", "application/json", func() (string, error) {
 			return assets.FormsSchema, nil
+		}},
+		{agentknowledge.CommerceSchemaURI, "commerce-schema", "Commerce declaration v1, backend/commerce.json (JSON Schema 2020-12).", "application/json", func() (string, error) {
+			return assets.CommerceSchema, nil
 		}},
 		{agentknowledge.ExampleFormsURI, "example-forms", "Working demo-request form bundle: collections, forms, page and 404.", "text/markdown", func() (string, error) {
 			return kg.Example("forms")

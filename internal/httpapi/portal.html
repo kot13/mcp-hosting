@@ -118,6 +118,7 @@
     <section class="card">
       {{if eq .Tab "sites"}}{{template "sites" .}}{{end}}
       {{if eq .Tab "members"}}{{template "members" .}}{{end}}
+      {{if eq .Tab "orders"}}{{template "orders" .}}{{end}}
       {{if eq .Tab "tokens"}}{{template "tokens" .}}{{end}}
       {{if eq .Tab "mcp"}}{{template "mcp" .}}{{end}}
       {{if eq .Tab "accounts"}}{{template "accounts" .}}{{end}}
@@ -214,6 +215,69 @@
   {{end}}
 {{end}}
 
+{{define "orders"}}
+  <h2>Заказы</h2>
+  {{if not .CanReadOrders}}
+    <p class="muted">Недостаточно прав для просмотра заказов.</p>
+  {{else}}
+    {{if .OrderDetail}}
+      {{with .OrderDetail}}
+      <p><a href="{{.BackURL}}">← К списку заказов</a></p>
+      <h3>Заказ {{.Number}}</h3>
+      <p class="muted">{{.SiteName}} · {{.CreatedAt}} · <span class="pill">{{.Status}}</span></p>
+      <p>Сумма: <strong>{{.Total}}</strong></p>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Позиции заказа">
+        <table>
+          <thead><tr><th scope="col">Товар</th><th scope="col">Количество</th><th scope="col">Цена</th><th scope="col">Итого</th></tr></thead>
+          <tbody>
+            {{range .Items}}
+            <tr><th scope="row">{{.Title}}</th><td>{{.Quantity}}</td><td>{{.UnitPrice}}</td><td>{{.Total}}</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      <p class="muted">Персональные данные покупателя здесь не показываются. Для этого используйте management API с правом commerce:pii:read.</p>
+      {{if $.CanUpdateOrders}}
+        {{if .StatusOptions}}
+        <form method="post" action="/portal/orders/status" class="row fields">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="account_id" value="{{$.SelectedAccount.ID}}">
+          <input type="hidden" name="site_id" value="{{.SiteID}}">
+          <input type="hidden" name="order_id" value="{{.OrderID}}">
+          <input type="hidden" name="expected_version" value="{{.Version}}">
+          <label class="field">Новый статус
+            <select name="status">
+              {{range .StatusOptions}}<option value="{{.}}">{{.}}</option>{{end}}
+            </select>
+          </label>
+          <button>Изменить статус</button>
+        </form>
+        {{else}}<p class="muted">Для этого заказа нет доступных переходов статуса.</p>{{end}}
+      {{end}}
+      {{end}}
+    {{else}}
+      {{if .Orders}}
+      <p class="muted">Показаны последние заказы ваших сайтов. Персональные данные доступны только через management API с отдельным правом.</p>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Список заказов">
+        <table>
+          <thead><tr><th scope="col">Заказ</th><th scope="col">Сайт</th><th scope="col">Статус</th><th scope="col">Сумма</th><th scope="col">Создан</th><th scope="col">Открыть</th></tr></thead>
+          <tbody>
+            {{range .Orders}}
+            <tr>
+              <th scope="row">{{.Number}}<span class="cell-detail muted">{{.ItemCount}} поз. · <code>{{.OrderID}}</code></span></th>
+              <td>{{.SiteName}}</td><td><span class="pill">{{.Status}}</span></td>
+              <td>{{.Total}}</td><td>{{.CreatedAt}}</td>
+              <td><a href="{{.URL}}">Открыть</a></td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{else}}<p class="muted">Заказов пока нет.</p>{{end}}
+    {{end}}
+  {{end}}
+{{end}}
+
 {{define "tokens"}}
   <h2>Персональные и сервисные токены</h2>
   {{if .Tokens}}
@@ -258,6 +322,10 @@
         <div class="row">
           <label class="check"><input type="checkbox" name="scope_sites_read" checked> sites:read</label>
           <label class="check"><input type="checkbox" name="scope_sites_write" checked> sites:write</label>
+          <label class="check"><input type="checkbox" name="scope_commerce_orders_read"> commerce:orders:read</label>
+          <label class="check"><input type="checkbox" name="scope_commerce_orders_write"> commerce:orders:write</label>
+          <label class="check"><input type="checkbox" name="scope_commerce_pii_read"> commerce:pii:read</label>
+          <label class="check"><input type="checkbox" name="scope_commerce_pii_erase"> commerce:pii:erase</label>
         </div>
       </fieldset>
       <button>Создать</button>

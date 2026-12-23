@@ -9,6 +9,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcp-hosting/internal/platform/commerce"
 	"mcp-hosting/internal/platform/content"
 	"mcp-hosting/internal/platform/deploy"
 	"mcp-hosting/internal/platform/media"
@@ -78,6 +79,24 @@ func toAPIError(err error, requestID string) apiError {
 		errors.Is(err, model.ErrNotFound):
 		base.Code = "not_found"
 		base.Message = "resource not found"
+	case errors.Is(err, commerce.ErrNotActive), errors.Is(err, commerce.ErrProductNotFound),
+		errors.Is(err, commerce.ErrItemNotFound), errors.Is(err, commerce.ErrOrderNotFound),
+		errors.Is(err, commerce.ErrCartNotFound):
+		base.Code = "not_found"
+		base.Message = "resource not found"
+	case errors.Is(err, commerce.ErrValidation), errors.Is(err, commerce.ErrInvalidQuantity),
+		errors.Is(err, commerce.ErrInvalidStatus):
+		base.Code = "validation_failed"
+		base.Message = "commerce request validation failed"
+	case errors.Is(err, commerce.ErrInvalidTransition):
+		base.Code = "invalid_transition"
+		base.Message = "the requested order status transition is not allowed"
+	case errors.Is(err, commerce.ErrStaleVersion):
+		base.Code = "stale_order_version"
+		base.Message = "the order changed; read it again"
+	case errors.Is(err, commerce.ErrQuotaExceeded):
+		base.Code = "unavailable"
+		base.Message = "site storage quota exceeded"
 	case errors.Is(err, site.ErrSlugTaken):
 		base.Code = "conflict"
 		base.Message = "site slug is already in use"

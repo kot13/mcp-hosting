@@ -78,12 +78,21 @@ func TestA002_06_Preview(t *testing.T) {
 	if cache := preview.Header.Get("Cache-Control"); cache != "no-store" {
 		t.Fatalf("preview Cache-Control = %q", cache)
 	}
+	if csp := preview.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") || strings.Contains(csp, "allow-same-origin") {
+		t.Fatalf("preview must be an opaque sandbox: %q", csp)
+	}
 
 	// Preview clean URLs and assets work under the signed prefix.
 	base := strings.TrimSuffix(parsed.Path, "/")
-	asset := h.request(http.MethodGet, host, base+"/assets/index-2f3a4b5c.js", nil)
+	if !contains(preview.Body, base+`/assets/index-2f3a4b5c.js"`) {
+		t.Fatal("the Vite module must resolve to the preview release")
+	}
+	asset := h.request(http.MethodGet, host, base+"/assets/index-2f3a4b5c.js", nil, withHeader("Origin", "null"))
 	if asset.Status != http.StatusOK || !contains(asset.Body, "vite") {
 		t.Fatalf("preview asset: status=%d body=%s", asset.Status, asset)
+	}
+	if asset.Header.Get("Access-Control-Allow-Origin") != "*" || asset.Header.Get("Access-Control-Allow-Credentials") != "" {
+		t.Fatal("the sandboxed module must load through credentialless CORS")
 	}
 
 	// A token is bound to its site host.

@@ -24,6 +24,7 @@ import (
 	"mcp-hosting/internal/platform/buildinfo"
 	"mcp-hosting/internal/platform/bundle"
 	"mcp-hosting/internal/platform/capabilities"
+	"mcp-hosting/internal/platform/commerce"
 	"mcp-hosting/internal/platform/config"
 	"mcp-hosting/internal/platform/content"
 	"mcp-hosting/internal/platform/dataapi"
@@ -112,6 +113,7 @@ type App struct {
 	MCP         *mcpapi.Service
 	Identity    *identity.Service
 	Forms       *formsapi.Service
+	Commerce    *commerce.Service
 	Domains     *domain.Service
 	Backup      *backup.Service
 	Analytics   *analytics.Service
@@ -480,6 +482,34 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 
 	opsService := ops.New(store, backupService, analyticsService, siteDatabases, cfg.DataDir, now)
 
+	commerceService, err := commerce.New(commerce.Config{
+		Manager: siteDatabases,
+		DataAPI: dataService,
+		ActiveDeployment: func(ctx context.Context, siteID string) (string, error) {
+			site, err := store.GetSite(ctx, siteID)
+			return site.ActiveDeploymentID, err
+		},
+		Audit: func(ctx context.Context, action, siteID, principalID, requestID, note string) {
+			_ = store.InsertAudit(ctx, model.AuditEvent{
+				OccurredAt: now().UTC(), ActorPrincipalID: principalID, SiteID: siteID,
+				Action: action, Result: model.AuditResultSuccess, RequestID: requestID, Note: note,
+			})
+		},
+		Definition: func(ctx context.Context, siteID, activeDeploymentID string) (commerce.Definition, string, error) {
+			definition, deploymentID, definitionErr := contentService.Commerce(ctx, siteID, activeDeploymentID)
+			if errors.Is(definitionErr, content.ErrCommerceUnavailable) {
+				return commerce.Definition{}, "", commerce.ErrNotActive
+			}
+			return definition, deploymentID, definitionErr
+		},
+		Now: now,
+	})
+	if err != nil {
+		_ = siteDatabases.Close()
+		_ = store.Close()
+		return nil, fmt.Errorf("app: commerce service: %w", err)
+	}
+
 	formsService := formsapi.New(formsapi.Config{
 		Manager: siteDatabases,
 		Content: contentService,
@@ -531,6 +561,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Content:     contentService,
 		Media:       mediaService,
 		Forms:       formsService,
+		Commerce:    commerceService,
 		Domains:     domainService,
 		Backup:      backupService,
 		Analytics:   analyticsService,
@@ -564,6 +595,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Identity:                     identityService,
 		OAuth:                        oauthService,
 		Forms:                        formsService,
+		Commerce:                     commerceService,
 		Domains:                      domainService,
 		Analytics:                    analyticsService,
 		Backup:                       backupService,
@@ -605,6 +637,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Identity:     identityService,
 		OAuth:        oauthService,
 		Forms:        formsService,
+		Commerce:     commerceService,
 		Domains:      domainService,
 		Backup:       backupService,
 		Analytics:    analyticsService,
@@ -703,6 +736,41 @@ func (a *App) StartNotifications(ctx context.Context) {
 		return
 	}
 	a.Notify.Run(ctx)
+}
+
+// StartCommerce runs bounded, idempotent cleanup of expired anonymous carts.
+// It only removes _commerce_carts rows (items cascade); orders and checkout
+// idempotency records are never touched.
+func (a *App) StartCommerce(ctx context.Context) {
+	if a.Commerce == nil || a.MigrationErr != nil {
+		return
+	}
+	run := func() {
+		sites, err := a.Store.ListSites(ctx, "", true)
+		if err != nil {
+			a.logger.Warn("commerce_cleanup_list_sites_failed", "error", err.Error())
+			return
+		}
+		for _, site := range sites {
+			if ctx.Err() != nil {
+				return
+			}
+			if _, err := a.Commerce.CleanupSite(ctx, site.ID, 200); err != nil {
+				a.logger.Warn("commerce_cleanup_failed", "site_id", site.ID, "error", err.Error())
+			}
+		}
+	}
+	run()
+	ticker := time.NewTicker(30 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
+		}
+	}
 }
 
 // certAllowed is the in-core on-demand TLS gate (ADR-0030). It composes three

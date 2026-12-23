@@ -103,6 +103,16 @@ func Default() Catalog {
 				Events:      []string{"core.forms.submitted"},
 			},
 			{
+				ID:          "core.commerce",
+				Version:     "1.0.0",
+				Status:      StatusAvailable,
+				Description: "Declarative Commerce over collections: server-side anonymous carts, quote-confirmed checkout, immutable order snapshots and order management.",
+				Actions: []string{
+					"core.commerce.cart", "core.commerce.checkout", "core.commerce.orders_read",
+					"core.commerce.orders_update_status", "core.commerce.pii_redact",
+				},
+			},
+			{
 				ID:          "core.domains",
 				Version:     "1.0.0",
 				Status:      StatusAvailable,

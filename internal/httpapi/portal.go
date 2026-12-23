@@ -231,11 +231,16 @@ type portalView struct {
 	CSRF            string
 	Message         string
 	MCPURL          string
+	Orders          []portalOrderRow
+	OrderDetail     *portalOrderDetail
+	CanReadOrders   bool
+	CanUpdateOrders bool
 }
 
 var portalTabs = []struct{ ID, Label string }{
 	{"sites", "Сайты"},
 	{"members", "Участники"},
+	{"orders", "Заказы"},
 	{"tokens", "Токены"},
 	{"mcp", "MCP-клиенты"},
 	{"accounts", "Аккаунты"},
@@ -343,11 +348,14 @@ func (s *Server) loadPortalTab(r *http.Request, user identity.User, role securit
 	ctx := r.Context()
 	accountID := view.SelectedAccount.ID
 	switch view.Tab {
-	case "sites", "tokens":
+	case "sites", "orders", "tokens":
+		scopes := security.ScopeSet{security.ScopeSitesRead: {}}
+		if view.Tab == "orders" && role.Allows(security.ScopeCommerceOrdersRead) {
+			scopes[security.ScopeCommerceOrdersRead] = struct{}{}
+		}
 		principal := security.Principal{
 			ID: "usr:" + user.ID, UserID: user.ID, AccountID: accountID,
-			Role: role, Kind: "user", Audience: "portal",
-			Scopes: security.ScopeSet{security.ScopeSitesRead: {}},
+			Role: role, Kind: "user", Audience: "portal", Scopes: scopes,
 		}
 		sites, err := s.deps.Sites.List(ctx, principal)
 		if err != nil {
@@ -357,6 +365,12 @@ func (s *Server) loadPortalTab(r *http.Request, user identity.User, role securit
 			view.Sites = append(view.Sites, s.toSiteDTO(site))
 		}
 		if view.Tab == "sites" {
+			return nil
+		}
+		if view.Tab == "orders" {
+			if err := s.loadPortalOrders(r, user, role, view, sites); err != nil {
+				return err
+			}
 			return nil
 		}
 		tokens, err := s.deps.Identity.Tokens(ctx, user.ID)
@@ -448,6 +462,14 @@ func (s *Server) handlePortalCreateToken(w http.ResponseWriter, r *http.Request)
 	}
 	if r.PostFormValue("scope_sites_write") != "" {
 		scopes = append(scopes, "sites:write")
+	}
+	for _, scope := range []string{
+		"commerce:orders:read", "commerce:orders:write", "commerce:pii:read", "commerce:pii:erase",
+	} {
+		key := "scope_" + strings.ReplaceAll(scope, ":", "_")
+		if r.PostFormValue(key) != "" {
+			scopes = append(scopes, scope)
+		}
 	}
 	if len(scopes) == 0 {
 		scopes = []string{"sites:read"}

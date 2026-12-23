@@ -54,7 +54,31 @@ func (s *Service) registerBackupTools(server *mcp.Server, principal security.Pri
 		if _, err := s.authorizeSite(ctx, principal, in.SiteID); err != nil {
 			return nil, err
 		}
-		record, err := s.deps.Backup.ExportSite(ctx, in.SiteID, "")
+		if s.deps.Commerce != nil {
+			hasPII, err := s.deps.Commerce.HasCustomerData(ctx, in.SiteID)
+			if err != nil {
+				return nil, err
+			}
+			if hasPII && !principal.Can(security.ScopeCommercePIIRead) {
+				return nil, newError("forbidden", "a full site export containing customer data requires commerce:pii:read")
+			}
+		}
+		record, err := s.deps.Backup.ExportSiteGuarded(ctx, in.SiteID, "", func(guardCtx context.Context) error {
+			if s.deps.Commerce == nil {
+				return nil
+			}
+			hasPII, piiErr := s.deps.Commerce.HasCustomerData(guardCtx, in.SiteID)
+			if piiErr != nil {
+				return piiErr
+			}
+			if hasPII && !principal.Can(security.ScopeCommercePIIRead) {
+				return newError("forbidden", "a full site export containing customer data requires commerce:pii:read")
+			}
+			return nil
+		})
+		if err == nil && s.deps.Commerce != nil {
+			s.deps.Commerce.RecordAudit(ctx, "commerce.pii.export", in.SiteID, principal.ID, requestIDFromContext(ctx), record.ID)
+		}
 		if err != nil {
 			return nil, err
 		}

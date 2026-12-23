@@ -25,6 +25,17 @@ type ExportFile struct {
 // served releases, a records.json projection and a checksum manifest. Platform
 // credentials, SMTP settings and other tenants are never included (FR-108).
 func (s *Service) ExportSite(ctx context.Context, siteID, targetPath string) (Record, error) {
+	return s.exportSite(ctx, siteID, targetPath, nil)
+}
+
+// ExportSiteGuarded is ExportSite with an authorization check executed while
+// the site's write lock is held. A concurrent checkout therefore cannot create
+// new PII between the check and the database snapshot.
+func (s *Service) ExportSiteGuarded(ctx context.Context, siteID, targetPath string, guard func(context.Context) error) (Record, error) {
+	return s.exportSite(ctx, siteID, targetPath, guard)
+}
+
+func (s *Service) exportSite(ctx context.Context, siteID, targetPath string, guard func(context.Context) error) (Record, error) {
 	id, err := ids.New("exp")
 	if err != nil {
 		return Record{}, err
@@ -46,6 +57,13 @@ func (s *Service) ExportSite(ctx context.Context, siteID, targetPath string) (Re
 		return Record{}, err
 	}
 	handle.WriteMu.Lock()
+	if guard != nil {
+		if guardErr := guard(ctx); guardErr != nil {
+			handle.WriteMu.Unlock()
+			handle.Release()
+			return Record{}, guardErr
+		}
+	}
 	err = vacuumInto(ctx, handle.DB, dbPath)
 	if err == nil {
 		err = writeRecordsJSON(ctx, handle.DB, filepath.Join(staging, "records.json"))

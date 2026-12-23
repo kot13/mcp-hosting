@@ -1,16 +1,21 @@
 package httpapi
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"golang.org/x/net/html"
 
 	"mcp-hosting/internal/platform/bundle"
 	"mcp-hosting/internal/platform/deploy"
@@ -60,6 +65,11 @@ func (s *Server) previewHandler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		// Preview documents share an origin with production. Treat them as an
+		// opaque sandbox so their scripts cannot read the Commerce CSRF token or
+		// mutate a production cart/order (FR-313). They can still execute and
+		// get their own subresources.
+		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts")
 		info := hostInfoFrom(r.Context())
 		if info.Origin != OriginSite {
 			s.writeError(w, r, errNotFound("resource not found"))
@@ -75,6 +85,22 @@ func (s *Server) previewHandler() http.Handler {
 		if err != nil {
 			s.writeError(w, r, err)
 			return
+		}
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			// A preview URL already grants read access to this release. Module
+			// scripts and fetch from its opaque origin need credentialless CORS.
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			if strings.HasPrefix(tail, "_api/v1/collections/") || strings.HasPrefix(tail, "_media/") {
+				previewRead := r.Clone(r.Context())
+				previewRead.URL.Path = "/" + tail
+				previewRead.URL.RawPath = ""
+				if strings.HasPrefix(tail, "_media/") {
+					s.publicMediaHandler().ServeHTTP(w, previewRead)
+				} else {
+					s.publicDataHandler().ServeHTTP(w, previewRead)
+				}
+				return
+			}
 		}
 		s.serveRelease(w, r, release, "/"+tail, true)
 	})
@@ -274,6 +300,69 @@ func (s *Server) serveDefaultNotFound(w http.ResponseWriter, r *http.Request, pr
 	}
 }
 
+// writePreviewHTML keeps root-relative script and stylesheet references on the
+// signed release. The absolute origin keeps the preview URL on the verified
+// host even when the document specifies a different base URL.
+func writePreviewHTML(w io.Writer, source io.Reader, prefix string, release *deploy.Release) {
+	writer := bufio.NewWriter(w)
+	defer writer.Flush()
+	tokens := html.NewTokenizer(source)
+	for {
+		kind := tokens.Next()
+		raw := tokens.Raw()
+		if kind == html.ErrorToken {
+			_, _ = writer.Write(raw)
+			return
+		}
+		startTag := kind == html.StartTagToken || kind == html.SelfClosingTagToken
+		script := len(raw) >= 7 && bytes.EqualFold(raw[1:7], []byte("script"))
+		link := len(raw) >= 5 && bytes.EqualFold(raw[1:5], []byte("link"))
+		if !startTag || (!script && !link) {
+			if _, err := writer.Write(raw); err != nil {
+				return
+			}
+			continue
+		}
+		output := string(raw)
+		token := tokens.Token()
+		if token.Data == "link" && !previewAssetLink(token.Attr) {
+			if _, err := writer.WriteString(output); err != nil {
+				return
+			}
+			continue
+		}
+		for i, attr := range token.Attr {
+			if (token.Data != "script" || attr.Key != "src") && (token.Data != "link" || attr.Key != "href") {
+				continue
+			}
+			asset, err := url.Parse(attr.Val)
+			if err != nil || asset.IsAbs() || asset.Host != "" || !strings.HasPrefix(asset.Path, "/") {
+				continue
+			}
+			if _, exists := release.Index[strings.TrimPrefix(asset.Path, "/")]; exists {
+				token.Attr[i].Val = prefix + asset.String()
+				output = token.String()
+			}
+		}
+		if _, err := writer.WriteString(output); err != nil {
+			return
+		}
+	}
+}
+
+func previewAssetLink(attributes []html.Attribute) bool {
+	for _, attribute := range attributes {
+		if attribute.Key != "rel" {
+			continue
+		}
+		switch strings.ToLower(attribute.Val) {
+		case "stylesheet", "modulepreload", "preload", "icon":
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) serveReleaseFile(w http.ResponseWriter, r *http.Request, release *deploy.Release, rel string, status int, preview bool) {
 	if !preview && s.deps.Analytics != nil && r.Method == http.MethodGet && status == http.StatusOK &&
 		(strings.HasSuffix(rel, ".html") || rel == "") {
@@ -324,6 +413,15 @@ func (s *Server) serveReleaseFile(w http.ResponseWriter, r *http.Request, releas
 		header.Set("Cache-Control", "no-store")
 		header.Set("X-Robots-Tag", "noindex, nofollow")
 		header.Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(mediaType, "text/html") {
+			header.Del("ETag")
+			w.WriteHeader(status)
+			if r.Method != http.MethodHead {
+				origin := s.deps.Config.HostURL(hostInfoFrom(r.Context()).Host)
+				writePreviewHTML(w, file, origin+previewPrefix(true, r), release)
+			}
+			return
+		}
 	} else if r.Context().Value(dynamicNotFoundKey{}) != nil {
 		header.Set("Cache-Control", "no-store")
 	} else {

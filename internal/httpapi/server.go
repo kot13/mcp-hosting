@@ -17,6 +17,7 @@ import (
 	"mcp-hosting/internal/platform/analytics"
 	"mcp-hosting/internal/platform/backup"
 	"mcp-hosting/internal/platform/capabilities"
+	"mcp-hosting/internal/platform/commerce"
 	"mcp-hosting/internal/platform/config"
 	"mcp-hosting/internal/platform/content"
 	"mcp-hosting/internal/platform/dataapi"
@@ -44,6 +45,7 @@ type Deps struct {
 	Identity    *identity.Service
 	OAuth       *identity.OAuth
 	Forms       *formsapi.Service
+	Commerce    *commerce.Service
 	// RenderPool runs dynamic pages in supervised child processes.
 	RenderPool                   *renderworker.Pool
 	AllowInProcessRenderForTests bool
@@ -76,13 +78,14 @@ type Route struct {
 
 // Server is the management HTTP adapter.
 type Server struct {
-	deps         Deps
-	policy       *HostPolicy
-	limiter      *rateLimiter
-	formMu       sync.Mutex
-	formLimiters map[string]*rateLimiter
-	now          func() time.Time
-	routes       []Route
+	deps           Deps
+	policy         *HostPolicy
+	limiter        *rateLimiter
+	formMu         sync.Mutex
+	formLimiters   map[string]*rateLimiter
+	commerceLimits map[string]*commerceLimiterSet
+	now            func() time.Time
+	routes         []Route
 	// renderPool renders pages in supervised child processes; nil keeps the
 	// in-process renderer (A010-10).
 	renderPool *renderworker.Pool
@@ -117,6 +120,11 @@ func New(deps Deps) (*Server, error) {
 		policy:       policy,
 		limiter:      newRateLimiter(deps.Config.RateLimitPerMinute, time.Minute, deps.Now),
 		formLimiters: make(map[string]*rateLimiter),
+		commerceLimits: map[string]*commerceLimiterSet{
+			"cart":     newCommerceLimiterSetForDuration(5000, 1000, 300, 120, time.Minute, deps.Now),
+			"read":     newCommerceLimiterSetForDuration(20000, 5000, 1200, 300, time.Minute, deps.Now),
+			"checkout": newCommerceLimiterSetForDuration(1000, 300, 120, 30, 10*time.Minute, deps.Now),
+		},
 		now:          deps.Now,
 		dynamicCache: newDynamicCacheStore(dynamicCacheCapacity),
 		renderPool:   deps.RenderPool,
@@ -158,6 +166,13 @@ func New(deps Deps) (*Server, error) {
 		{Method: http.MethodGet, Pattern: "/_api/v1/collections/{collection}/{record_id}", Description: "Public read of one allowlisted record."},
 		{Method: http.MethodGet, Pattern: "/_media/{media_id}", Description: "Public read of a published media object."},
 		{Method: http.MethodPost, Pattern: "/_forms/v1/{name}", Description: "Public form submission on a site origin."},
+		{Method: http.MethodGet, Pattern: "/_api/commerce/v1/cart", Description: "Read the anonymous server-side cart."},
+		{Method: http.MethodPost, Pattern: "/_api/commerce/v1/cart/items", Description: "Add a product to the anonymous cart."},
+		{Method: http.MethodPatch, Pattern: "/_api/commerce/v1/cart/items/{id}", Description: "Set the exact quantity of a cart item."},
+		{Method: http.MethodDelete, Pattern: "/_api/commerce/v1/cart/items/{id}", Description: "Remove a cart item."},
+		{Method: http.MethodDelete, Pattern: "/_api/commerce/v1/cart", Description: "Clear the anonymous cart."},
+		{Method: http.MethodPost, Pattern: "/_api/commerce/v1/checkout", Description: "Confirm current prices and create an order idempotently."},
+		{Method: http.MethodGet, Pattern: "/_platform/commerce/v1.js", Description: "Headless Commerce REST wrapper."},
 		{Method: http.MethodGet, Pattern: "/management/v1/sites/{site_id}/domains", Scope: security.ScopeSitesRead, Description: "List custom domains."},
 		{Method: http.MethodPost, Pattern: "/management/v1/sites/{site_id}/domains", Scope: security.ScopeSitesWrite, Description: "Add a custom domain."},
 		{Method: http.MethodPost, Pattern: "/management/v1/sites/{site_id}/domains/{hostname}/verify", Scope: security.ScopeSitesWrite, Description: "Verify a domain via DNS TXT and TLS."},
@@ -170,6 +185,11 @@ func New(deps Deps) (*Server, error) {
 		{Method: http.MethodGet, Pattern: "/management/v1/sites/{site_id}/logs", Scope: security.ScopeSitesRead, Description: "Bounded sanitized operational events for a site."},
 		{Method: http.MethodGet, Pattern: "/management/v1/sites/{site_id}/forms", Scope: security.ScopeSitesRead, Description: "Effective forms of the active release."},
 		{Method: http.MethodGet, Pattern: "/management/v1/sites/{site_id}/forms/{form}/submissions", Scope: security.ScopeSitesRead, Description: "Submissions of one form."},
+		{Method: http.MethodGet, Pattern: "/management/v1/sites/{site_id}/commerce", Scope: security.ScopeSitesRead, Description: "Active Commerce declaration."},
+		{Method: http.MethodGet, Pattern: "/management/v1/sites/{site_id}/orders", Scope: security.ScopeCommerceOrdersRead, Description: "List order summaries without customer data."},
+		{Method: http.MethodGet, Pattern: "/management/v1/sites/{site_id}/orders/{order_id}", Scope: security.ScopeCommerceOrdersRead, Description: "Read one order; PII additionally requires commerce:pii:read."},
+		{Method: http.MethodPost, Pattern: "/management/v1/sites/{site_id}/orders/{order_id}/status", Scope: security.ScopeCommerceOrdersWrite, Description: "Apply the Commerce order status state machine."},
+		{Method: http.MethodPost, Pattern: "/management/v1/sites/{site_id}/orders/{order_id}/redact", Scope: security.ScopeCommercePIIErase, Description: "Irreversibly erase customer data from an order."},
 		{Method: http.MethodPost, Pattern: "/mcp", Description: "MCP Streamable HTTP endpoint (tools, resources, discovery)."},
 		{Method: http.MethodGet, Pattern: "/.well-known/oauth-protected-resource", Description: "OAuth protected resource metadata for MCP (RFC 9728)."},
 		{Method: http.MethodGet, Pattern: "/.well-known/oauth-authorization-server", Description: "OAuth authorization server metadata (RFC 8414)."},
@@ -192,6 +212,7 @@ func New(deps Deps) (*Server, error) {
 		{Method: http.MethodPost, Pattern: "/portal/accounts", Description: "Create an account."},
 		{Method: http.MethodPost, Pattern: "/portal/accounts/status", Description: "Block or unblock account management access."},
 		{Method: http.MethodGet, Pattern: "/portal/invitations", Description: "Show a pending account invitation link."},
+		{Method: http.MethodPost, Pattern: "/portal/orders/status", Description: "Account Portal order status update with CSRF and role check."},
 	}
 	return s, nil
 }
@@ -247,6 +268,13 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /_api/v1/collections/{collection}/{record_id}", s.publicDataHandler())
 	mux.Handle("GET /_media/{media_id}", s.publicMediaHandler())
 	mux.Handle("POST /_forms/v1/{name}", s.formsSubmissionHandler())
+	mux.Handle("GET /_api/commerce/v1/cart", s.commerceHandler(s.commerceGetCart))
+	mux.Handle("POST /_api/commerce/v1/cart/items", s.commerceHandler(s.commerceAddItem))
+	mux.Handle("PATCH /_api/commerce/v1/cart/items/{id}", s.commerceHandler(s.commerceUpdateItem))
+	mux.Handle("DELETE /_api/commerce/v1/cart/items/{id}", s.commerceHandler(s.commerceRemoveItem))
+	mux.Handle("DELETE /_api/commerce/v1/cart", s.commerceHandler(s.commerceClearCart))
+	mux.Handle("POST /_api/commerce/v1/checkout", s.commerceHandler(s.commerceCheckout))
+	mux.Handle("GET /_platform/commerce/v1.js", s.commerceSDKHandler())
 	mux.Handle("GET /management/v1/sites/{site_id}/domains", s.management(security.ScopeSitesRead, s.handleListDomains))
 	mux.Handle("POST /management/v1/sites/{site_id}/domains", s.management(security.ScopeSitesWrite, s.handleAddDomain))
 	mux.Handle("POST /management/v1/sites/{site_id}/domains/{hostname}/verify", s.management(security.ScopeSitesWrite, s.handleVerifyDomain))
@@ -259,6 +287,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /management/v1/sites/{site_id}/logs", s.management(security.ScopeSitesRead, s.handleSiteLogs))
 	mux.Handle("GET /management/v1/sites/{site_id}/forms", s.management(security.ScopeSitesRead, s.handleListForms))
 	mux.Handle("GET /management/v1/sites/{site_id}/forms/{form}/submissions", s.management(security.ScopeSitesRead, s.handleListSubmissions))
+	mux.Handle("GET /management/v1/sites/{site_id}/commerce", s.management(security.ScopeSitesRead, s.handleGetCommerceConfig))
+	mux.Handle("GET /management/v1/sites/{site_id}/orders", s.management(security.ScopeCommerceOrdersRead, s.handleListOrders))
+	mux.Handle("GET /management/v1/sites/{site_id}/orders/{order_id}", s.management(security.ScopeCommerceOrdersRead, s.handleGetOrder))
+	mux.Handle("POST /management/v1/sites/{site_id}/orders/{order_id}/status", s.management(security.ScopeCommerceOrdersWrite, s.handleUpdateOrderStatus))
+	mux.Handle("POST /management/v1/sites/{site_id}/orders/{order_id}/redact", s.management(security.ScopeCommercePIIErase, s.handleRedactOrder))
 	mux.Handle("POST /mcp", s.management("", s.mcpHandler().ServeHTTP))
 	mux.Handle("GET /.well-known/oauth-protected-resource", s.managementPublic(s.handleProtectedResourceMetadata))
 	mux.Handle("GET /.well-known/oauth-authorization-server", s.managementPublic(s.handleAuthorizationServerMetadata))
@@ -281,6 +314,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /portal/accounts", s.managementPublic(s.handlePortalCreateAccount))
 	mux.Handle("POST /portal/accounts/status", s.managementPublic(s.handlePortalAccountStatus))
 	mux.Handle("GET /portal/invitations", s.managementPublic(s.handlePortalInvitation))
+	mux.Handle("POST /portal/orders/status", s.managementPublic(s.handlePortalOrderStatus))
 	mux.Handle(deploy.PreviewPathPrefix, s.previewHandler())
 	mux.Handle("/", http.HandlerFunc(s.handleFallback))
 

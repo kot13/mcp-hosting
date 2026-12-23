@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"mcp-hosting/internal/platform/capabilities"
+	"mcp-hosting/internal/platform/commerce"
 	"mcp-hosting/internal/platform/dynamic/planner"
 	"mcp-hosting/internal/platform/dynamic/render"
 	"mcp-hosting/internal/platform/dynamic/routes"
@@ -48,6 +49,8 @@ type Report struct {
 	DesiredSchema []byte `json:"-"`
 	// DesiredForms is the raw forms declaration referenced by backend.forms.
 	DesiredForms []byte `json:"-"`
+	// DesiredCommerce is the raw Commerce declaration referenced by backend.commerce.
+	DesiredCommerce []byte `json:"-"`
 	// DesiredRoutes is the raw routes declaration referenced by backend.routes,
 	// validated structurally during archive validation (stage 010, ADR-0033).
 	DesiredRoutes []byte `json:"-"`
@@ -73,6 +76,9 @@ const maxCollectionsBytes = 256 << 10
 
 // maxFormsBytes bounds backend/forms.json.
 const maxFormsBytes = 256 << 10
+
+// maxCommerceBytes bounds backend/commerce.json.
+const maxCommerceBytes = 64 << 10
 
 // maxRoutesBytes bounds backend/routes.json (FR-266; smaller than the
 // collections/forms budgets).
@@ -176,6 +182,8 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	var backendBody []byte
 	formsSeen := false
 	var formsBody []byte
+	commerceSeen := false
+	var commerceBody []byte
 	routesSeen := false
 	var routesBody []byte
 	var templates []TemplateFile
@@ -332,15 +340,17 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 		case strings.HasPrefix(canonical, "backend/"):
 			rel := strings.TrimPrefix(canonical, "backend/")
 			switch rel {
-			case "collections.json", "forms.json", "routes.json":
+			case "collections.json", "forms.json", "commerce.json", "routes.json":
 			default:
-				addError("unexpected_path", canonical, "backend/ may only contain collections.json, forms.json and routes.json")
+				addError("unexpected_path", canonical, "backend/ may only contain collections.json, forms.json, commerce.json and routes.json")
 				continue
 			}
 			limit := int64(maxCollectionsBytes)
 			switch rel {
 			case "forms.json":
 				limit = maxFormsBytes
+			case "commerce.json":
+				limit = maxCommerceBytes
 			case "routes.json":
 				limit = maxRoutesBytes
 			}
@@ -362,6 +372,11 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 			if rel == "forms.json" {
 				formsSeen = true
 				formsBody = body
+				continue
+			}
+			if rel == "commerce.json" {
+				commerceSeen = true
+				commerceBody = body
 				continue
 			}
 			if rel == "routes.json" {
@@ -412,6 +427,15 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 			}
 		} else {
 			report.DesiredForms = formsBody
+		}
+	}
+	if commerceSeen {
+		if _, problems := commerce.Parse(commerceBody); len(problems) > 0 {
+			for _, problem := range problems {
+				addError(problem.Code, problem.Path, problem.Message)
+			}
+		} else {
+			report.DesiredCommerce = commerceBody
 		}
 	}
 	// Routes/templates are only meaningful together: backend.routes declares the
@@ -490,6 +514,14 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	if report.Manifest != nil && report.Manifest.Backend != nil && report.Manifest.Backend.Forms != "" && !formsSeen {
 		addError("backend_missing", report.Manifest.Backend.Forms,
 			"manifest references a forms declaration that is not present in the archive")
+	}
+	if report.Manifest != nil && report.Manifest.Backend != nil && report.Manifest.Backend.Commerce != "" && !commerceSeen {
+		addError("backend_missing", report.Manifest.Backend.Commerce,
+			"manifest references a commerce declaration that is not present in the archive")
+	}
+	if commerceSeen && (report.Manifest == nil || report.Manifest.Backend == nil || report.Manifest.Backend.Commerce == "") {
+		addError("backend_reference_missing", "backend/commerce.json",
+			"commerce declaration is present but manifest.backend.commerce does not reference it")
 	}
 	if report.Manifest != nil && report.Manifest.Backend != nil && report.Manifest.Backend.Collections != "" && !backendSeen {
 		addError("backend_missing", report.Manifest.Backend.Collections,

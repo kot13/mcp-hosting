@@ -15,6 +15,15 @@ import (
 	"mcp-hosting/internal/security"
 )
 
+// oauthScopesSupported is the discovery list for MCP OAuth clients. It mirrors
+// the identity service allowlist; management-only scopes are not advertised.
+func oauthScopesSupported() []string {
+	return []string{
+		"sites:read", "sites:write",
+		"commerce:orders:read", "commerce:orders:write", "commerce:pii:read",
+	}
+}
+
 // --- discovery ------------------------------------------------------------
 
 // handleProtectedResourceMetadata publishes RFC 9728 metadata for /mcp.
@@ -28,7 +37,7 @@ func (s *Server) handleProtectedResourceMetadata(w http.ResponseWriter, r *http.
 		"resource":                 s.deps.Config.OAuthResource,
 		"authorization_servers":    []string{s.deps.Config.OAuthIssuer},
 		"bearer_methods_supported": []string{"header"},
-		"scopes_supported":         []string{"sites:read", "sites:write"},
+		"scopes_supported":         oauthScopesSupported(),
 		"resource_documentation":   s.deps.Config.OAuthIssuer + "/portal",
 	})
 }
@@ -51,7 +60,7 @@ func (s *Server) handleAuthorizationServerMetadata(w http.ResponseWriter, r *htt
 		"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported":               []string{"S256"},
 		"token_endpoint_auth_methods_supported":          []string{"none"},
-		"scopes_supported":                               []string{"sites:read", "sites:write"},
+		"scopes_supported":                               oauthScopesSupported(),
 		"authorization_response_iss_parameter_supported": true,
 		"resource_indicators_supported":                  true,
 	})

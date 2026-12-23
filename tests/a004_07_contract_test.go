@@ -1,12 +1,75 @@
 package tests
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
 )
+
+func TestCommerceOpenAPIPathParameters(t *testing.T) {
+	type parameter struct {
+		Ref      string `json:"$ref"`
+		Name     string `json:"name"`
+		In       string `json:"in"`
+		Required bool   `json:"required"`
+	}
+	var document struct {
+		Paths      map[string]map[string]json.RawMessage `json:"paths"`
+		Components struct {
+			Parameters map[string]parameter `json:"parameters"`
+		} `json:"components"`
+	}
+	raw, err := os.ReadFile("../schemas/openapi/management-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	parameterName := regexp.MustCompile(`\{([^}]+)\}`)
+	for route, path := range document.Paths {
+		if !strings.HasPrefix(route, "/_api/commerce/") &&
+			(!strings.HasPrefix(route, "/management/v1/sites/") ||
+				!strings.Contains(route, "/orders") && !strings.HasSuffix(route, "/commerce")) {
+			continue
+		}
+		var shared []parameter
+		if content := path["parameters"]; content != nil {
+			if err := json.Unmarshal(content, &shared); err != nil {
+				t.Fatalf("%s: %v", route, err)
+			}
+		}
+		for method, content := range path {
+			if method == "parameters" {
+				continue
+			}
+			var operation struct {
+				Parameters []parameter `json:"parameters"`
+			}
+			if err := json.Unmarshal(content, &operation); err != nil {
+				t.Fatalf("%s %s: %v", method, route, err)
+			}
+			declared := map[string]bool{}
+			for _, entry := range append(operation.Parameters, shared...) {
+				if key, ok := strings.CutPrefix(entry.Ref, "#/components/parameters/"); ok {
+					entry = document.Components.Parameters[key]
+				}
+				if entry.In == "path" && entry.Required {
+					declared[entry.Name] = true
+				}
+			}
+			for _, match := range parameterName.FindAllStringSubmatch(route, -1) {
+				if name := match[1]; !declared[name] {
+					t.Errorf("%s %s does not declare required path parameter %s", method, route, name)
+				}
+			}
+		}
+	}
+}
 
 // TestA004_07_ContractMatchesImplementation proves the development contract and
 // the advertised tools describe what is really implemented (A004-07).
@@ -119,6 +182,7 @@ func TestA004_07_EmbeddedResourcesMatchRepo(t *testing.T) {
 		"internal/platform/mcpapi/assets/collections-v1.json":          "schemas/collections/v1.schema.json",
 		"internal/platform/mcpapi/assets/routes-v1.json":               "schemas/routes/v1.schema.json",
 		"internal/platform/mcpapi/assets/forms-v1.json":                "schemas/forms/v1.schema.json",
+		"internal/platform/mcpapi/assets/commerce-v1.json":             "schemas/commerce/v1.schema.json",
 		"internal/platform/mcpapi/assets/openapi-management-v1.json":   "schemas/openapi/management-v1.json",
 		"internal/platform/mcpapi/assets/development-contract-v1.json": "schemas/development-contract-v1.schema.json",
 	}
