@@ -21,8 +21,8 @@ func TestA004_01_InitializeAndDiscovery(t *testing.T) {
 	session := h.mcpConnect(t, admin)
 
 	names := toolNames(t, session)
-	if len(names) != 42 {
-		t.Fatalf("advertised %d tools, want 42: %v", len(names), names)
+	if len(names) != 46 {
+		t.Fatalf("advertised %d tools, want 46: %v", len(names), names)
 	}
 	for _, required := range []string{
 		"get_capabilities", "get_development_contract", "create_site", "list_sites", "get_site", "update_site",
@@ -33,6 +33,7 @@ func TestA004_01_InitializeAndDiscovery(t *testing.T) {
 		"prepare_media_upload", "list_media", "delete_media",
 		"list_forms", "list_submissions",
 		"commerce_get_config", "orders_list", "orders_get", "orders_update_status",
+		"integrations_list", "integrations_test", "integration_deliveries_list", "integration_delivery_retry",
 		"add_domain", "verify_domain", "list_domains", "remove_domain", "set_primary_domain",
 		"create_backup", "get_backup", "prepare_export", "audit_seo",
 		"get_analytics", "set_analytics", "get_usage", "get_logs",
@@ -216,7 +217,7 @@ func TestA004_01_TransportNegatives(t *testing.T) {
 
 	// The endpoint still works through the SDK client afterwards.
 	session := h.mcpConnect(t, admin)
-	if len(toolNames(t, session)) != 42 {
+	if len(toolNames(t, session)) != 46 {
 		t.Fatal("tools/list failed after negative requests")
 	}
 }

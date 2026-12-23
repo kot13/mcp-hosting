@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.0 — Events & Integrations (этап 012)
+
+- Добавлен необязательный `backend/integrations.json`: строгая конфигурация
+  Email, Telegram и Webhook для событий `order.created` и `form.submitted`.
+  Значения секретов хранятся вне bundle и Site SQLite и разрешаются по
+  site-scoped ссылкам `secret:<name>`.
+- Checkout и принятая форма в одной транзакции Site SQLite записывают заказ
+  или заявку и строки `_integration_deliveries`. Встроенный ограниченный
+  dispatcher выполняет доставку at-least-once с арендой, exponential backoff,
+  независимыми попытками, bulkhead, таймаутами и graceful shutdown.
+- Webhook защищён от SSRF (проверка каждого DNS-ответа и закрепление IP,
+  запрет внутренних диапазонов и редиректов) и подписывает точные байты события
+  HMAC-SHA256. События имеют стабильный `event_id`; журнал доступен только без
+  payload и секретов.
+- Добавлены MCP tools `integrations_list`, `integrations_test`,
+  `integration_deliveries_list`, `integration_delivery_retry`, scope
+  `integrations:read`/`integrations:write`, management HTTP endpoints,
+  capability `core.integrations` и JSON Schemas событий и конфигурации.
+- Встроенные `core.owner.notify` и `_outbox` этапа 005 не изменены и остаются
+  отдельными; ручной retry и probe подтверждаются явно.
+
 ## 0.3.0 — Commerce (этап 011)
 
 - Добавлен декларативный `backend/commerce.json`: каталог над `public_read`,
@@ -20,7 +41,7 @@
 - Отменённые корзины очищаются по TTL; заказы автоматически не удаляются.
   PII можно явно стереть отдельным scope; полный экспорт с PII требует
   `commerce:pii:read`.
-- Спецификации этапов поменяны номерами: Commerce — 011, Agent Skills — 012.
+- Спецификации этапов поменяны номерами: Commerce — 011, Events & Integrations — 012, Agent Skills — 013.
 - Минимальная версия Go поднята до 1.26.12; обновлены `golang.org/x/net` и совместимые зависимости. `govulncheck` не находит уязвимостей.
 
 При обновлении с 0.2.3 новых миграций `platform.sqlite` не требуется: таблицы Commerce создаются в Site DB автоматически при первом обращении. Для включения магазина добавьте `backend.commerce` в manifest и опубликуйте новый релиз. [Порядок обновления](docs/runbooks/upgrade.md) · [Commerce](docs/reference.md#commerce-011).

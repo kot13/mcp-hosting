@@ -206,7 +206,15 @@ func (m *SMTPMailer) Send(ctx context.Context, to, subject, body string) error {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(m.cfg.Timeout))
+	deadline := time.Now().Add(m.cfg.Timeout)
+	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
+		deadline = limit
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	stopCancellation := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancellation()
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
 		return err

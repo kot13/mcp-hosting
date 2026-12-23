@@ -73,6 +73,13 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 	if err != nil {
 		return model.Deployment{}, model.Site{}, err
 	}
+	if s.integrator != nil {
+		unlock, err := s.integrator.LockDeliveryChange(ctx, siteID)
+		if err != nil {
+			return model.Deployment{}, model.Site{}, err
+		}
+		defer unlock()
+	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	site, err = s.store.GetSite(ctx, siteID)
@@ -112,7 +119,7 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 	}
 	// The bundle's collections declaration is applied here, atomically with the
 	// activation, never during validation (ADR-0021 §4).
-	desiredSchema, desiredForms, desiredCommerce, schemaErr := s.bundleDeclarations(dep)
+	desiredSchema, desiredForms, desiredCommerce, desiredIntegrations, schemaErr := s.bundleDeclarations(dep)
 	if schemaErr != nil {
 		if errors.Is(schemaErr, ErrDynamicUnavailable) {
 			return model.Deployment{}, model.Site{}, schemaErr
@@ -170,6 +177,16 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 			return model.Deployment{}, model.Site{}, err
 		}
 	}
+	if len(desiredIntegrations) > 0 && s.integrator != nil {
+		if err := s.integrator.StoreReleaseIntegrations(ctx, siteID, dep.ID, desiredIntegrations); err != nil {
+			if len(desiredSchema) > 0 {
+				s.abandonSchemaTransition(siteID, dep.ID)
+			}
+			_ = s.store.MarkFailed(ctx, dep.ID, model.DeploymentStateReady, "integrations_conflict",
+				"bundle integrations declaration is invalid", "", s.now().UTC())
+			return model.Deployment{}, model.Site{}, err
+		}
+	}
 	event := s.deploymentEvent(actor, dep, audit.ActionDeploymentPublish, model.AuditResultSuccess, requestID)
 	if err := s.store.ActivateDeployment(ctx, siteID, dep.ID, expectedActive, "", event, s.now().UTC()); err != nil {
 		if s.integrator != nil && len(desiredSchema) != 0 {
@@ -211,24 +228,24 @@ func (s *Service) Publish(ctx context.Context, actor security.Principal, siteID,
 
 // bundleDesiredSchema re-reads the immutable bundle of a deployment and returns
 // its collections declaration, if the bundle carries one.
-func (s *Service) bundleDeclarations(dep model.Deployment) ([]byte, []byte, []byte, error) {
+func (s *Service) bundleDeclarations(dep model.Deployment) ([]byte, []byte, []byte, []byte, error) {
 	if dep.BundlePath == "" {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	bundlePath := filepath.Join(s.siteDir(dep.SiteID), filepath.FromSlash(dep.BundlePath))
 	report, _, err := bundle.ValidateArchive(bundlePath, s.cfg.Limits)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if !report.Valid {
 		for _, issue := range report.Errors {
 			if issue.Code == "capability_unavailable" {
-				return nil, nil, nil, ErrDynamicUnavailable
+				return nil, nil, nil, nil, ErrDynamicUnavailable
 			}
 		}
-		return nil, nil, nil, ErrDynamicIncompatible
+		return nil, nil, nil, nil, ErrDynamicIncompatible
 	}
-	return report.DesiredSchema, report.DesiredForms, report.DesiredCommerce, nil
+	return report.DesiredSchema, report.DesiredForms, report.DesiredCommerce, report.DesiredIntegrations, nil
 }
 
 // RegenerateSEO re-runs SEO processing for the active release (for example
@@ -263,6 +280,13 @@ func (s *Service) Rollback(ctx context.Context, actor security.Principal, siteID
 	site, err := s.authorizedSite(ctx, actor, siteID)
 	if err != nil {
 		return model.Deployment{}, model.Site{}, err
+	}
+	if s.integrator != nil {
+		unlock, err := s.integrator.LockDeliveryChange(ctx, siteID)
+		if err != nil {
+			return model.Deployment{}, model.Site{}, err
+		}
+		defer unlock()
 	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -306,7 +330,7 @@ func (s *Service) Rollback(ctx context.Context, actor security.Principal, siteID
 		defer unlock()
 	}
 	current := site.ActiveDeploymentID
-	_, rollbackForms, rollbackCommerce, formsErr := s.bundleDeclarations(dep)
+	_, rollbackForms, rollbackCommerce, rollbackIntegrations, formsErr := s.bundleDeclarations(dep)
 	if formsErr != nil {
 		return model.Deployment{}, model.Site{}, formsErr
 	}
@@ -332,6 +356,11 @@ func (s *Service) Rollback(ctx context.Context, actor security.Principal, siteID
 	}
 	if s.integrator != nil && len(rollbackCommerce) > 0 {
 		if err := s.integrator.StoreReleaseCommerce(ctx, siteID, dep.ID, rollbackCommerce); err != nil {
+			return model.Deployment{}, model.Site{}, err
+		}
+	}
+	if s.integrator != nil && len(rollbackIntegrations) > 0 {
+		if err := s.integrator.StoreReleaseIntegrations(ctx, siteID, dep.ID, rollbackIntegrations); err != nil {
 			return model.Deployment{}, model.Site{}, err
 		}
 	}

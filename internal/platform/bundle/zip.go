@@ -20,6 +20,7 @@ import (
 	"mcp-hosting/internal/platform/dynamic/render"
 	"mcp-hosting/internal/platform/dynamic/routes"
 	"mcp-hosting/internal/platform/forms"
+	integrationcfg "mcp-hosting/internal/platform/integrations"
 	"mcp-hosting/internal/platform/model"
 	"mcp-hosting/internal/platform/schemacontract"
 )
@@ -51,6 +52,9 @@ type Report struct {
 	DesiredForms []byte `json:"-"`
 	// DesiredCommerce is the raw Commerce declaration referenced by backend.commerce.
 	DesiredCommerce []byte `json:"-"`
+	// DesiredIntegrations is the raw integrations declaration referenced by
+	// backend.integrations.
+	DesiredIntegrations []byte `json:"-"`
 	// DesiredRoutes is the raw routes declaration referenced by backend.routes,
 	// validated structurally during archive validation (stage 010, ADR-0033).
 	DesiredRoutes []byte `json:"-"`
@@ -79,6 +83,9 @@ const maxFormsBytes = 256 << 10
 
 // maxCommerceBytes bounds backend/commerce.json.
 const maxCommerceBytes = 64 << 10
+
+// maxIntegrationsBytes bounds backend/integrations.json.
+const maxIntegrationsBytes = 64 << 10
 
 // maxRoutesBytes bounds backend/routes.json (FR-266; smaller than the
 // collections/forms budgets).
@@ -184,6 +191,8 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	var formsBody []byte
 	commerceSeen := false
 	var commerceBody []byte
+	integrationsSeen := false
+	var integrationsBody []byte
 	routesSeen := false
 	var routesBody []byte
 	var templates []TemplateFile
@@ -340,9 +349,9 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 		case strings.HasPrefix(canonical, "backend/"):
 			rel := strings.TrimPrefix(canonical, "backend/")
 			switch rel {
-			case "collections.json", "forms.json", "commerce.json", "routes.json":
+			case "collections.json", "forms.json", "commerce.json", "routes.json", "integrations.json":
 			default:
-				addError("unexpected_path", canonical, "backend/ may only contain collections.json, forms.json, commerce.json and routes.json")
+				addError("unexpected_path", canonical, "backend/ may only contain collections.json, forms.json, commerce.json, routes.json and integrations.json")
 				continue
 			}
 			limit := int64(maxCollectionsBytes)
@@ -351,6 +360,8 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 				limit = maxFormsBytes
 			case "commerce.json":
 				limit = maxCommerceBytes
+			case "integrations.json":
+				limit = maxIntegrationsBytes
 			case "routes.json":
 				limit = maxRoutesBytes
 			}
@@ -377,6 +388,11 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 			if rel == "commerce.json" {
 				commerceSeen = true
 				commerceBody = body
+				continue
+			}
+			if rel == "integrations.json" {
+				integrationsSeen = true
+				integrationsBody = body
 				continue
 			}
 			if rel == "routes.json" {
@@ -436,6 +452,15 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 			}
 		} else {
 			report.DesiredCommerce = commerceBody
+		}
+	}
+	if integrationsSeen {
+		if _, problems := integrationcfg.Parse(integrationsBody); len(problems) > 0 {
+			for _, problem := range problems {
+				addError(problem.Code, problem.Path, problem.Message)
+			}
+		} else {
+			report.DesiredIntegrations = integrationsBody
 		}
 	}
 	// Routes/templates are only meaningful together: backend.routes declares the
@@ -522,6 +547,14 @@ func ValidateArchive(archivePath string, limits Limits) (*Report, *Plan, error) 
 	if commerceSeen && (report.Manifest == nil || report.Manifest.Backend == nil || report.Manifest.Backend.Commerce == "") {
 		addError("backend_reference_missing", "backend/commerce.json",
 			"commerce declaration is present but manifest.backend.commerce does not reference it")
+	}
+	if report.Manifest != nil && report.Manifest.Backend != nil && report.Manifest.Backend.Integrations != "" && !integrationsSeen {
+		addError("backend_missing", report.Manifest.Backend.Integrations,
+			"manifest references an integrations declaration that is not present in the archive")
+	}
+	if integrationsSeen && (report.Manifest == nil || report.Manifest.Backend == nil || report.Manifest.Backend.Integrations == "") {
+		addError("backend_reference_missing", "backend/integrations.json",
+			"integrations declaration is present but manifest.backend.integrations does not reference it")
 	}
 	if report.Manifest != nil && report.Manifest.Backend != nil && report.Manifest.Backend.Collections != "" && !backendSeen {
 		addError("backend_missing", report.Manifest.Backend.Collections,

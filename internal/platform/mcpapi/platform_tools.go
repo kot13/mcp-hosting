@@ -35,12 +35,13 @@ type contractInput struct {
 }
 
 type capabilityReport struct {
-	ID          string   `json:"id" jsonschema:"stable capability identifier"`
-	Status      string   `json:"status" jsonschema:"available, planned or unavailable"`
-	Version     string   `json:"version,omitempty"`
-	Description string   `json:"description,omitempty"`
-	Reason      string   `json:"reason,omitempty"`
-	Actions     []string `json:"actions,omitempty"`
+	ID          string                                      `json:"id" jsonschema:"stable capability identifier"`
+	Status      string                                      `json:"status" jsonschema:"available, planned or unavailable"`
+	Version     string                                      `json:"version,omitempty"`
+	Description string                                      `json:"description,omitempty"`
+	Reason      string                                      `json:"reason,omitempty"`
+	Actions     []string                                    `json:"actions,omitempty"`
+	Adapters    map[string]capabilities.AdapterAvailability `json:"adapters,omitempty"`
 }
 
 func (s *Service) registerPlatformTools(server *mcp.Server, principal security.Principal) {
@@ -126,6 +127,11 @@ func (s *Service) limits() map[string]any {
 			limits[name] = value
 		}
 	}
+	if s.deps.Integrations != nil {
+		for key, value := range s.deps.Integrations.Limits() {
+			limits[key] = value
+		}
+	}
 	return limits
 }
 
@@ -178,19 +184,30 @@ func (s *Service) developmentContract() map[string]any {
 			"quote":       "checkout requires the quote_token from the current cart; a stale quote returns 409 confirmation_required with refreshed state",
 			"idempotency": "checkout requires Idempotency-Key and replays the same order for the same session, key and request",
 		},
+		"integrations": map[string]any{
+			"declaration":   "backend/integrations.json",
+			"schema":        agentknowledge.IntegrationsSchemaURI,
+			"events_schema": agentknowledge.IntegrationEventsSchemaURI,
+			"events":        []string{"order.created", "form.submitted"},
+			"types":         []string{"email", "telegram", "webhook"},
+			"delivery":      "at-least-once; consumers deduplicate by the stable event_id; no ordering guarantee",
+			"secrets":       "only secret:<name> references are allowed in the bundle; values are resolved from the installation store for the site",
+		},
 		"resources": map[string]string{
-			"instructions":       "platform://instructions",
-			"bundle_schema":      "platform://schema/bundle/v1",
-			"collections_schema": "platform://schema/collections/v1",
-			"routes_schema":      "platform://schema/routes/v1",
-			"forms_schema":       agentknowledge.FormsSchemaURI,
-			"commerce_schema":    agentknowledge.CommerceSchemaURI,
-			"forms_topic":        agentknowledge.TopicURI(agentknowledge.TopicDataAndForms),
-			"openapi":            "platform://openapi/management-v1",
-			"example_plain_html": "platform://examples/plain-html",
-			"example_astro":      "platform://examples/astro",
-			"example_vite":       "platform://examples/vite",
-			"example_forms":      agentknowledge.ExampleFormsURI,
+			"instructions":              "platform://instructions",
+			"bundle_schema":             "platform://schema/bundle/v1",
+			"collections_schema":        "platform://schema/collections/v1",
+			"routes_schema":             "platform://schema/routes/v1",
+			"forms_schema":              agentknowledge.FormsSchemaURI,
+			"commerce_schema":           agentknowledge.CommerceSchemaURI,
+			"integrations_schema":       agentknowledge.IntegrationsSchemaURI,
+			"integration_events_schema": agentknowledge.IntegrationEventsSchemaURI,
+			"forms_topic":               agentknowledge.TopicURI(agentknowledge.TopicDataAndForms),
+			"openapi":                   "platform://openapi/management-v1",
+			"example_plain_html":        "platform://examples/plain-html",
+			"example_astro":             "platform://examples/astro",
+			"example_vite":              "platform://examples/vite",
+			"example_forms":             agentknowledge.ExampleFormsURI,
 		},
 		"capabilities": s.capabilitySnapshot(),
 	}
@@ -204,7 +221,8 @@ func (s *Service) developmentContract() map[string]any {
 		bundleContract["home_page"] = "Exactly one of public/index.html or a dynamic route with path /"
 		body["dynamic_pages"] = dynamicPagesContract()
 	}
-	body["bundle"].(map[string]any)["layout"] = append(body["bundle"].(map[string]any)["layout"].([]string), "backend/commerce.json")
+	bundleContract := body["bundle"].(map[string]any)
+	bundleContract["layout"] = append(bundleContract["layout"].([]string), "backend/commerce.json", "backend/integrations.json")
 	return body
 }
 
@@ -276,7 +294,7 @@ func (s *Service) capabilitySnapshot() []capabilityReport {
 		}
 		out = append(out, capabilityReport{
 			ID: capability.ID, Status: string(capability.Status), Version: capability.Version,
-			Description: capability.Description, Reason: capability.Reason, Actions: capability.Actions,
+			Description: capability.Description, Reason: capability.Reason, Actions: capability.Actions, Adapters: capability.Adapters,
 		})
 	}
 	return out
@@ -674,6 +692,12 @@ func (s *Service) registerResources(server *mcp.Server) {
 		}},
 		{agentknowledge.CommerceSchemaURI, "commerce-schema", "Commerce declaration v1, backend/commerce.json (JSON Schema 2020-12).", "application/json", func() (string, error) {
 			return assets.CommerceSchema, nil
+		}},
+		{agentknowledge.IntegrationsSchemaURI, "integrations-schema", "Events & Integrations declaration v1, backend/integrations.json (JSON Schema 2020-12).", "application/json", func() (string, error) {
+			return assets.IntegrationsSchema, nil
+		}},
+		{agentknowledge.IntegrationEventsSchemaURI, "integration-events-schema", "Event envelope and order.created/form.submitted payload schemas v1 (JSON Schema 2020-12).", "application/json", func() (string, error) {
+			return assets.IntegrationEventsSchema, nil
 		}},
 		{agentknowledge.ExampleFormsURI, "example-forms", "Working demo-request form bundle: collections, forms, page and 404.", "text/markdown", func() (string, error) {
 			return kg.Example("forms")

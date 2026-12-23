@@ -21,6 +21,7 @@ func oauthScopesSupported() []string {
 	return []string{
 		"sites:read", "sites:write",
 		"commerce:orders:read", "commerce:orders:write", "commerce:pii:read",
+		"integrations:read", "integrations:write",
 	}
 }
 

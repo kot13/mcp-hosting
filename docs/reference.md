@@ -11,6 +11,7 @@
 - [Коллекции и Data API](#коллекции-и-data-api)
 - [Формы и заявки](#формы-и-заявки)
 - [Commerce](#commerce-011)
+- [Events & Integrations](#events--integrations-012)
 - [Пользователи, аккаунты и OAuth](#пользователи-аккаунты-и-oauth)
 - [MCP (управление агентом)](#mcp-управление-агентом)
 - [Бэкапы, экспорт и восстановление](#бэкапы-экспорт-и-восстановление)
@@ -37,13 +38,14 @@
 | 009 Agent knowledge | [specs/009-agent-knowledge/spec.md](../specs/009-agent-knowledge/spec.md) | реализован; см. [отчёт](reports/009-agent-knowledge-report.md) |
 | 010 Dynamic pages | [specs/010-dynamic-pages/spec.md](../specs/010-dynamic-pages/spec.md) | реализован в 0.2.2; см. [отчёт](reports/010-dynamic-pages-report.md) |
 | 011 Commerce | [specs/011-commerce/spec.md](../specs/011-commerce/spec.md) | реализован, A011 покрывается тестами |
-| 012 Agent Skills | [specs/012-mcp-agent-skills/spec.md](../specs/012-mcp-agent-skills/spec.md) | предлагается |
+| 012 Events & Integrations | [specs/012-events-integrations/spec.md](../specs/012-events-integrations/spec.md) | реализован, A012 покрывается тестами |
+| 013 Agent Skills | [specs/013-mcp-agent-skills/spec.md](../specs/013-mcp-agent-skills/spec.md) | предлагается |
 
 Работает: Core (Go, один процесс), auth/RBAC и scoped credentials, реестр сайтов,
 Website Bundle v1 с безопасной валидацией ZIP, pipeline
 `prepare → upload → validate → publish → rollback`, неизменяемые релизы с CAS и
 crash recovery, статическая раздача, preview, SQLite на сайт (LRU), типизированные
-коллекции, public Data API, медиа, MCP-сервер (42 tool'а), CLI, self-contained TLS
+коллекции, public Data API, медиа, MCP-сервер (46 MCP-инструментов), CLI, self-contained TLS
 (CertMagic в Core), аудит, метрики, CI.
 
 Не реализовано: SPA fallback, произвольный SQL/JOIN, полнотекстовый поиск,
@@ -320,6 +322,84 @@ Scope’ы управления: `commerce:orders:read`, `commerce:orders:write`
 
 ---
 
+## Events & Integrations (012)
+
+Необязательный `backend/integrations.json` (manifest `backend.integrations`)
+описывает доставку событий сайта во внешние системы. Файл — strict JSON со
+`schema_version: 1`, входит в релиз, проверяется при validate/publish и
+активируется атомарно с ним. Без файла новые доставки не создаются. Доступны
+три типа адаптеров: `email` (SMTP установки, поле `to`), `telegram` (числовой
+`chat_id`, `bot_token` как `secret:<name>`) и `webhook` (`https` URL без
+userinfo/query/fragment и обязательный `secret` как `secret:<name>`).
+Поддерживаемые события — `order.created` и `form.submitted`. Схемы:
+`platform://schema/integrations/v1` и
+`platform://schema/integrations/events/v1`.
+
+Значения секретов не хранятся в bundle, релизе или Site SQLite. Установка ведёт
+отдельный файл `<data-dir>/integration-secrets.json` (права `0600`) с явной
+привязкой к сайту:
+
+```json
+{
+  "schema_version": 1,
+  "secrets": [
+    {"site_id": "site_...", "name": "telegram_token", "value": "..."}
+  ]
+}
+```
+
+Ссылка `secret:<name>` разрешается для конкретного `site_id` перед каждой
+попыткой; ротация применяется без публикации, а сайт не может прочитать секрет
+другого сайта. Значения не возвращаются API/MCP, не попадают в payload, журнал,
+`last_error`, метрики и audit.
+
+Успешный checkout (или принятая форма) в той же транзакции Site SQLite создаёт
+заказ/заявку и строки `_integration_deliveries` — по одной на каждую подходящую
+интеграцию. Строка содержит стабильный `event_id`, общий для всех целей и
+повторов, `event_type`, `integration_id`, снимок несекретной конфигурации с
+SHA-256 отпечатком, неизменяемый JSON payload, статус, `attempts`,
+`total_attempts`, `next_attempt_at`, `last_error` и аренду. Внешние вызовы в
+HTTP-запросе посетителя не выполняются.
+
+Встроенный ограниченный dispatcher захватывает due-строки атомарно с арендой,
+восстанавливает истёкшие аренды после рестарта и ограничивает параллельность
+глобально, на сайт и на интеграцию. Временные ошибки повторяются с
+экспоненциальным backoff (по умолчанию 10 с, удвоение до 10 минут, не более 8
+попыток), постоянные сразу становятся `failed`. Действуют таймаут на попытку,
+ограниченное чтение ответа, graceful shutdown и at-least-once без гарантии
+порядка. При изменении конфигурации старые доставки не перенаправляются молча:
+автоматическая попытка прекращается с `configuration_changed`, а явный
+confirmation-retry привязывает событие к текущей цели.
+
+Webhook не преследует редиректы, проверяет DNS-ответ и закрепляет разрешённый
+публичный IP для соединения. Loopback, частные, link-local, metadata, CGNAT и
+IPv6 ULA/link-local адреса запрещены; операторский allowlist — единственное
+исключение. Подпись `X-MCP-Hosting-Signature: v1=<hex>` — HMAC-SHA256 по
+`timestamp + "." + raw_body`, рядом передаются `X-MCP-Hosting-Event-Id`,
+`X-MCP-Hosting-Event-Type` и `X-MCP-Hosting-Delivery-Timestamp`. После
+успешной доставки payload очищается; для `failed` он хранится до ручного
+повтора или срока retention. Секреты не попадают в ошибки. `commerce:pii:erase`
+дополнительно стирает `customer_data` в ещё не доставленных order-событиях.
+
+MCP tools: `integrations_list`, `integrations_test` (валидация без egress,
+подтверждённая синтетическая проба), `integration_deliveries_list` (метаданные
+без payload) и `integration_delivery_retry` (только `failed`, с confirmation).
+Предварительный вызов повтора показывает текущего адресата. Токен подтверждает эту цель и конкретную неуспешную серию попыток. При смене цели или серии нужен новый предварительный вызов. В management HTTP API отправьте `{}` в endpoint retry для просмотра цели, затем передайте полученный токен в поле `confirm_token`.
+
+Новые scope — `integrations:read` и `integrations:write`; management HTTP API
+использует те же сервисы: `GET .../integrations`,
+`POST .../integrations/{id}/test`,
+`GET .../integration-deliveries`,
+`POST .../integration-deliveries/{id}/retry`. Встроенные `core.owner.notify`
+и `_outbox` этапа 005 остаются отдельными и продолжают работать как раньше.
+
+Не входят в этап: произвольные события, пользовательские адаптеры, шаблоны,
+вложения, входящие webhooks, exactly-once и гарантированный порядок. Нормативная
+спецификация — [012 Events & Integrations](../specs/012-events-integrations/spec.md),
+решения — [ADR-0037](adr/0037-events-and-integrations.md).
+
+---
+
 ## Пользователи, аккаунты и OAuth
 
 Мультитенантность: пользователи в аккаунтах с ролями `owner`/`admin`/`member`/`viewer`;
@@ -402,12 +482,14 @@ Access token живёт 1 час с audience `/mcp`; PAT/сервисные то
 
 stdio bridge: `hosting mcp serve --api http://localhost:8080` (OAuth access token в `HOSTING_API_TOKEN`).
 
-Tools (23): `get_capabilities`, `get_development_contract`, `create_site`,
+Tools (46): `get_capabilities`, `get_development_contract`, `create_site`,
 `list_sites`, `get_site`, `update_site`, `prepare_deployment`, `validate_deployment`,
 `get_deployment`, `list_deployments`, `publish_deployment`, `rollback_deployment`,
 `list_collections`, `get_collection_schema`, `plan_schema_change`, `apply_schema_change`,
 `list_records`, `get_record`, `upsert_records`, `delete_records`, `prepare_media_upload`,
-`list_media`, `delete_media`.
+`list_media`, `delete_media`, а также инструменты Forms, Commerce, домены, backup,
+SEO, аналитики, операций и `integrations_list`, `integrations_test`,
+`integration_deliveries_list`, `integration_delivery_retry`.
 
 База знаний агента (ADR-0031): `get_development_contract` принимает
 `profile`, `topics`, `response_mode`, `known_knowledge_digest`, `locale` и возвращает
@@ -433,8 +515,7 @@ hosting backup restore --id bak_... --target-dir /srv/restored
 `BACKUP_KEY` включает AES-256-GCM; снимок включает platform.sqlite, все Site DB
 (`VACUUM INTO`), медиа и served releases. `hosting export --site <id>` — переносимый
 архив сайта. MCP `prepare_export` принимает `site_id` и сохраняет архив в
-`DATA_DIR/exports`. Для выбора пути оператор может использовать `hosting export
-и [ADR-0027](adr/0027-backup-restore.md).
+`DATA_DIR/exports`. Для архива с данными покупателей или payload заявок из очереди интеграций нужен scope `commerce:pii:read`. В полном снимке сохраняется очередь, поэтому восстановленная установка может повторить уже выполненную внешнюю доставку. [ADR-0027](adr/0027-backup-restore.md)
 
 ---
 
@@ -505,7 +586,7 @@ Precedence: **defaults < `CONFIG_FILE` (JSON) < env**. Валидация при
 | `DEPLOYMENT_RETENTION` / `DEPLOYMENT_CLEANUP_GRACE` | 10 / 0 | хранимые релизы и защита от GC |
 | `MAX_CONCURRENT_UPLOADS` | 4 | одновременные загрузки |
 | `DISK_FREE_RESERVE_BYTES` | 1 GiB | preflight свободного диска |
-| `SITEDB_MAX_OPEN` | 16 | одновременно открытых БД сайтов (LRU) |
+| `SITEDB_MAX_OPEN` | 16 | открытых БД сайтов в рабочем LRU-кеше. Фоновая сверка может открыть одно отдельное соединение для чтения |
 | `SITEDB_QUOTA_BYTES` | 1 GiB | квота данных сайта (файл + WAL) |
 | `MEDIA_QUOTA_BYTES` / `MEDIA_MAX_BYTES` | 1 GiB / 25 MiB | квота медиа на сайт / размер объекта |
 | `DATA_QUERY_TIMEOUT` / `DATA_MAX_LIMIT` / `DATA_MAX_OFFSET` | 2s / 100 / 10000 | лимиты публичных запросов |
@@ -519,11 +600,23 @@ Precedence: **defaults < `CONFIG_FILE` (JSON) < env**. Валидация при
 | `ACCOUNT_REGISTRATION` | `invite` | политика регистрации: `open`, `invite`, `closed` |
 | `FORMS_MAX_BODY` | `65536` | максимальный размер тела заявки, байт |
 | `SMTP_ADDR` / `SMTP_FROM` | — | включают уведомления владельцу |
+| `INTEGRATION_ALLOW_PRIVATE_CIDRS` | пусто | явный operator allowlist для Webhook egress (бандлом не задаётся) |
+| `INTEGRATION_WORKERS` / `INTEGRATION_PER_SITE` / `INTEGRATION_PER_INTEGRATION` | `4` / `2` / `1` | общие лимиты для доставок и подтверждённых проб |
+| `INTEGRATION_BATCH` / `INTEGRATION_POLL_INTERVAL` | `100` / `1s` | максимум захватов за проход и интервал сверки очереди |
+| `INTEGRATION_MAX_ATTEMPTS` / `INTEGRATION_RETRY_BASE` / `INTEGRATION_RETRY_MAX` | `8` / `10s` / `10m` | размер серии и границы экспоненциальных повторов |
+| `INTEGRATION_ATTEMPT_TIMEOUT` | `15s` | общий дедлайн доставки или пробы, включая все SMTP-адреса |
+| `INTEGRATION_RETENTION_DELIVERED` / `INTEGRATION_RETENTION_FAILED` | `720h` / `2160h` | сроки хранения успешных и окончательно неуспешных записей |
 | `BACKUP_KEY` | — | base64-ключ 32 байта для AES-GCM внешних копий |
 | `BACKUP_EXTERNAL_DIR` | — | внешний target |
 | `BACKUP_RETENTION` / `BACKUP_INTERVAL` | `7` / `24h` | сколько снимков хранить и как часто создавать |
 | `SQLITE_SYNCHRONOUS` / `SQLITE_BUSY_TIMEOUT` | NORMAL / 5s | durability/конкуренция |
 | `ALLOW_NON_LOOPBACK_BIND` | false | явное разрешение не-loopback bind |
+
+Эквиваленты в `CONFIG_FILE` используют имена в нижнем регистре и суффикс `_ms` для длительностей. `HTTP_SHUTDOWN_TIMEOUT` задаёт период ожидания начатых доставок при остановке. Фактические лимиты публикует `get_development_contract`, а `get_capabilities` показывает доступность адаптеров и необходимость секрета для конкретного сайта.
+
+За проход диспетчер проверяет до 32 сайтов и продолжает со следующего ID. Меньший `INTEGRATION_BATCH` уменьшает размер страницы. Файл секретов должен быть обычным файлом с доступом только для владельца. Истёкшая аренда после последней разрешённой попытки переводит доставку в `failed` с кодом `attempts_exhausted`.
+
+На операторском `/metrics` метрики `mcp_hosting_integration_*` показывают состояния очереди, занятость пула, повторы, возраст старейшей ожидающей записи, время до следующей попытки и категории ошибок. `mcp_hosting_integration_queue_scrape_complete=0` отмечает частичную выборку. Метрики не содержат ID сайтов, адресов назначения, payload или секретов.
 
 ---
 
@@ -535,7 +628,7 @@ scripts/smoke-bare-metal.sh # два бинарника: health, deploy, serving
 go test ./...              # unit + integration
 ```
 
-Критерии приёмки (A001–A004) проверяются в `tests/a0NN_*`; контрактные тесты
+Критерии приёмки (A001–A012) проверяются в `tests/a0NN_*`; контрактные тесты
 сверяют OpenAPI с маршрутами, JSON Schema с DTO и manifest.
 
 ---

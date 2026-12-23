@@ -465,6 +465,7 @@ func (s *Server) handlePortalCreateToken(w http.ResponseWriter, r *http.Request)
 	}
 	for _, scope := range []string{
 		"commerce:orders:read", "commerce:orders:write", "commerce:pii:read", "commerce:pii:erase",
+		"integrations:read", "integrations:write",
 	} {
 		key := "scope_" + strings.ReplaceAll(scope, ":", "_")
 		if r.PostFormValue(key) != "" {

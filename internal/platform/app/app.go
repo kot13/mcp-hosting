@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -35,6 +36,7 @@ import (
 	"mcp-hosting/internal/platform/formsapi"
 	"mcp-hosting/internal/platform/identity"
 	"mcp-hosting/internal/platform/ids"
+	"mcp-hosting/internal/platform/integrations"
 	"mcp-hosting/internal/platform/mcpapi"
 	"mcp-hosting/internal/platform/media"
 	"mcp-hosting/internal/platform/model"
@@ -97,30 +99,34 @@ type Options struct {
 	// DomainResolver and DomainTLS are injected in tests (fake DNS/ACME).
 	DomainResolver domain.Resolver
 	DomainTLS      domain.TLSProbe
+	// TuneIntegrations lets tests inject an email transport, an egress
+	// allowlist for loopback test servers and short retry parameters.
+	TuneIntegrations func(*integrations.ServiceConfig)
 }
 
 // App is a fully wired platform instance without listening sockets.
 type App struct {
-	Config      config.Config
-	Store       *sqlite.Store
-	Accounts    *account.Service
-	Sites       *site.Service
-	Worker      *jobs.Worker
-	Deployments *deploy.Service
-	Content     *content.Service
-	DataAPI     *dataapi.Service
-	Media       *media.Service
-	MCP         *mcpapi.Service
-	Identity    *identity.Service
-	Forms       *formsapi.Service
-	Commerce    *commerce.Service
-	Domains     *domain.Service
-	Backup      *backup.Service
-	Analytics   *analytics.Service
-	Notify      *notify.Worker
-	OAuth       *identity.OAuth
-	SiteDB      *sitedb.Manager
-	Server      *httpapi.Server
+	Config       config.Config
+	Store        *sqlite.Store
+	Accounts     *account.Service
+	Sites        *site.Service
+	Worker       *jobs.Worker
+	Deployments  *deploy.Service
+	Content      *content.Service
+	DataAPI      *dataapi.Service
+	Media        *media.Service
+	MCP          *mcpapi.Service
+	Identity     *identity.Service
+	Forms        *formsapi.Service
+	Commerce     *commerce.Service
+	Integrations *integrations.Service
+	Domains      *domain.Service
+	Backup       *backup.Service
+	Analytics    *analytics.Service
+	Notify       *notify.Worker
+	OAuth        *identity.OAuth
+	SiteDB       *sitedb.Manager
+	Server       *httpapi.Server
 	// TLS is the in-core certmagic integration (ADR-0030). It is nil when
 	// TLSEnable is false (local profile).
 	TLS          *tlsmagic.Magic
@@ -515,12 +521,9 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Content: contentService,
 		Now:     now,
 		MaxBody: cfg.FormsMaxBody,
-		ActiveDeployment: func(ctx context.Context, siteID string) string {
+		ActiveDeployment: func(ctx context.Context, siteID string) (string, error) {
 			site, err := store.GetSite(ctx, siteID)
-			if err != nil {
-				return ""
-			}
-			return site.ActiveDeploymentID
+			return site.ActiveDeploymentID, err
 		},
 		Audit: func(ctx context.Context, siteID, form, submissionID, requestID string) {
 			_ = store.InsertAudit(ctx, model.AuditEvent{
@@ -553,27 +556,87 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Now:     now,
 		SiteURL: func(site model.Site) string { return "http://" + site.Slug + ".localhost:8080" },
 	})
+	integrationCfg := integrations.ServiceConfig{
+		Manager:            siteDatabases,
+		Sites:              store,
+		ConfirmationKey:    confirmKey,
+		ConfirmationTTL:    cfg.MCPConfirmTTL,
+		Secrets:            integrations.NewFileSecretStore(filepath.Join(cfg.DataDir, "integration-secrets.json")),
+		Mailer:             mailer,
+		Logger:             logger,
+		Now:                now,
+		ShutdownGrace:      cfg.ShutdownTimeout,
+		Workers:            cfg.IntegrationSettings.Workers,
+		PerSite:            cfg.IntegrationSettings.PerSite,
+		PerIntegration:     cfg.IntegrationSettings.PerIntegration,
+		Batch:              cfg.IntegrationSettings.Batch,
+		MaxAttempts:        cfg.IntegrationSettings.MaxAttempts,
+		RetryBase:          cfg.IntegrationSettings.RetryBase,
+		RetryMax:           cfg.IntegrationSettings.RetryMax,
+		AttemptTimeout:     cfg.IntegrationSettings.AttemptTimeout,
+		PollInterval:       cfg.IntegrationSettings.PollInterval,
+		RetentionDelivered: cfg.IntegrationSettings.RetentionDelivered,
+		RetentionFailed:    cfg.IntegrationSettings.RetentionFailed,
+		Audit: func(ctx context.Context, action, siteID, principalID, requestID, note string, success bool) {
+			auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			result := model.AuditResultError
+			if success {
+				result = model.AuditResultSuccess
+			}
+			_ = store.InsertAudit(auditCtx, model.AuditEvent{
+				OccurredAt: now().UTC(), ActorPrincipalID: principalID, SiteID: siteID,
+				Action: action, Result: result, RequestID: requestID, Note: note,
+			})
+		},
+	}
+	var allowPrivate []netip.Prefix
+	for _, raw := range cfg.IntegrationAllowPrivateCIDRs {
+		prefix, parseErr := netip.ParsePrefix(strings.TrimSpace(raw))
+		if parseErr != nil {
+			return nil, fmt.Errorf("app: integration egress allowlist entry %q is invalid", raw)
+		}
+		allowPrivate = append(allowPrivate, prefix)
+	}
+	if len(allowPrivate) > 0 {
+		integrationCfg.Egress = &integrations.EgressPolicy{AllowPrivate: allowPrivate}
+	}
+	if opts.TuneIntegrations != nil {
+		opts.TuneIntegrations(&integrationCfg)
+	}
+	integrationService, err := integrations.New(integrationCfg)
+	if err != nil {
+		_ = siteDatabases.Close()
+		_ = store.Close()
+		return nil, fmt.Errorf("app: integrations service: %w", err)
+	}
+	for i := range catalog.Capabilities {
+		if catalog.Capabilities[i].ID == "core.integrations" {
+			catalog.Capabilities[i].Adapters = integrationService.AdapterAvailability()
+		}
+	}
 
 	mcpService, err := mcpapi.New(mcpapi.Deps{
-		Config:      cfg,
-		Sites:       sites,
-		Deployments: deployments,
-		Content:     contentService,
-		Media:       mediaService,
-		Forms:       formsService,
-		Commerce:    commerceService,
-		Domains:     domainService,
-		Backup:      backupService,
-		Analytics:   analyticsService,
-		Ops:         opsService,
-		Catalog:     catalog,
-		Knowledge:   agentknowledge.New(),
-		SigningKey:  confirmKey,
-		Logger:      logger,
-		Metrics:     metrics,
-		Now:         now,
-		Version:     buildinfo.Version,
-		Commit:      buildinfo.Commit,
+		Config:       cfg,
+		Sites:        sites,
+		Deployments:  deployments,
+		Content:      contentService,
+		Media:        mediaService,
+		Forms:        formsService,
+		Commerce:     commerceService,
+		Integrations: integrationService,
+		Domains:      domainService,
+		Backup:       backupService,
+		Analytics:    analyticsService,
+		Ops:          opsService,
+		Catalog:      catalog,
+		Knowledge:    agentknowledge.New(),
+		SigningKey:   confirmKey,
+		Logger:       logger,
+		Metrics:      metrics,
+		Now:          now,
+		Version:      buildinfo.Version,
+		Commit:       buildinfo.Commit,
 	})
 	if err != nil {
 		_ = siteDatabases.Close()
@@ -596,6 +659,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		OAuth:                        oauthService,
 		Forms:                        formsService,
 		Commerce:                     commerceService,
+		Integrations:                 integrationService,
 		Domains:                      domainService,
 		Analytics:                    analyticsService,
 		Backup:                       backupService,
@@ -638,6 +702,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		OAuth:        oauthService,
 		Forms:        formsService,
 		Commerce:     commerceService,
+		Integrations: integrationService,
 		Domains:      domainService,
 		Backup:       backupService,
 		Analytics:    analyticsService,
@@ -736,6 +801,15 @@ func (a *App) StartNotifications(ctx context.Context) {
 		return
 	}
 	a.Notify.Run(ctx)
+}
+
+// StartIntegrations runs the bounded integrations dispatcher until ctx is
+// cancelled. It uses the same site SQLite files as forms and Commerce.
+func (a *App) StartIntegrations(ctx context.Context) {
+	if a.MigrationErr != nil || a.Integrations == nil {
+		return
+	}
+	a.Integrations.Run(ctx)
 }
 
 // StartCommerce runs bounded, idempotent cleanup of expired anonymous carts.

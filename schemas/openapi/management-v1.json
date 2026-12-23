@@ -2411,8 +2411,14 @@
             "application/x-www-form-urlencoded": {
               "schema": {
                 "type": "object",
-                "required": ["csrf"],
-                "properties": { "csrf": { "type": "string" } }
+                "required": [
+                  "csrf"
+                ],
+                "properties": {
+                  "csrf": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }
@@ -3171,7 +3177,10 @@
             "in": "query",
             "required": false,
             "description": "Canonical public path to sample when the release uses dynamic pages.",
-            "schema": {"type": "string", "default": "/"}
+            "schema": {
+              "type": "string",
+              "default": "/"
+            }
           }
         ],
         "responses": {
@@ -3898,6 +3907,144 @@
           }
         }
       }
+    },
+    "/management/v1/sites/{site_id}/integrations": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SiteID"
+        }
+      ],
+      "get": {
+        "operationId": "listIntegrations",
+        "summary": "List active integrations.",
+        "description": "Lists active integrations with non-secret configuration and secret-reference availability. Requires integrations:read.",
+        "responses": {
+          "200": {
+            "description": "Integration list."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/management/v1/sites/{site_id}/integrations/{integration_id}/test": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SiteID"
+        },
+        {
+          "name": "integration_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "testIntegration",
+        "summary": "Validate or test one integration.",
+        "description": "Validates without sending by default. With {\"confirm\":true} sends one synthetic probe using the real adapter, without site data or a delivery row. Requires integrations:write.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "confirm": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Validation or probe result."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/management/v1/sites/{site_id}/integration-deliveries": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SiteID"
+        }
+      ],
+      "get": {
+        "operationId": "listIntegrationDeliveries",
+        "summary": "List integration delivery journal entries.",
+        "description": "Newest-first metadata, without payloads or secrets. Requires integrations:read.",
+        "responses": {
+          "200": {
+            "description": "Delivery journal page."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/management/v1/sites/{site_id}/integration-deliveries/{delivery_id}/retry": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SiteID"
+        },
+        {
+          "name": "delivery_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "retryIntegrationDelivery",
+        "summary": "Requeue one failed integration delivery.",
+        "description": "Preview a failed delivery with an empty JSON object. The conflict response contains the target and a short-lived confirmation token. Repeat with confirm_token to requeue for that target. Requires integrations:write.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "confirm_token": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Token returned by the retry preview."
+                  },
+                  "confirm": {
+                    "type": "boolean",
+                    "deprecated": true,
+                    "description": "Legacy input. A confirmation token is required to requeue."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Requeued delivery."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "description": "Retry preview with impact and token, or a stale confirmation or incompatible delivery."
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3906,24 +4053,36 @@
         "name": "site_id",
         "in": "path",
         "required": true,
-        "schema": {"type": "string", "pattern": "^site_[a-z2-7]{26}$"}
+        "schema": {
+          "type": "string",
+          "pattern": "^site_[a-z2-7]{26}$"
+        }
       },
       "Limit": {
         "name": "limit",
         "in": "query",
-        "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 20
+        }
       },
       "Offset": {
         "name": "offset",
         "in": "query",
-        "schema": {"type": "integer", "minimum": 0, "default": 0}
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        }
       }
     },
     "securitySchemes": {
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Opaque platform credential, e.g. mch_... . Shown once at issuance; only a SHA-256 digest is stored. Scopes: admin, sites:read, sites:write, tokens:write, accounts:write, collections:read, collections:write, commerce:orders:read, commerce:orders:write, commerce:pii:read, commerce:pii:erase."
+        "description": "Opaque platform credential, e.g. mch_... . Shown once at issuance; only a SHA-256 digest is stored. Scopes: admin, sites:read, sites:write, tokens:write, accounts:write, collections:read, collections:write, commerce:orders:read, commerce:orders:write, commerce:pii:read, commerce:pii:erase, integrations:read, integrations:write."
       },
       "mcpOAuth": {
         "type": "oauth2",
@@ -3936,7 +4095,9 @@
               "sites:write": "Change sites and their records for the selected account.",
               "commerce:orders:read": "Read Commerce orders without customer data.",
               "commerce:orders:write": "Change Commerce order statuses.",
-              "commerce:pii:read": "Read customer contact data in Commerce orders."
+              "commerce:pii:read": "Read customer contact data in Commerce orders.",
+              "integrations:read": "Read integration declarations and delivery journal metadata.",
+              "integrations:write": "Validate/test integrations and retry failed deliveries."
             }
           }
         }
@@ -4095,6 +4256,19 @@
           },
           "reason": {
             "type": "string"
+          },
+          "adapters": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": ["available"],
+              "additionalProperties": false,
+              "properties": {
+                "available": {"type": "boolean"},
+                "requires_site_secret": {"type": "boolean"},
+                "reason": {"type": "string"}
+              }
+            }
           }
         }
       },

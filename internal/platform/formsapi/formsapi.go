@@ -7,6 +7,7 @@ package formsapi
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 
 	"mcp-hosting/internal/platform/content"
 	"mcp-hosting/internal/platform/forms"
+	"mcp-hosting/internal/platform/integrations"
 	"mcp-hosting/internal/platform/sitedb"
 )
 
@@ -40,7 +42,7 @@ type Config struct {
 	Audit func(ctx context.Context, siteID, form, submissionID, requestID string)
 	// ActiveDeployment returns the site's active release id. The public form set
 	// follows it, so this is how a submission knows which declarations apply.
-	ActiveDeployment func(ctx context.Context, siteID string) string
+	ActiveDeployment func(ctx context.Context, siteID string) (string, error)
 }
 
 // Service accepts public submissions.
@@ -69,9 +71,17 @@ type Result struct {
 // Submit validates and stores one submission. idemKey may be empty, in which
 // case duplicate protection is not promised (FR-085).
 func (s *Service) Submit(ctx context.Context, siteID, formName string, values map[string]string, idemKey, requestID string) (Result, error) {
+	unlock, err := s.cfg.Manager.LockSchemaChange(ctx, siteID)
+	if err != nil {
+		return Result{}, ErrUnavailable
+	}
+	defer unlock()
 	active := ""
 	if s.cfg.ActiveDeployment != nil {
-		active = s.cfg.ActiveDeployment(ctx, siteID)
+		active, err = s.cfg.ActiveDeployment(ctx, siteID)
+		if err != nil {
+			return Result{}, ErrUnavailable
+		}
 	}
 	definition, _, err := s.cfg.Content.Forms(ctx, siteID, active)
 	if err != nil {
@@ -116,14 +126,29 @@ func (s *Service) Submit(ctx context.Context, siteID, formName string, values ma
 	if idemKey != "" {
 		hash = payloadHash(values)
 	}
+	var integrationHook sitedb.SubmissionHook
+	if active != "" {
+		integrationHook = func(hookCtx context.Context, tx *sql.Tx, submission sitedb.Submission, eventAt time.Time, checkQuota func(int64) error) error {
+			data := map[string]any{
+				"form_name": formName, "submission_id": submission.ID,
+				"record_id": submission.RecordID, "values": fields,
+			}
+			_, err := integrations.EnqueueTx(hookCtx, tx, siteID, active,
+				integrations.EventFormSubmitted, data, submission.ID, eventAt, checkQuota)
+			return err
+		}
+	}
 	submission, replayed, err := handle.InsertSubmission(ctx, collection, fields,
-		scope, idemKey, hash, formName, notify, s.cfg.Now().UTC())
+		scope, idemKey, hash, formName, notify, integrationHook, s.cfg.Now().UTC())
 	if err != nil {
 		if errors.Is(err, sitedb.ErrQuotaExceeded) {
 			return Result{}, ErrQuotaExceeded
 		}
 		if errors.Is(err, sitedb.ErrDuplicate) {
 			return Result{}, ErrIdempotency
+		}
+		if errors.Is(err, sitedb.ErrEventEnqueue) {
+			return Result{}, ErrUnavailable
 		}
 		return Result{}, fmt.Errorf("%w: %s", ErrValidation, err.Error())
 	}

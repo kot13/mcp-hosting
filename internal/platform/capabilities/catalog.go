@@ -26,14 +26,21 @@ const CatalogVersion = "1"
 
 // Capability is one namespaced, versioned capability.
 type Capability struct {
-	ID              string   `json:"id"`
-	Version         string   `json:"version"`
-	Status          Status   `json:"status"`
-	Description     string   `json:"description"`
-	Actions         []string `json:"actions,omitempty"`
-	Events          []string `json:"events,omitempty"`
-	ConfigSchemaRef string   `json:"config_schema_ref,omitempty"`
-	Reason          string   `json:"reason,omitempty"`
+	ID              string                         `json:"id"`
+	Version         string                         `json:"version"`
+	Status          Status                         `json:"status"`
+	Description     string                         `json:"description"`
+	Actions         []string                       `json:"actions,omitempty"`
+	Events          []string                       `json:"events,omitempty"`
+	ConfigSchemaRef string                         `json:"config_schema_ref,omitempty"`
+	Reason          string                         `json:"reason,omitempty"`
+	Adapters        map[string]AdapterAvailability `json:"adapters,omitempty"`
+}
+
+type AdapterAvailability struct {
+	Available          bool   `json:"available"`
+	RequiresSiteSecret bool   `json:"requires_site_secret,omitempty"`
+	Reason             string `json:"reason,omitempty"`
 }
 
 // Catalog is the response body of GET /management/v1/capabilities.
@@ -111,6 +118,15 @@ func Default() Catalog {
 					"core.commerce.cart", "core.commerce.checkout", "core.commerce.orders_read",
 					"core.commerce.orders_update_status", "core.commerce.pii_redact",
 				},
+			},
+			{
+				ID:              "core.integrations",
+				Version:         "1.0.0",
+				Status:          StatusAvailable,
+				Description:     "Declarative event delivery: transactional outbox for order.created and form.submitted, bounded retries, delivery journal and Email, Telegram and Webhook adapters.",
+				Actions:         []string{"core.integrations.deliver", "core.integrations.test", "core.integrations.retry"},
+				Events:          []string{"core.integrations.order_created", "core.integrations.form_submitted"},
+				ConfigSchemaRef: "platform://schema/integrations/v1",
 			},
 			{
 				ID:          "core.domains",

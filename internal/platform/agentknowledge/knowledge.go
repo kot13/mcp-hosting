@@ -362,6 +362,14 @@ const ExampleFormsURI = "platform://examples/forms"
 // CommerceSchemaURI is the versioned resource URI of the Commerce declaration schema.
 const CommerceSchemaURI = "platform://schema/commerce/v1"
 
+// IntegrationsSchemaURI is the versioned resource URI of the integrations
+// declaration schema (stage 012).
+const IntegrationsSchemaURI = "platform://schema/integrations/v1"
+
+// IntegrationEventsSchemaURI is the versioned resource URI of the event
+// envelope and payload schemas.
+const IntegrationEventsSchemaURI = "platform://schema/integrations/events/v1"
+
 // TopicURI returns the versioned resource URI of a topic (FR-224).
 func TopicURI(id TopicID) string {
 	return "platform://knowledge/v1/" + string(id)

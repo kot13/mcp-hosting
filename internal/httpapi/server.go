@@ -26,6 +26,7 @@ import (
 	"mcp-hosting/internal/platform/dynamic/renderworker"
 	"mcp-hosting/internal/platform/formsapi"
 	"mcp-hosting/internal/platform/identity"
+	"mcp-hosting/internal/platform/integrations"
 	"mcp-hosting/internal/platform/mcpapi"
 	"mcp-hosting/internal/platform/media"
 	"mcp-hosting/internal/platform/ops"
@@ -35,17 +36,18 @@ import (
 
 // Deps are the dependencies of the HTTP adapter.
 type Deps struct {
-	Config      config.Config
-	Sites       *site.Service
-	Deployments *deploy.Service
-	Content     *content.Service
-	DataAPI     *dataapi.Service
-	Media       *media.Service
-	MCP         *mcpapi.Service
-	Identity    *identity.Service
-	OAuth       *identity.OAuth
-	Forms       *formsapi.Service
-	Commerce    *commerce.Service
+	Config       config.Config
+	Sites        *site.Service
+	Deployments  *deploy.Service
+	Content      *content.Service
+	DataAPI      *dataapi.Service
+	Media        *media.Service
+	MCP          *mcpapi.Service
+	Identity     *identity.Service
+	OAuth        *identity.OAuth
+	Forms        *formsapi.Service
+	Commerce     *commerce.Service
+	Integrations *integrations.Service
 	// RenderPool runs dynamic pages in supervised child processes.
 	RenderPool                   *renderworker.Pool
 	AllowInProcessRenderForTests bool
@@ -190,6 +192,10 @@ func New(deps Deps) (*Server, error) {
 		{Method: http.MethodGet, Pattern: "/management/v1/sites/{site_id}/orders/{order_id}", Scope: security.ScopeCommerceOrdersRead, Description: "Read one order; PII additionally requires commerce:pii:read."},
 		{Method: http.MethodPost, Pattern: "/management/v1/sites/{site_id}/orders/{order_id}/status", Scope: security.ScopeCommerceOrdersWrite, Description: "Apply the Commerce order status state machine."},
 		{Method: http.MethodPost, Pattern: "/management/v1/sites/{site_id}/orders/{order_id}/redact", Scope: security.ScopeCommercePIIErase, Description: "Irreversibly erase customer data from an order."},
+		{Method: http.MethodGet, Pattern: "/management/v1/sites/{site_id}/integrations", Scope: security.ScopeIntegrationsRead, Description: "List active integrations without secret values."},
+		{Method: http.MethodPost, Pattern: "/management/v1/sites/{site_id}/integrations/{integration_id}/test", Scope: security.ScopeIntegrationsWrite, Description: "Validate one integration, optionally sending a synthetic confirmed probe."},
+		{Method: http.MethodGet, Pattern: "/management/v1/sites/{site_id}/integration-deliveries", Scope: security.ScopeIntegrationsRead, Description: "List the delivery journal without payloads or secrets."},
+		{Method: http.MethodPost, Pattern: "/management/v1/sites/{site_id}/integration-deliveries/{delivery_id}/retry", Scope: security.ScopeIntegrationsWrite, Description: "Explicitly requeue one failed integration delivery."},
 		{Method: http.MethodPost, Pattern: "/mcp", Description: "MCP Streamable HTTP endpoint (tools, resources, discovery)."},
 		{Method: http.MethodGet, Pattern: "/.well-known/oauth-protected-resource", Description: "OAuth protected resource metadata for MCP (RFC 9728)."},
 		{Method: http.MethodGet, Pattern: "/.well-known/oauth-authorization-server", Description: "OAuth authorization server metadata (RFC 8414)."},
@@ -292,6 +298,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /management/v1/sites/{site_id}/orders/{order_id}", s.management(security.ScopeCommerceOrdersRead, s.handleGetOrder))
 	mux.Handle("POST /management/v1/sites/{site_id}/orders/{order_id}/status", s.management(security.ScopeCommerceOrdersWrite, s.handleUpdateOrderStatus))
 	mux.Handle("POST /management/v1/sites/{site_id}/orders/{order_id}/redact", s.management(security.ScopeCommercePIIErase, s.handleRedactOrder))
+	mux.Handle("GET /management/v1/sites/{site_id}/integrations", s.management(security.ScopeIntegrationsRead, s.handleListIntegrations))
+	mux.Handle("POST /management/v1/sites/{site_id}/integrations/{integration_id}/test", s.management(security.ScopeIntegrationsWrite, s.handleTestIntegration))
+	mux.Handle("GET /management/v1/sites/{site_id}/integration-deliveries", s.management(security.ScopeIntegrationsRead, s.handleListIntegrationDeliveries))
+	mux.Handle("POST /management/v1/sites/{site_id}/integration-deliveries/{delivery_id}/retry", s.management(security.ScopeIntegrationsWrite, s.handleRetryIntegrationDelivery))
 	mux.Handle("POST /mcp", s.management("", s.mcpHandler().ServeHTTP))
 	mux.Handle("GET /.well-known/oauth-protected-resource", s.managementPublic(s.handleProtectedResourceMetadata))
 	mux.Handle("GET /.well-known/oauth-authorization-server", s.managementPublic(s.handleAuthorizationServerMetadata))
@@ -330,10 +340,13 @@ func (s *Server) Handler() http.Handler {
 // OperatorHandler serves metrics on the internal listener only.
 func (s *Server) OperatorHandler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		s.deps.Metrics.WritePrometheus(w)
+		if s.deps.Integrations != nil {
+			s.deps.Integrations.WriteMetrics(r.Context(), w)
+		}
 		if s.renderPool != nil {
 			cache := s.renderPool.Stats()
 			fmt.Fprintf(w, "mcp_hosting_ssr_compiled_workers %d\n", cache.Workers)

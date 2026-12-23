@@ -183,6 +183,8 @@ func TestA004_07_EmbeddedResourcesMatchRepo(t *testing.T) {
 		"internal/platform/mcpapi/assets/routes-v1.json":               "schemas/routes/v1.schema.json",
 		"internal/platform/mcpapi/assets/forms-v1.json":                "schemas/forms/v1.schema.json",
 		"internal/platform/mcpapi/assets/commerce-v1.json":             "schemas/commerce/v1.schema.json",
+		"internal/platform/mcpapi/assets/integrations-v1.json":         "schemas/integrations/v1.schema.json",
+		"internal/platform/mcpapi/assets/integration-events-v1.json":   "schemas/integrations/events-v1.schema.json",
 		"internal/platform/mcpapi/assets/openapi-management-v1.json":   "schemas/openapi/management-v1.json",
 		"internal/platform/mcpapi/assets/development-contract-v1.json": "schemas/development-contract-v1.schema.json",
 	}

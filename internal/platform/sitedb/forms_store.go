@@ -17,6 +17,10 @@ import (
 // ErrNoForms means the active release has no forms declaration.
 var ErrNoForms = errors.New("sitedb: no forms are active")
 
+// ErrEventEnqueue marks a failure to materialize integration delivery rows
+// inside the submission transaction.
+var ErrEventEnqueue = errors.New("sitedb: integration event could not be enqueued")
+
 // FormState is the effective forms declaration of a site.
 type FormState struct {
 	DeploymentID string
@@ -113,11 +117,14 @@ type Submission struct {
 	CreatedAt time.Time
 }
 
+type SubmissionHook func(ctx context.Context, tx *sql.Tx, submission Submission, now time.Time, checkQuota func(int64) error) error
+
 // InsertSubmission writes the record, the idempotency row and the outbox event
 // in one transaction (FR-085, FR-088). It returns the existing submission when
 // the same key and payload hash were already stored.
 func (h *Handle) InsertSubmission(ctx context.Context, collection *schemacontract.Collection,
-	fields map[string]json.RawMessage, scope, key, requestHash, formName string, notify bool, now time.Time) (Submission, bool, error) {
+	fields map[string]json.RawMessage, scope, key, requestHash, formName string, notify bool,
+	integrationHook SubmissionHook, now time.Time) (Submission, bool, error) {
 	h.WriteMu.Lock()
 	defer h.WriteMu.Unlock()
 
@@ -189,6 +196,12 @@ func (h *Handle) InsertSubmission(ctx context.Context, collection *schemacontrac
 			 VALUES (?, 'form.submitted', ?, 'pending', 0, ?, ?, ?)`,
 			eventID, string(payload), formatTime(now), formatTime(now), formatTime(now)); err != nil {
 			return Submission{}, false, err
+		}
+	}
+	if integrationHook != nil {
+		checkQuota := func(extra int64) error { return h.manager.CheckQuota(h.SiteID, reserve+extra) }
+		if err := integrationHook(ctx, tx, submission, now, checkQuota); err != nil {
+			return Submission{}, false, fmt.Errorf("%w: %w", ErrEventEnqueue, err)
 		}
 	}
 	var pages int64

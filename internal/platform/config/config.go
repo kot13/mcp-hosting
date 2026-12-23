@@ -107,7 +107,11 @@ type Config struct {
 	SMTPUsername        string
 	SMTPPassword        string
 	SMTPInsecure        bool
-	TLSAskToken         string
+	// IntegrationAllowPrivateCIDRs is the explicit operator allowlist for
+	// Webhook egress. It is never read from a Website Bundle.
+	IntegrationAllowPrivateCIDRs []string
+	IntegrationSettings          IntegrationSettings
+	TLSAskToken                  string
 	// Deprecated (ADR-0030): the old on-demand TLS ask endpoint is gone; TLS is
 	// terminated in-core by certmagic. These fields are retained only so existing
 	// environment files keep loading; they are ignored at runtime.
@@ -211,6 +215,7 @@ func Default() Config {
 		OAuthResource:               "http://localhost:8080/mcp",
 		AccountRegistration:         "invite",
 		FormsMaxBody:                64 << 10,
+		IntegrationSettings:         DefaultIntegrationSettings(),
 		BackupRetention:             7,
 		BackupInterval:              24 * time.Hour,
 		TLSAskHosts:                 []string{"core"},
@@ -296,41 +301,53 @@ type fileConfig struct {
 	RenderWorkerPath            *string `json:"render_worker_path"`
 	RenderWorkers               *int    `json:"render_workers"`
 
-	MCPEnabled          *bool     `json:"mcp_enabled"`
-	MCPMaxRequestBytes  *int64    `json:"mcp_max_request_bytes"`
-	MCPToolTimeoutMS    *int      `json:"mcp_tool_timeout_ms"`
-	MCPMaxResponseBytes *int      `json:"mcp_max_response_bytes"`
-	MCPConfirmTTLMS     *int      `json:"mcp_confirm_ttl_ms"`
-	MCPPageSize         *int      `json:"mcp_page_size"`
-	OAuthIssuer         *string   `json:"oauth_issuer"`
-	OAuthResource       *string   `json:"oauth_resource"`
-	AccountRegistration *string   `json:"account_registration"`
-	FormsMaxBody        *int64    `json:"forms_max_body"`
-	SMTPAddr            *string   `json:"smtp_addr"`
-	SMTPFrom            *string   `json:"smtp_from"`
-	SMTPInsecure        *bool     `json:"smtp_insecure"`
-	TLSAskRequireProxy  *bool     `json:"tls_ask_require_proxy"`
-	TLSAskHosts         *[]string `json:"tls_ask_hosts"`
-	TLSEnable           *bool     `json:"tls_enable"`
-	AllowExternalProxy  *bool     `json:"allow_external_proxy"`
-	TLSListenAddr       *string   `json:"tls_listen_addr"`
-	HTTPListenAddr      *string   `json:"http_listen_addr"`
-	ACMEEmail           *string   `json:"acme_email"`
-	ACMECA              *string   `json:"acme_ca"`
-	ACMEStorageDir      *string   `json:"acme_storage_dir"`
-	PublicAddresses     *[]string `json:"public_addresses"`
-	BackupExternalDir   *string   `json:"backup_external_dir"`
-	BackupRetention     *int      `json:"backup_retention"`
-	BackupIntervalHours *int      `json:"backup_interval_hours"`
-	JobsWorkers         *int      `json:"jobs_workers"`
-	JobsLeaseMS         *int      `json:"jobs_lease_ms"`
-	JobsPollIntervalMS  *int      `json:"jobs_poll_interval_ms"`
-	JobsRetryBaseMS     *int      `json:"jobs_retry_base_ms"`
-	SQLiteBusyTimeoutMS *int      `json:"sqlite_busy_timeout_ms"`
-	SQLiteSynchronous   *string   `json:"sqlite_synchronous"`
-	SQLiteMaxOpenConns  *int      `json:"sqlite_max_open_conns"`
-	LogLevel            *string   `json:"log_level"`
-	AllowNonLoopback    *bool     `json:"allow_non_loopback_bind"`
+	MCPEnabled                      *bool     `json:"mcp_enabled"`
+	MCPMaxRequestBytes              *int64    `json:"mcp_max_request_bytes"`
+	MCPToolTimeoutMS                *int      `json:"mcp_tool_timeout_ms"`
+	MCPMaxResponseBytes             *int      `json:"mcp_max_response_bytes"`
+	MCPConfirmTTLMS                 *int      `json:"mcp_confirm_ttl_ms"`
+	MCPPageSize                     *int      `json:"mcp_page_size"`
+	OAuthIssuer                     *string   `json:"oauth_issuer"`
+	OAuthResource                   *string   `json:"oauth_resource"`
+	AccountRegistration             *string   `json:"account_registration"`
+	FormsMaxBody                    *int64    `json:"forms_max_body"`
+	SMTPAddr                        *string   `json:"smtp_addr"`
+	SMTPFrom                        *string   `json:"smtp_from"`
+	SMTPInsecure                    *bool     `json:"smtp_insecure"`
+	IntegrationAllowPrivateCIDRs    *[]string `json:"integration_allow_private_cidrs"`
+	IntegrationWorkers              *int      `json:"integration_workers"`
+	IntegrationPerSite              *int      `json:"integration_per_site"`
+	IntegrationPerIntegration       *int      `json:"integration_per_integration"`
+	IntegrationBatch                *int      `json:"integration_batch"`
+	IntegrationMaxAttempts          *int      `json:"integration_max_attempts"`
+	IntegrationRetryBaseMS          *int      `json:"integration_retry_base_ms"`
+	IntegrationRetryMaxMS           *int      `json:"integration_retry_max_ms"`
+	IntegrationAttemptTimeoutMS     *int      `json:"integration_attempt_timeout_ms"`
+	IntegrationPollIntervalMS       *int      `json:"integration_poll_interval_ms"`
+	IntegrationRetentionDeliveredMS *int      `json:"integration_retention_delivered_ms"`
+	IntegrationRetentionFailedMS    *int      `json:"integration_retention_failed_ms"`
+	TLSAskRequireProxy              *bool     `json:"tls_ask_require_proxy"`
+	TLSAskHosts                     *[]string `json:"tls_ask_hosts"`
+	TLSEnable                       *bool     `json:"tls_enable"`
+	AllowExternalProxy              *bool     `json:"allow_external_proxy"`
+	TLSListenAddr                   *string   `json:"tls_listen_addr"`
+	HTTPListenAddr                  *string   `json:"http_listen_addr"`
+	ACMEEmail                       *string   `json:"acme_email"`
+	ACMECA                          *string   `json:"acme_ca"`
+	ACMEStorageDir                  *string   `json:"acme_storage_dir"`
+	PublicAddresses                 *[]string `json:"public_addresses"`
+	BackupExternalDir               *string   `json:"backup_external_dir"`
+	BackupRetention                 *int      `json:"backup_retention"`
+	BackupIntervalHours             *int      `json:"backup_interval_hours"`
+	JobsWorkers                     *int      `json:"jobs_workers"`
+	JobsLeaseMS                     *int      `json:"jobs_lease_ms"`
+	JobsPollIntervalMS              *int      `json:"jobs_poll_interval_ms"`
+	JobsRetryBaseMS                 *int      `json:"jobs_retry_base_ms"`
+	SQLiteBusyTimeoutMS             *int      `json:"sqlite_busy_timeout_ms"`
+	SQLiteSynchronous               *string   `json:"sqlite_synchronous"`
+	SQLiteMaxOpenConns              *int      `json:"sqlite_max_open_conns"`
+	LogLevel                        *string   `json:"log_level"`
+	AllowNonLoopback                *bool     `json:"allow_non_loopback_bind"`
 }
 
 func applyFile(cfg *Config) error {
@@ -507,6 +524,30 @@ func applyFile(cfg *Config) error {
 	if fc.SMTPInsecure != nil {
 		cfg.SMTPInsecure = *fc.SMTPInsecure
 	}
+	if fc.IntegrationAllowPrivateCIDRs != nil {
+		cfg.IntegrationAllowPrivateCIDRs = append([]string(nil), (*fc.IntegrationAllowPrivateCIDRs)...)
+	}
+	if fc.IntegrationWorkers != nil {
+		cfg.IntegrationSettings.Workers = *fc.IntegrationWorkers
+	}
+	if fc.IntegrationPerSite != nil {
+		cfg.IntegrationSettings.PerSite = *fc.IntegrationPerSite
+	}
+	if fc.IntegrationPerIntegration != nil {
+		cfg.IntegrationSettings.PerIntegration = *fc.IntegrationPerIntegration
+	}
+	if fc.IntegrationBatch != nil {
+		cfg.IntegrationSettings.Batch = *fc.IntegrationBatch
+	}
+	if fc.IntegrationMaxAttempts != nil {
+		cfg.IntegrationSettings.MaxAttempts = *fc.IntegrationMaxAttempts
+	}
+	applyMS(&cfg.IntegrationSettings.RetryBase, fc.IntegrationRetryBaseMS)
+	applyMS(&cfg.IntegrationSettings.RetryMax, fc.IntegrationRetryMaxMS)
+	applyMS(&cfg.IntegrationSettings.AttemptTimeout, fc.IntegrationAttemptTimeoutMS)
+	applyMS(&cfg.IntegrationSettings.PollInterval, fc.IntegrationPollIntervalMS)
+	applyMS(&cfg.IntegrationSettings.RetentionDelivered, fc.IntegrationRetentionDeliveredMS)
+	applyMS(&cfg.IntegrationSettings.RetentionFailed, fc.IntegrationRetentionFailedMS)
 	if fc.TLSAskRequireProxy != nil {
 		cfg.TLSAskRequireProxy = *fc.TLSAskRequireProxy
 	}
@@ -659,11 +700,23 @@ func applyEnv(cfg *Config, getenv func(string) (string, bool)) error {
 	str("SQLITE_SYNCHRONOUS", &cfg.SQLiteSynchronous)
 	str("LOG_LEVEL", &cfg.LogLevel)
 	list("TRUSTED_PROXY_CIDRS", &cfg.TrustedProxyCIDRs)
+	list("INTEGRATION_ALLOW_PRIVATE_CIDRS", &cfg.IntegrationAllowPrivateCIDRs)
 
 	steps := []error{
 		intVal("PUBLIC_PORT", &cfg.PublicPort),
 		intVal("RATE_LIMIT_PER_MINUTE", &cfg.RateLimitPerMinute),
 		intVal("JOBS_WORKERS", &cfg.JobsWorkers),
+		intVal("INTEGRATION_WORKERS", &cfg.IntegrationSettings.Workers),
+		intVal("INTEGRATION_PER_SITE", &cfg.IntegrationSettings.PerSite),
+		intVal("INTEGRATION_PER_INTEGRATION", &cfg.IntegrationSettings.PerIntegration),
+		intVal("INTEGRATION_BATCH", &cfg.IntegrationSettings.Batch),
+		intVal("INTEGRATION_MAX_ATTEMPTS", &cfg.IntegrationSettings.MaxAttempts),
+		durationVal("INTEGRATION_RETRY_BASE", &cfg.IntegrationSettings.RetryBase),
+		durationVal("INTEGRATION_RETRY_MAX", &cfg.IntegrationSettings.RetryMax),
+		durationVal("INTEGRATION_ATTEMPT_TIMEOUT", &cfg.IntegrationSettings.AttemptTimeout),
+		durationVal("INTEGRATION_POLL_INTERVAL", &cfg.IntegrationSettings.PollInterval),
+		durationVal("INTEGRATION_RETENTION_DELIVERED", &cfg.IntegrationSettings.RetentionDelivered),
+		durationVal("INTEGRATION_RETENTION_FAILED", &cfg.IntegrationSettings.RetentionFailed),
 		intVal("SQLITE_MAX_OPEN_CONNS", &cfg.SQLiteMaxOpenConns),
 		durationVal("HTTP_READ_HEADER_TIMEOUT", &cfg.ReadHeaderTimeout),
 		durationVal("HTTP_READ_TIMEOUT", &cfg.ReadTimeout),
@@ -749,6 +802,9 @@ var dnsNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[
 
 // Validate rejects configurations that would be unsafe or ambiguous.
 func (c Config) Validate() error {
+	if err := c.IntegrationSettings.validate(); err != nil {
+		return err
+	}
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 
@@ -1143,69 +1199,81 @@ func RedactMap(in map[string]string) map[string]string {
 // Map renders the configuration for `hosting doctor` and startup logs.
 func (c Config) Map() map[string]string {
 	return map[string]string{
-		"data_dir":                     c.DataDir,
-		"config_file":                  c.ConfigFile,
-		"http_addr":                    c.HTTPAddr,
-		"operator_addr":                c.OperatorAddr,
-		"management_hosts":             strings.Join(c.ManagementHosts, ","),
-		"site_base_domain":             c.SiteBaseDomain,
-		"public_scheme":                c.PublicScheme,
-		"public_port":                  strconv.Itoa(c.PublicPort),
-		"trusted_proxy_cidrs":          strings.Join(c.TrustedProxyCIDRs, ","),
-		"read_header_timeout":          c.ReadHeaderTimeout.String(),
-		"read_timeout":                 c.ReadTimeout.String(),
-		"write_timeout":                c.WriteTimeout.String(),
-		"idle_timeout":                 c.IdleTimeout.String(),
-		"shutdown_timeout":             c.ShutdownTimeout.String(),
-		"http_max_body_bytes":          strconv.FormatInt(c.HTTPMaxBodyBytes, 10),
-		"rate_limit_per_minute":        strconv.Itoa(c.RateLimitPerMinute),
-		"bundle_max_bytes":             strconv.FormatInt(c.BundleMaxBytes, 10),
-		"bundle_max_extracted_bytes":   strconv.FormatInt(c.BundleMaxExtractedBytes, 10),
-		"bundle_max_files":             strconv.Itoa(c.BundleMaxFiles),
-		"bundle_max_file_bytes":        strconv.FormatInt(c.BundleMaxFileBytes, 10),
-		"bundle_max_compression_ratio": strconv.Itoa(c.BundleMaxCompressionRatio),
-		"upload_ttl":                   c.UploadTTL.String(),
-		"preview_ttl":                  c.PreviewTTL.String(),
-		"deployment_retention":         strconv.Itoa(c.DeploymentRetention),
-		"deployment_cleanup_grace":     c.DeploymentCleanupGrace.String(),
-		"max_concurrent_uploads":       strconv.Itoa(c.MaxConcurrentUploads),
-		"disk_free_reserve_bytes":      strconv.FormatInt(c.DiskFreeReserveBytes, 10),
-		"sitedb_max_open":              strconv.Itoa(c.SiteDBMaxOpen),
-		"sitedb_idle_timeout":          c.SiteDBIdleTimeout.String(),
-		"sitedb_busy_timeout":          c.SiteDBBusyTimeout.String(),
-		"sitedb_quota_bytes":           strconv.FormatInt(c.SiteDBQuotaBytes, 10),
-		"media_quota_bytes":            strconv.FormatInt(c.MediaQuotaBytes, 10),
-		"media_max_bytes":              strconv.FormatInt(c.MediaMaxBytes, 10),
-		"media_upload_ttl":             c.MediaUploadTTL.String(),
-		"data_query_timeout":           c.DataQueryTimeout.String(),
-		"data_max_limit":               strconv.Itoa(c.DataMaxLimit),
-		"data_max_offset":              strconv.Itoa(c.DataMaxOffset),
-		"dynamic_sitemap_max_urls":     strconv.Itoa(c.DynamicSitemapMaxURLs),
-		"mcp_enabled":                  strconv.FormatBool(c.MCPEnabled),
-		"mcp_max_request_bytes":        strconv.FormatInt(c.MCPMaxRequestBytes, 10),
-		"mcp_tool_timeout":             c.MCPToolTimeout.String(),
-		"mcp_max_response_bytes":       strconv.Itoa(c.MCPMaxResponseBytes),
-		"mcp_confirm_ttl":              c.MCPConfirmTTL.String(),
-		"mcp_page_size":                strconv.Itoa(c.MCPPageSize),
-		"oauth_issuer":                 c.OAuthIssuer,
-		"oauth_resource":               c.OAuthResource,
-		"tls_ask_hosts":                strings.Join(c.TLSAskHosts, ","),
-		"tls_enable":                   strconv.FormatBool(c.TLSEnable),
-		"allow_external_proxy":         strconv.FormatBool(c.AllowExternalProxy),
-		"tls_listen_addr":              c.TLSListenAddr,
-		"http_listen_addr":             c.HTTPListenAddr,
-		"acme_ca":                      c.ACMECA,
-		"acme_storage_dir":             c.ACMEStorageDir,
-		"account_registration":         c.AccountRegistration,
-		"jobs_workers":                 strconv.Itoa(c.JobsWorkers),
-		"jobs_lease":                   c.JobsLease.String(),
-		"jobs_poll_interval":           c.JobsPollInterval.String(),
-		"jobs_retry_base":              c.JobsRetryBase.String(),
-		"sqlite_busy_timeout":          c.SQLiteBusyTimeout.String(),
-		"sqlite_synchronous":           c.SQLiteSynchronous,
-		"sqlite_max_open_conns":        strconv.Itoa(c.SQLiteMaxOpenConns),
-		"log_level":                    c.LogLevel,
-		"allow_non_loopback_bind":      strconv.FormatBool(c.AllowNonLoopbackBind),
+		"data_dir":                        c.DataDir,
+		"config_file":                     c.ConfigFile,
+		"http_addr":                       c.HTTPAddr,
+		"operator_addr":                   c.OperatorAddr,
+		"management_hosts":                strings.Join(c.ManagementHosts, ","),
+		"site_base_domain":                c.SiteBaseDomain,
+		"public_scheme":                   c.PublicScheme,
+		"public_port":                     strconv.Itoa(c.PublicPort),
+		"trusted_proxy_cidrs":             strings.Join(c.TrustedProxyCIDRs, ","),
+		"integration_allow_private_cidrs": strings.Join(c.IntegrationAllowPrivateCIDRs, ","),
+		"integration_workers":             strconv.Itoa(c.IntegrationSettings.Workers),
+		"integration_per_site":            strconv.Itoa(c.IntegrationSettings.PerSite),
+		"integration_per_integration":     strconv.Itoa(c.IntegrationSettings.PerIntegration),
+		"integration_batch":               strconv.Itoa(c.IntegrationSettings.Batch),
+		"integration_max_attempts":        strconv.Itoa(c.IntegrationSettings.MaxAttempts),
+		"integration_retry_base":          c.IntegrationSettings.RetryBase.String(),
+		"integration_retry_max":           c.IntegrationSettings.RetryMax.String(),
+		"integration_attempt_timeout":     c.IntegrationSettings.AttemptTimeout.String(),
+		"integration_poll_interval":       c.IntegrationSettings.PollInterval.String(),
+		"integration_retention_delivered": c.IntegrationSettings.RetentionDelivered.String(),
+		"integration_retention_failed":    c.IntegrationSettings.RetentionFailed.String(),
+		"read_header_timeout":             c.ReadHeaderTimeout.String(),
+		"read_timeout":                    c.ReadTimeout.String(),
+		"write_timeout":                   c.WriteTimeout.String(),
+		"idle_timeout":                    c.IdleTimeout.String(),
+		"shutdown_timeout":                c.ShutdownTimeout.String(),
+		"http_max_body_bytes":             strconv.FormatInt(c.HTTPMaxBodyBytes, 10),
+		"rate_limit_per_minute":           strconv.Itoa(c.RateLimitPerMinute),
+		"bundle_max_bytes":                strconv.FormatInt(c.BundleMaxBytes, 10),
+		"bundle_max_extracted_bytes":      strconv.FormatInt(c.BundleMaxExtractedBytes, 10),
+		"bundle_max_files":                strconv.Itoa(c.BundleMaxFiles),
+		"bundle_max_file_bytes":           strconv.FormatInt(c.BundleMaxFileBytes, 10),
+		"bundle_max_compression_ratio":    strconv.Itoa(c.BundleMaxCompressionRatio),
+		"upload_ttl":                      c.UploadTTL.String(),
+		"preview_ttl":                     c.PreviewTTL.String(),
+		"deployment_retention":            strconv.Itoa(c.DeploymentRetention),
+		"deployment_cleanup_grace":        c.DeploymentCleanupGrace.String(),
+		"max_concurrent_uploads":          strconv.Itoa(c.MaxConcurrentUploads),
+		"disk_free_reserve_bytes":         strconv.FormatInt(c.DiskFreeReserveBytes, 10),
+		"sitedb_max_open":                 strconv.Itoa(c.SiteDBMaxOpen),
+		"sitedb_idle_timeout":             c.SiteDBIdleTimeout.String(),
+		"sitedb_busy_timeout":             c.SiteDBBusyTimeout.String(),
+		"sitedb_quota_bytes":              strconv.FormatInt(c.SiteDBQuotaBytes, 10),
+		"media_quota_bytes":               strconv.FormatInt(c.MediaQuotaBytes, 10),
+		"media_max_bytes":                 strconv.FormatInt(c.MediaMaxBytes, 10),
+		"media_upload_ttl":                c.MediaUploadTTL.String(),
+		"data_query_timeout":              c.DataQueryTimeout.String(),
+		"data_max_limit":                  strconv.Itoa(c.DataMaxLimit),
+		"data_max_offset":                 strconv.Itoa(c.DataMaxOffset),
+		"dynamic_sitemap_max_urls":        strconv.Itoa(c.DynamicSitemapMaxURLs),
+		"mcp_enabled":                     strconv.FormatBool(c.MCPEnabled),
+		"mcp_max_request_bytes":           strconv.FormatInt(c.MCPMaxRequestBytes, 10),
+		"mcp_tool_timeout":                c.MCPToolTimeout.String(),
+		"mcp_max_response_bytes":          strconv.Itoa(c.MCPMaxResponseBytes),
+		"mcp_confirm_ttl":                 c.MCPConfirmTTL.String(),
+		"mcp_page_size":                   strconv.Itoa(c.MCPPageSize),
+		"oauth_issuer":                    c.OAuthIssuer,
+		"oauth_resource":                  c.OAuthResource,
+		"tls_ask_hosts":                   strings.Join(c.TLSAskHosts, ","),
+		"tls_enable":                      strconv.FormatBool(c.TLSEnable),
+		"allow_external_proxy":            strconv.FormatBool(c.AllowExternalProxy),
+		"tls_listen_addr":                 c.TLSListenAddr,
+		"http_listen_addr":                c.HTTPListenAddr,
+		"acme_ca":                         c.ACMECA,
+		"acme_storage_dir":                c.ACMEStorageDir,
+		"account_registration":            c.AccountRegistration,
+		"jobs_workers":                    strconv.Itoa(c.JobsWorkers),
+		"jobs_lease":                      c.JobsLease.String(),
+		"jobs_poll_interval":              c.JobsPollInterval.String(),
+		"jobs_retry_base":                 c.JobsRetryBase.String(),
+		"sqlite_busy_timeout":             c.SQLiteBusyTimeout.String(),
+		"sqlite_synchronous":              c.SQLiteSynchronous,
+		"sqlite_max_open_conns":           strconv.Itoa(c.SQLiteMaxOpenConns),
+		"log_level":                       c.LogLevel,
+		"allow_non_loopback_bind":         strconv.FormatBool(c.AllowNonLoopbackBind),
 	}
 }
 

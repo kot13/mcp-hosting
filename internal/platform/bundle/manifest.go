@@ -40,6 +40,9 @@ type Backend struct {
 	Forms       string `json:"forms,omitempty"`
 	Commerce    string `json:"commerce,omitempty"`
 	Routes      string `json:"routes,omitempty"`
+	// Integrations references the strict backend/integrations.json declaration
+	// of stage 012. It is read only from the release, never executed.
+	Integrations string `json:"integrations,omitempty"`
 }
 
 // Routing controls clean URL handling and the site 404 page.
@@ -142,6 +145,11 @@ func ParseManifest(body []byte, maxBytes int64) (Manifest, []model.ValidationIss
 	if manifest.Backend != nil && strings.TrimSpace(manifest.Backend.Commerce) != "" {
 		if manifest.Backend.Commerce != "backend/commerce.json" {
 			return fail("unsupported_field", `backend.commerce must reference "backend/commerce.json"`)
+		}
+	}
+	if manifest.Backend != nil && strings.TrimSpace(manifest.Backend.Integrations) != "" {
+		if manifest.Backend.Integrations != "backend/integrations.json" {
+			return fail("unsupported_field", `backend.integrations must reference "backend/integrations.json"`)
 		}
 	}
 

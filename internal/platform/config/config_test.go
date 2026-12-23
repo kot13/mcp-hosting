@@ -44,6 +44,28 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+func TestIntegrationSettingsLoadFromFileAndEnvironment(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(file, []byte(`{"integration_workers":9,"integration_per_site":3,
+		"integration_retry_base_ms":2000,"integration_retention_failed_ms":3600000}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"CONFIG_FILE": file, "INTEGRATION_WORKERS": "5", "INTEGRATION_ATTEMPT_TIMEOUT": "3s"}
+	cfg, err := Load(envFrom(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.IntegrationSettings
+	if got.Workers != 5 || got.PerSite != 3 || got.RetryBase != 2*time.Second ||
+		got.RetentionFailed != time.Hour || got.AttemptTimeout != 3*time.Second || got.MaxAttempts != 8 {
+		t.Fatalf("unexpected integration settings: %+v", got)
+	}
+	env["INTEGRATION_RETRY_MAX"] = "1s"
+	if _, err := Load(envFrom(env)); err == nil {
+		t.Fatal("accepted retry ceiling below base delay")
+	}
+}
+
 func TestPrecedenceFileThenEnv(t *testing.T) {
 	dir := t.TempDir()
 	configFile := filepath.Join(dir, "config.json")

@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcp-hosting.local/schemas/integrations/events-v1.schema.json",
+  "title": "Events & Integrations envelope v1",
+  "description": "Envelope delivered by the Webhook adapter and used as the immutable event payload. The same event_id is shared by all targets, retries and manual retries.",
+  "oneOf": [
+    {"$ref": "#/$defs/order_created"},
+    {"$ref": "#/$defs/form_submitted"}
+  ],
+  "$defs": {
+    "summary": {"type": "string", "minLength": 1, "maxLength": 200},
+    "envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "event_id", "event_type", "occurred_at", "site_id", "data"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "event_id": {"type": "string", "minLength": 16, "maxLength": 128},
+        "event_type": {"enum": ["order.created", "form.submitted"]},
+        "occurred_at": {"type": "string", "format": "date-time"},
+        "site_id": {"type": "string", "pattern": "^site_|^[A-Za-z0-9_-]{1,128}$"},
+        "data": {"type": "object"}
+      }
+    },
+    "order_created": {
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "event_type": {"const": "order.created"},
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["order_id", "order_number", "created_at", "status", "currency", "total_minor", "items", "customer_data"],
+              "properties": {
+                "order_id": {"type": "string"},
+                "order_number": {"type": "string"},
+                "created_at": {"type": "string", "format": "date-time"},
+                "status": {"enum": ["new", "processing", "completed", "cancelled"]},
+                "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
+                "total_minor": {"type": "integer", "minimum": 0},
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "required": ["id", "product_id", "product_snapshot", "price_minor", "quantity", "total_minor"],
+                    "properties": {
+                      "id": {"type": "string"},
+                      "product_id": {"type": "string"},
+                      "product_snapshot": {"type": "object"},
+                      "price_minor": {"type": "integer", "minimum": 0},
+                      "quantity": {"type": "string"},
+                      "total_minor": {"type": "integer", "minimum": 0}
+                    }
+                  }
+                },
+                "customer_data": {"type": ["object", "null"], "additionalProperties": {"type": "string"}}
+              }
+            }
+          }
+        }
+      ]
+    },
+    "form_submitted": {
+      "allOf": [
+        {"$ref": "#/$defs/envelope"},
+        {
+          "properties": {
+            "event_type": {"const": "form.submitted"},
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["form_name", "submission_id", "record_id", "values"],
+              "properties": {
+                "form_name": {"type": "string"},
+                "submission_id": {"type": "string"},
+                "record_id": {"type": "string"},
+                "values": {"type": "object"}
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

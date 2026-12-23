@@ -116,15 +116,20 @@ type Config struct {
 // hand-off is an explicit port (ADR-0021 §4).
 type SchemaIntegrator interface {
 	LockSchemaChange(ctx context.Context, siteID string) (func(), error)
+	LockDeliveryChange(ctx context.Context, siteID string) (func(), error)
 	CheckBundleSchema(ctx context.Context, siteID string, desired []byte) error
 	CheckBundleForms(ctx context.Context, siteID string, desiredSchema, desiredForms []byte) error
 	CheckBundleCommerce(ctx context.Context, siteID string, desiredSchema, desiredCommerce []byte) error
+	CheckBundleIntegrations(ctx context.Context, siteID string, desired []byte) error
 	// StoreReleaseForms records a release's forms declaration without activating
 	// anything.
 	StoreReleaseForms(ctx context.Context, siteID, deploymentID string, payload []byte) error
 	// StoreReleaseCommerce records a release's Commerce declaration without
 	// activating it.
 	StoreReleaseCommerce(ctx context.Context, siteID, deploymentID string, payload []byte) error
+	// StoreReleaseIntegrations records a release's integrations declaration
+	// without activating it.
+	StoreReleaseIntegrations(ctx context.Context, siteID, deploymentID string, payload []byte) error
 	ApplyBundleSchema(ctx context.Context, siteID, deploymentID string, desired []byte) error
 	CompleteSchemaTransition(ctx context.Context, siteID, deploymentID string) error
 	AbandonSchemaTransition(ctx context.Context, siteID, deploymentID string) error
@@ -669,6 +674,13 @@ func (s *Service) Validate(ctx context.Context, actor security.Principal, siteID
 		if err := s.integrator.CheckBundleCommerce(ctx, dep.SiteID, report.DesiredSchema, report.DesiredCommerce); err != nil {
 			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "commerce_conflict",
 				"bundle commerce declaration is invalid for the effective schema", report, siteDir)
+			return ValidateResult{Deployment: s.reload(ctx, dep.ID), Report: *report}, err
+		}
+	}
+	if len(report.DesiredIntegrations) > 0 && s.integrator != nil {
+		if err := s.integrator.CheckBundleIntegrations(ctx, dep.SiteID, report.DesiredIntegrations); err != nil {
+			s.failDeployment(ctx, dep, model.DeploymentStateValidating, "integrations_conflict",
+				"bundle integrations declaration is invalid", report, siteDir)
 			return ValidateResult{Deployment: s.reload(ctx, dep.ID), Report: *report}, err
 		}
 	}

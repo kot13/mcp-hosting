@@ -28,6 +28,7 @@ import (
 	"mcp-hosting/internal/platform/deploy"
 	"mcp-hosting/internal/platform/domain"
 	"mcp-hosting/internal/platform/formsapi"
+	"mcp-hosting/internal/platform/integrations"
 	"mcp-hosting/internal/platform/media"
 	"mcp-hosting/internal/platform/model"
 	"mcp-hosting/internal/platform/ops"
@@ -39,18 +40,19 @@ import (
 
 // Deps are the domain services used by the tools.
 type Deps struct {
-	Config      config.Config
-	Sites       *site.Service
-	Deployments *deploy.Service
-	Content     *content.Service
-	Media       *media.Service
-	Forms       *formsapi.Service
-	Commerce    *commerce.Service
-	Domains     *domain.Service
-	Backup      *backup.Service
-	Analytics   *analytics.Service
-	Ops         *ops.Service
-	Catalog     capabilities.Catalog
+	Config       config.Config
+	Sites        *site.Service
+	Deployments  *deploy.Service
+	Content      *content.Service
+	Media        *media.Service
+	Forms        *formsapi.Service
+	Commerce     *commerce.Service
+	Integrations *integrations.Service
+	Domains      *domain.Service
+	Backup       *backup.Service
+	Analytics    *analytics.Service
+	Ops          *ops.Service
+	Catalog      capabilities.Catalog
 	// Knowledge is the single owner of agent-facing instruction text (ADR-0031).
 	Knowledge *agentknowledge.Package
 	// SigningKey authenticates confirmation tokens.
@@ -142,6 +144,7 @@ func (s *Service) ServerFor(principal security.Principal) *mcp.Server {
 	s.registerMediaTools(server, principal)
 	s.registerFormTools(server, principal)
 	s.registerCommerceTools(server, principal)
+	s.registerIntegrationTools(server, principal)
 	s.registerDomainTools(server, principal)
 	s.registerBackupTools(server, principal)
 	s.registerSEOTools(server, principal)

@@ -160,6 +160,24 @@ func (s *Store) ListSites(ctx context.Context, accountID string, all bool) ([]mo
 	return out, nil
 }
 
+// ListSiteIDsAfter returns a bounded page in primary-key order for background reconciliation.
+func (s *Store) ListSiteIDsAfter(ctx context.Context, after string, limit int) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM sites WHERE id > ? ORDER BY id LIMIT ?`, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list site ids: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var siteIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		siteIDs = append(siteIDs, id)
+	}
+	return siteIDs, rows.Err()
+}
+
 func scanSite(row rowScanner) (model.Site, error) {
 	var site model.Site
 	var createdAt, updatedAt string

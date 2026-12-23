@@ -32,6 +32,18 @@ var FormsSchema string
 //go:embed commerce-v1.json
 var CommerceSchema string
 
+// IntegrationsSchema is schemas/integrations/v1.schema.json: the declarative
+// outbound integrations configuration (backend/integrations.json).
+//
+//go:embed integrations-v1.json
+var IntegrationsSchema string
+
+// IntegrationEventsSchema is schemas/integrations/events-v1.schema.json: the
+// v1 event envelope and the two event data contracts.
+//
+//go:embed integration-events-v1.json
+var IntegrationEventsSchema string
+
 // OpenAPI is schemas/openapi/management-v1.json.
 //
 //go:embed openapi-management-v1.json

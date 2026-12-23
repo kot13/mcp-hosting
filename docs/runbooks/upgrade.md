@@ -16,17 +16,24 @@
 Если в systemd unit задан `RENDER_WORKER_PATH`, удалите его и выполните
 `sudo systemctl daemon-reload` перед перезапуском.
 
-## Обновление до 0.3.0 под systemd
+## Обновление до 0.4.0 под systemd
 
 Актуально для запуска двумя бинарниками (`hosting-server` + `hosting`) под
 systemd (ADR-0030). См. [bare-metal.md](bare-metal.md).
 
-При обновлении с 0.2.3 версия схемы `platform.sqlite` остаётся `8`. Commerce
-не добавляет миграцию платформы: его системные таблицы `_commerce_*`
-создаются в базе каждого сайта автоматически при первом обращении. Перед
-включением магазина добавьте `backend.commerce` в manifest и опубликуйте
-новый релиз через обычный pipeline. Проверьте, что ваши collections и
-`public_read` разрешают отображаемые поля каталога.
+При обновлении с 0.3.0 версия схемы `platform.sqlite` остаётся `8`.
+Events & Integrations не добавляет миграцию платформы: системные таблицы
+`_release_integrations` и `_integration_deliveries` создаются в базе каждого
+сайта автоматически при первом обращении. Чтобы включить доставку, добавьте
+`backend/integrations.json` и `backend.integrations` в manifest, затем
+опубликуйте новый релиз обычным pipeline. Значения секретов храните отдельно
+от bundle в `<DATA_DIR>/integration-secrets.json` с правами `0600`.
+
+Интеграции используют новые scope `integrations:read` и `integrations:write`.
+Ранее выданные credentials их не получат, пока scope не добавлен явно.
+MCP tools `integrations_list`, `integrations_test`,
+`integration_deliveries_list` и `integration_delivery_retry` появляются в
+контракте после обновления.
 
 Для прямого обновления с версии до 0.1.2 выполните
 [проверку активных доменов](#обновление-с-версий-до-012) до перезапуска.
@@ -45,7 +52,7 @@ systemd (ADR-0030). См. [bare-metal.md](bare-metal.md).
 2. Скачать release bundle нужной версии и проверить контрольную сумму:
 
    ```bash
-   VERSION=0.3.0
+   VERSION=0.4.0
    ARCH=amd64   # или arm64
    cd "$(mktemp -d)"
    curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
@@ -87,8 +94,9 @@ systemd (ADR-0030). См. [bare-metal.md](bare-metal.md).
    sudo systemctl status mcp-hosting --no-pager
    ```
 
-   Ожидается версия `0.3.0`, в `doctor` — `ready=true`,
-   `bootstrapped=true` и `schema_version=8`. При переносе каталога данных
+   Ожидается версия `0.4.0`, в `doctor` — `ready=true`,
+   `bootstrapped=true` и `schema_version=8`. В MCP-контракте должна быть
+   capability `core.integrations`. При переносе каталога данных
    сохраните `account-invite.key`, чтобы ранее выданные ссылки-приглашения
    продолжали действовать.
 
@@ -107,7 +115,9 @@ systemd (ADR-0030). См. [bare-metal.md](bare-metal.md).
    Убедитесь, что карта содержит включённые динамические маршруты и URL
    публичных товаров, а скрытые товары отсутствуют. В MCP-контракте должна
    присутствовать capability `core.commerce`, а SDK магазина доступен по
-   `/_platform/commerce/v1.js`.
+   `/_platform/commerce/v1.js`. Для этапа 012 проверьте наличие capability
+   `core.integrations`, tools `integrations_list`/`integration_deliveries_list`
+   и при необходимости выполните подтверждённую пробу `integrations_test`.
 
 ## Обновление с версий до 0.1.2
 

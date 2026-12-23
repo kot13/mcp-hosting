@@ -216,7 +216,7 @@
     {
       "name": "golang.org/x/sync",
       "version": "v0.25.0",
-      "indirect": true
+      "indirect": false
     },
     {
       "name": "golang.org/x/sys",

@@ -12,6 +12,7 @@ import (
 	"mcp-hosting/internal/platform/commerce"
 	"mcp-hosting/internal/platform/content"
 	"mcp-hosting/internal/platform/deploy"
+	"mcp-hosting/internal/platform/integrations"
 	"mcp-hosting/internal/platform/media"
 	"mcp-hosting/internal/platform/model"
 	"mcp-hosting/internal/platform/site"
@@ -97,6 +98,15 @@ func toAPIError(err error, requestID string) apiError {
 	case errors.Is(err, commerce.ErrQuotaExceeded):
 		base.Code = "unavailable"
 		base.Message = "site storage quota exceeded"
+	case errors.Is(err, integrations.ErrIntegrationNotFound), errors.Is(err, integrations.ErrDeliveryNotFound), errors.Is(err, integrations.ErrNotActive):
+		base.Code = "not_found"
+		base.Message = "resource not found"
+	case errors.Is(err, integrations.ErrDeliveryNotRetryable), errors.Is(err, integrations.ErrConfigurationChanged):
+		base.Code = "invalid_state"
+		base.Message = "the delivery cannot be retried in its current state"
+	case errors.Is(err, integrations.ErrInvalidDeclaration):
+		base.Code = "validation_failed"
+		base.Message = "integration declaration is invalid"
 	case errors.Is(err, site.ErrSlugTaken):
 		base.Code = "conflict"
 		base.Message = "site slug is already in use"

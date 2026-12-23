@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"mcp-hosting/internal/platform/integrations"
 )
 
 const (
@@ -283,6 +285,11 @@ func (s *Service) UpdateOrderStatus(ctx context.Context, siteID, orderID, status
 // RedactCustomerData irreversibly clears one order's PII while keeping the
 // financial record and idempotency ledger.
 func (s *Service) RedactCustomerData(ctx context.Context, siteID, orderID string) (Order, bool, error) {
+	unlock, err := s.manager.LockDeliveryChange(ctx, siteID)
+	if err != nil {
+		return Order{}, false, err
+	}
+	defer unlock()
 	handle, err := s.manager.Acquire(ctx, siteID)
 	if err != nil {
 		return Order{}, false, mapSiteError(err)
@@ -306,6 +313,9 @@ func (s *Service) RedactCustomerData(ctx context.Context, siteID, orderID string
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE _commerce_orders SET customer_data = NULL, customer_redacted_at = COALESCE(customer_redacted_at, ?),
 		 updated_at = ?, version = version + 1 WHERE id = ?`, now, now, orderID); err != nil {
+		return Order{}, false, err
+	}
+	if err := integrations.RedactOrderDeliveriesTx(ctx, tx, orderID, s.now().UTC()); err != nil {
 		return Order{}, false, err
 	}
 	updated, err := s.loadOrder(ctx, tx, orderID)

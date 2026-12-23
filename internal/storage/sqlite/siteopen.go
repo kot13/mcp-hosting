@@ -33,3 +33,10 @@ func OpenSiteDB(path string, busyTimeout time.Duration, synchronous string, quot
 	escaped := (&url.URL{Path: path}).EscapedPath()
 	return sql.Open("sqlite", "file:"+escaped+"?"+params.Encode())
 }
+
+// OpenSiteDBReadOnly inspects an existing SQLite file without running DDL or
+// changing the database configuration.
+func OpenSiteDBReadOnly(path string) (*sql.DB, error) {
+	escaped := (&url.URL{Path: path}).EscapedPath()
+	return sql.Open("sqlite", "file:"+escaped+"?mode=ro")
+}

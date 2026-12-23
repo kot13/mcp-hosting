@@ -148,6 +148,13 @@ func run(stdout, stderr io.Writer) int {
 		defer jobsWG.Done()
 		application.StartCommerce(jobsCtx)
 	}()
+	integrationsDone := make(chan struct{})
+	integrationCtx, stopIntegrations := context.WithCancel(context.Background())
+	defer stopIntegrations()
+	go func() {
+		defer close(integrationsDone)
+		application.StartIntegrations(integrationCtx)
+	}()
 
 	listenerErrors := make(chan error, 4)
 	go func() {
@@ -187,8 +194,9 @@ func run(stdout, stderr io.Writer) int {
 		logger.Error("listener_failed", "error", err.Error())
 		exitCode = 1
 	}
-	// Drain HTTP first so no new management operations start while jobs and
-	// storage are shutting down.
+	// Stop claiming work as soon as shutdown starts. Integrations drain with
+	// the same grace period as HTTP and join before storage closes.
+	stopIntegrations()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
@@ -212,8 +220,7 @@ func run(stdout, stderr io.Writer) int {
 		}
 	}
 
-	// Then stop the job pool and wait for the current handler to finish before
-	// the deferred Close releases SQLite.
+	// Wait for the current job handlers before the deferred Close releases SQLite.
 	stopJobs()
 	workersDone := make(chan struct{})
 	go func() {
@@ -222,9 +229,10 @@ func run(stdout, stderr io.Writer) int {
 	}()
 	select {
 	case <-workersDone:
-	case <-time.After(5 * time.Second):
+	case <-time.After(cfg.ShutdownTimeout):
 		logger.Warn("job_workers_shutdown_timeout")
 	}
+	<-integrationsDone
 	logger.Info("platform_stopped")
 	return exitCode
 }

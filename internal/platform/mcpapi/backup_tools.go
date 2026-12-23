@@ -54,25 +54,28 @@ func (s *Service) registerBackupTools(server *mcp.Server, principal security.Pri
 		if _, err := s.authorizeSite(ctx, principal, in.SiteID); err != nil {
 			return nil, err
 		}
-		if s.deps.Commerce != nil {
-			hasPII, err := s.deps.Commerce.HasCustomerData(ctx, in.SiteID)
-			if err != nil {
-				return nil, err
-			}
-			if hasPII && !principal.Can(security.ScopeCommercePIIRead) {
-				return nil, newError("forbidden", "a full site export containing customer data requires commerce:pii:read")
-			}
-		}
 		record, err := s.deps.Backup.ExportSiteGuarded(ctx, in.SiteID, "", func(guardCtx context.Context) error {
-			if s.deps.Commerce == nil {
+			if principal.Can(security.ScopeCommercePIIRead) {
 				return nil
 			}
-			hasPII, piiErr := s.deps.Commerce.HasCustomerData(guardCtx, in.SiteID)
-			if piiErr != nil {
-				return piiErr
+			forbidden := newError("forbidden", "a full site export containing personal data requires commerce:pii:read")
+			if s.deps.Commerce != nil {
+				hasPII, err := s.deps.Commerce.HasCustomerData(guardCtx, in.SiteID)
+				if err != nil {
+					return err
+				}
+				if hasPII {
+					return forbidden
+				}
 			}
-			if hasPII && !principal.Can(security.ScopeCommercePIIRead) {
-				return newError("forbidden", "a full site export containing customer data requires commerce:pii:read")
+			if s.deps.Integrations != nil {
+				hasPII, err := s.deps.Integrations.HasPersonalData(guardCtx, in.SiteID)
+				if err != nil {
+					return err
+				}
+				if hasPII {
+					return forbidden
+				}
 			}
 			return nil
 		})

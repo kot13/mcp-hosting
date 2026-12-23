@@ -44,11 +44,13 @@ type Manager struct {
 	options Options
 	now     func() time.Time
 
-	mu      sync.Mutex
-	entries map[string]*entry
-	initMu  map[string]*sync.Mutex
-	sem     chan struct{}
-	closed  bool
+	mu            sync.Mutex
+	entries       map[string]*entry
+	initMu        map[string]*contextMutex
+	deliveryLocks map[string]*deliveryLock
+	sem           chan struct{}
+	inspection    chan struct{}
+	closed        bool
 
 	evicted int64
 	busy    int64
@@ -59,7 +61,7 @@ type entry struct {
 	db           *sql.DB
 	refs         int
 	lastUsed     time.Time
-	writeLock    sync.Mutex
+	writeLock    *contextMutex
 	schemaChange chan struct{}
 	openToken    bool
 }
@@ -68,7 +70,7 @@ type entry struct {
 type Handle struct {
 	DB       *sql.DB
 	SiteID   string
-	WriteMu  *sync.Mutex
+	WriteMu  *contextMutex
 	manager  *Manager
 	entry    *entry
 	released bool
@@ -118,11 +120,13 @@ func NewManager(options Options) (*Manager, error) {
 		now = time.Now
 	}
 	return &Manager{
-		options: options,
-		now:     now,
-		entries: make(map[string]*entry),
-		initMu:  make(map[string]*sync.Mutex),
-		sem:     make(chan struct{}, options.MaxOpen),
+		options:       options,
+		now:           now,
+		entries:       make(map[string]*entry),
+		initMu:        make(map[string]*contextMutex),
+		deliveryLocks: make(map[string]*deliveryLock),
+		sem:           make(chan struct{}, options.MaxOpen),
+		inspection:    make(chan struct{}, 1),
 	}, nil
 }
 
@@ -131,17 +135,59 @@ func (m *Manager) SiteDBPath(siteID string) string {
 	return filepath.Join(m.options.DataDir, "sites", siteID, "data.sqlite")
 }
 
+// InspectExisting reads an existing site DB without creating service tables,
+// occupying a cached database slot, or updating the cached handle's LRU age.
+func (m *Manager) InspectExisting(ctx context.Context, siteID string, inspect func(*sql.DB) error) error {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return ErrClosed
+	}
+	if existing := m.entries[siteID]; existing != nil {
+		existing.refs++
+		m.mu.Unlock()
+		defer func() {
+			m.mu.Lock()
+			existing.refs--
+			m.mu.Unlock()
+		}()
+		return inspect(existing.db)
+	}
+	m.mu.Unlock()
+
+	path := m.SiteDBPath(siteID)
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	select {
+	case m.inspection <- struct{}{}:
+		defer func() { <-m.inspection }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	db, err := sqlite.OpenSiteDBReadOnly(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	return inspect(db)
+}
+
 // SiteMediaDir returns the media directory of a site.
 func (m *Manager) SiteMediaDir(siteID string) string {
 	return filepath.Join(m.options.DataDir, "sites", siteID, "media")
 }
 
-func (m *Manager) siteInitLock(siteID string) *sync.Mutex {
+func (m *Manager) siteInitLock(siteID string) *contextMutex {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	lock, ok := m.initMu[siteID]
 	if !ok {
-		lock = &sync.Mutex{}
+		lock = newContextMutex()
 		m.initMu[siteID] = lock
 	}
 	return lock
@@ -160,7 +206,7 @@ func (m *Manager) Acquire(ctx context.Context, siteID string) (*Handle, error) {
 			existing.refs++
 			existing.lastUsed = m.now()
 			m.mu.Unlock()
-			return &Handle{DB: existing.db, SiteID: siteID, WriteMu: &existing.writeLock, manager: m, entry: existing}, nil
+			return &Handle{DB: existing.db, SiteID: siteID, WriteMu: existing.writeLock, manager: m, entry: existing}, nil
 		}
 		m.mu.Unlock()
 
@@ -197,7 +243,9 @@ func (m *Manager) Acquire(ctx context.Context, siteID string) (*Handle, error) {
 
 func (m *Manager) openLocked(ctx context.Context, siteID string) (*Handle, error) {
 	initLock := m.siteInitLock(siteID)
-	initLock.Lock()
+	if err := initLock.LockContext(ctx); err != nil {
+		return nil, err
+	}
 	defer initLock.Unlock()
 
 	m.mu.Lock()
@@ -205,7 +253,8 @@ func (m *Manager) openLocked(ctx context.Context, siteID string) (*Handle, error
 		existing.refs++
 		existing.lastUsed = m.now()
 		m.mu.Unlock()
-		return &Handle{DB: existing.db, SiteID: siteID, WriteMu: &existing.writeLock, manager: m, entry: existing}, nil
+		<-m.sem // This caller's reserved slot is unused.
+		return &Handle{DB: existing.db, SiteID: siteID, WriteMu: existing.writeLock, manager: m, entry: existing}, nil
 	}
 	m.mu.Unlock()
 
@@ -230,12 +279,12 @@ func (m *Manager) openLocked(ctx context.Context, siteID string) (*Handle, error
 	}
 	_ = os.Chmod(path, 0o600)
 
-	entry := &entry{db: db, refs: 1, lastUsed: m.now(), openToken: true, schemaChange: make(chan struct{}, 1)}
+	entry := &entry{db: db, refs: 1, lastUsed: m.now(), openToken: true, writeLock: newContextMutex(), schemaChange: make(chan struct{}, 1)}
 	m.mu.Lock()
 	m.entries[siteID] = entry
 	m.opened++
 	m.mu.Unlock()
-	return &Handle{DB: db, SiteID: siteID, WriteMu: &entry.writeLock, manager: m, entry: entry}, nil
+	return &Handle{DB: db, SiteID: siteID, WriteMu: entry.writeLock, manager: m, entry: entry}, nil
 }
 
 // Release drops one reference; the database may be closed when unused.
@@ -424,6 +473,11 @@ func ensureServiceTables(ctx context.Context, db *sql.DB) error {
 			commerce_json TEXT NOT NULL,
 			updated_at TEXT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS _release_integrations (
+			deployment_id TEXT PRIMARY KEY,
+			integrations_json TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS _commerce_carts (
 			id TEXT PRIMARY KEY,
 			session_token_hash BLOB NOT NULL UNIQUE,
@@ -501,6 +555,39 @@ func ensureServiceTables(ctx context.Context, db *sql.DB) error {
 			updated_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS _outbox_pending ON _outbox (status, available_at)`,
+		// Stage 012: one durable, self-contained delivery per event and target.
+		// The event payload is intentionally stored in each row: the worker must
+		// never re-read editable business records after commit (FR-339).
+		`CREATE TABLE IF NOT EXISTS _integration_deliveries (
+			id TEXT PRIMARY KEY,
+			event_id TEXT NOT NULL,
+			event_type TEXT NOT NULL,
+			subject_id TEXT NOT NULL DEFAULT '',
+			integration_id TEXT NOT NULL,
+			integration_type TEXT NOT NULL,
+			config_snapshot TEXT NOT NULL,
+			config_fingerprint TEXT NOT NULL,
+			payload TEXT NOT NULL,
+			payload_sha256 TEXT NOT NULL,
+			status TEXT NOT NULL CHECK (status IN ('pending','running','delivered','failed')),
+			attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+			total_attempts INTEGER NOT NULL DEFAULT 0 CHECK (total_attempts >= 0),
+			retry_round INTEGER NOT NULL DEFAULT 0 CHECK (retry_round >= 0),
+			next_attempt_at TEXT,
+			last_error TEXT NOT NULL DEFAULT '',
+			lease_owner TEXT,
+			lease_until TEXT,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			finished_at TEXT,
+			UNIQUE (event_id, integration_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS _integration_deliveries_due ON _integration_deliveries (status, next_attempt_at)`,
+		`CREATE INDEX IF NOT EXISTS _integration_deliveries_lease ON _integration_deliveries (status, lease_until)`,
+		`CREATE INDEX IF NOT EXISTS _integration_deliveries_retention ON _integration_deliveries (status, finished_at)`,
+		`CREATE INDEX IF NOT EXISTS _integration_deliveries_event ON _integration_deliveries (event_id)`,
+		`CREATE INDEX IF NOT EXISTS _integration_deliveries_target ON _integration_deliveries (integration_id, created_at)`,
+		`CREATE INDEX IF NOT EXISTS _integration_deliveries_subject ON _integration_deliveries (subject_id)`,
 	}
 	for _, statement := range statements {
 		if _, err := db.ExecContext(ctx, statement); err != nil {

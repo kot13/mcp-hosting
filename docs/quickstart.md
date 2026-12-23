@@ -15,7 +15,7 @@ runbooks по эксплуатации — в [runbooks/](runbooks/).
 `hosting-server` и `hosting` плюс каталог данных.
 
 ```bash
-VERSION=0.3.0
+VERSION=0.4.0
 ARCH=amd64  # или arm64
 BUNDLE="mcp-hosting-${VERSION}-linux-${ARCH}"
 DOWNLOAD="https://github.com/kot13/mcp-hosting/releases/download/v${VERSION}"
@@ -103,4 +103,9 @@ curl -H "Host: demo.localhost" http://127.0.0.1:8080/
   (собирает бинарники, поднимает сервер, публикует сайт, перезапускает);
   unit/integration — `go test ./...`; перед PR — `scripts/ci.sh`.
 
---- 
+## Проверить доставку события формы
+
+1. Оператор настраивает SMTP либо добавляет секрет Webhook или Telegram для ID сайта в файл `integration-secrets.json`. Формат и права файла описаны в [справке по интеграциям](reference.md#events--integrations-012).
+2. В рабочую форму добавьте подписку `form.submitted` в `backend/integrations.json` и укажите этот путь в `manifest.backend.integrations`. Опубликуйте релиз обычным сценарием из `get_development_contract`.
+3. В MCP с доступом к сайту вызовите `integrations_list` с `site_id` и проверьте доступность цели. Вызовите `integrations_test` с `site_id` и `integration_id`, затем подтвердите синтетическую пробу повторным вызовом с полученным `confirm_token`.
+4. Отправьте форму с тестовыми данными. В `integration_deliveries_list` проверьте появление записи `form.submitted` и её состояние. Для `failed` вызовите `integration_delivery_retry` с `site_id` и `delivery_id`, проверьте адресата в `impact.target` и подтвердите повтор через `confirm_token`. После смены адресата получите новое подтверждение.

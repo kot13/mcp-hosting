@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"mcp-hosting/internal/platform/integrations"
+	"mcp-hosting/internal/platform/sitedb"
 )
 
 // CheckoutInput is the untrusted checkout intent. The cart content is never
@@ -227,21 +230,40 @@ func (s *Service) Checkout(ctx context.Context, siteID, activeDeploymentID, sess
 	if _, err := s.touchCartTx(ctx, tx, cart, def, now); err != nil {
 		return Order{}, false, err
 	}
+	order, err := s.loadOrder(ctx, tx, orderID)
+	if err != nil {
+		return Order{}, false, err
+	}
+	if _, err := integrations.EnqueueTx(ctx, tx, siteID, activeDeploymentID,
+		integrations.EventOrderCreated, orderEventData(order), orderID, now,
+		func(extra int64) error { return s.manager.CheckQuota(siteID, extra) }); err != nil {
+		if errors.Is(err, sitedb.ErrQuotaExceeded) {
+			return Order{}, false, ErrQuotaExceeded
+		}
+		return Order{}, false, err
+	}
 	if err := hQuotaAfterWrite(ctx, tx, s.manager.QuotaBytes()); err != nil {
 		return Order{}, false, ErrQuotaExceeded
 	}
 	if err := s.manager.CheckQuota(siteID, 0); err != nil {
 		return Order{}, false, ErrQuotaExceeded
 	}
-	order, err := s.loadOrder(ctx, tx, orderID)
-	if err != nil {
-		return Order{}, false, err
-	}
 	if err := tx.Commit(); err != nil {
 		return Order{}, false, err
 	}
 	order.CustomerData = nil
 	return order, false, nil
+}
+
+// orderEventData is the allowlisted, immutable order snapshot exposed to the
+// configured integration targets. It deliberately mirrors the order contract
+// and contains no session, idempotency or transport metadata.
+func orderEventData(order Order) map[string]any {
+	return map[string]any{
+		"order_id": order.ID, "order_number": order.Number, "created_at": order.CreatedAt,
+		"status": order.Status, "currency": order.Currency, "total_minor": order.TotalMinor,
+		"items": order.Items, "customer_data": order.CustomerData,
+	}
 }
 
 func hQuotaAfterWrite(ctx context.Context, tx *sql.Tx, quota int64) error {
