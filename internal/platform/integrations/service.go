@@ -218,13 +218,6 @@ func (s *Service) ListIntegrations(ctx context.Context, siteID, activeDeployment
 	return out, nil
 }
 
-func (s *Service) secretResolver() SecretResolver {
-	if s.cfg.Secrets != nil {
-		return s.cfg.Secrets
-	}
-	return nil
-}
-
 func (s *Service) resolveEntryConfig(ctx context.Context, siteID string, entry Entry) (Config, error) {
 	cfg := Config(append([]byte(nil), entry.Config...))
 	resolve := func(ref string) (string, error) {
@@ -235,7 +228,7 @@ func (s *Service) resolveEntryConfig(ctx context.Context, siteID string, entry E
 		if s.cfg.Secrets == nil {
 			return "", ErrSecretUnavailable
 		}
-		value, err := s.cfg.Secrets.Resolve(ctx, siteID, name)
+		value, err := s.cfg.Secrets.Resolve(ctx, siteID, name, entry.Type)
 		if err != nil {
 			return "", ErrSecretUnavailable
 		}

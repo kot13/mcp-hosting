@@ -3,6 +3,7 @@
 ## Предусловия
 
 - `BACKUP_KEY` (base64, 32 байта) хранится **вне** сервера (менеджер секретов/офлайн).
+- Для восстановления секретов Telegram и Webhook, заданных в портале, нужна отдельная защищённая копия файла `integration-secrets.key` из исходного каталога данных.
 - Внешний target (`BACKUP_EXTERNAL_DIR` или смонтированный S3-каталог) содержит `bak_*.tar.gz.enc`.
 - Доступна чистая машина с той же версией Core и пустым data-каталогом.
 
@@ -24,7 +25,7 @@
    hosting backup restore --id bak_... --target-dir /srv/mcp-hosting-restored
    ```
    `state=verified` обязателен; `failed`/`corrupt` — использовать предыдущий снимок.
-5. Запустить Core с `MCP_HOSTING_DATA_DIR=/srv/mcp-hosting-restored`, проверить `/readyz`, management API и публичный URL сайта.
+5. Перед первым запуском восстановленного Core поместить исходный `integration-secrets.key` в восстановленный каталог данных с правами `0600` и владельцем процесса. Если исходного ключа нет, Core создаст новый. В этом случае значения, заданные в портале, нужно ввести повторно. Затем запустить Core с `MCP_HOSTING_DATA_DIR=/srv/mcp-hosting-restored`, проверить `/readyz`, management API и публичный URL сайта.
 6. Домены: DNS уже указывает на новый сервер; `hosting-server` выпускает сертификаты on-demand (CertMagic, in-process) только для доменов в статусе verified/active. После смены IP выполнить `verify_domain` при необходимости.
 7. SMTP: старые события outbox не отправляются автоматически (disable при restore); новые заявки идут в обычном режиме. Проверить `SMTP_*`/`BACKUP_*`.
 8. Включить расписание бэкапов и убедиться, что первый новый снимок получил `external_state=verified`.

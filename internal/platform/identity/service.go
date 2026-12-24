@@ -695,6 +695,9 @@ func (s *Service) issueToken(ctx context.Context, userID, accountID, kind, siteI
 	if err != nil {
 		return "", Token{}, err
 	}
+	if scopeSet.Granted(security.ScopeIntegrationSecretsWrite) {
+		return "", Token{}, ErrForbidden
+	}
 	if err := security.ValidateCollectionToken(kind, siteID, scopeSet); err != nil {
 		return "", Token{}, err
 	}

@@ -418,7 +418,7 @@ func grantableOAuthScope(scope security.Scope) bool {
 	case security.ScopeSitesRead, security.ScopeSitesWrite,
 		security.ScopeCommerceOrdersRead, security.ScopeCommerceOrdersWrite,
 		security.ScopeCommercePIIRead,
-		security.ScopeIntegrationsRead, security.ScopeIntegrationsWrite:
+		security.ScopeIntegrationsRead, security.ScopeIntegrationsWrite, security.ScopeIntegrationSecretsWrite:
 		return true
 	default:
 		return false

@@ -470,6 +470,7 @@ CLI может работать через локальный или удалё�
 | Zip slip / zip bomb | Нормализация путей, запрет symlinks и traversal, квоты распаковки, staging |
 | SQL injection | Типизированные запросы, валидированные идентификаторы, prepared statements |
 | Утечка management credentials | Отдельный origin, scoped PAT/сервисные/OAuth-токены, HTTPS, отзыв, redaction |
+| Утечка внешних секретов интеграций | Значение вводится в портале управления, MCP передаёт только метаданные заявки. Шифртекст и ключ установки хранятся раздельно, разрешение ссылки проверяет сайт. [ADR-0037](docs/adr/0037-events-and-integrations.md) |
 | Захват OAuth flow | PKCE S256, одноразовые коды, точная проверка redirect URI, `state`, CSRF-токен формы согласия, audience, короткий TTL, ротация refresh |
 | Чужой аккаунт/роль | Ownership по аккаунту из авторизованного контекста, проверка membership/role/scope на каждом endpoint и tool, непротекающий 404, автоматическая cross-tenant матрица |
 | Подмена аккаунта в запросе | `account_id` из тела/заголовка не является полномочием; сервер берёт аккаунт из credential/grant и сверяет с membership |

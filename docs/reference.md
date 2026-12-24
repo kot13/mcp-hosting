@@ -335,9 +335,18 @@ userinfo/query/fragment и обязательный `secret` как `secret:<nam
 `platform://schema/integrations/v1` и
 `platform://schema/integrations/events/v1`.
 
-Значения секретов не хранятся в bundle, релизе или Site SQLite. Установка ведёт
-отдельный файл `<data-dir>/integration-secrets.json` (права `0600`) с явной
-привязкой к сайту:
+Значения Telegram и Webhook привязаны к сайту. Владелец или администратор с OAuth
+scope `integrations:secrets:write` может делегировать агенту подготовку заявки.
+`integrations_secret_prepare` принимает `site_id`, `name` и `kind`
+(`telegram` или `webhook`). Агент передаёт пользователю `setup_url`. Тот входит
+в портал под своим аккаунтом и вводит значение. `integrations_secret_status`
+принимает `site_id` и `request_id` и возвращает только `status` и `secret_ref`.
+Заявка действует 10 минут. После истечения или рестарта Core подготовьте новую.
+Для добавления scope клиенту OAuth требуется зарегистрировать его с этим
+разрешением и получить согласие пользователя.
+
+Оператор может задать значения в `<data-dir>/integration-secrets.json` с
+правами `0600`. Его записи имеют приоритет для соответствующего имени и сайта.
 
 ```json
 {
@@ -352,6 +361,11 @@ userinfo/query/fragment и обязательный `secret` как `secret:<nam
 попыткой; ротация применяется без публикации, а сайт не может прочитать секрет
 другого сайта. Значения не возвращаются API/MCP, не попадают в payload, журнал,
 `last_error`, метрики и audit.
+
+Значения, введённые в портале, зашифрованы в `platform.sqlite`. Для восстановления
+из полного снимка отдельно сохраните `<data-dir>/integration-secrets.key` и
+верните его с правами `0600` до запуска Core. При отсутствии исходного ключа
+введите значения заново.
 
 Успешный checkout (или принятая форма) в той же транзакции Site SQLite создаёт
 заказ/заявку и строки `_integration_deliveries` — по одной на каждую подходящую
@@ -386,11 +400,14 @@ MCP tools: `integrations_list`, `integrations_test` (валидация без e
 без payload) и `integration_delivery_retry` (только `failed`, с confirmation).
 Предварительный вызов повтора показывает текущего адресата. Токен подтверждает эту цель и конкретную неуспешную серию попыток. При смене цели или серии нужен новый предварительный вызов. В management HTTP API отправьте `{}` в endpoint retry для просмотра цели, затем передайте полученный токен в поле `confirm_token`.
 
-Новые scope — `integrations:read` и `integrations:write`; management HTTP API
-использует те же сервисы: `GET .../integrations`,
+Для управления интеграциями используются scope `integrations:read` и
+`integrations:write`; management HTTP API использует те же сервисы:
+`GET .../integrations`,
 `POST .../integrations/{id}/test`,
 `GET .../integration-deliveries`,
-`POST .../integration-deliveries/{id}/retry`. Встроенные `core.owner.notify`
+`POST .../integration-deliveries/{id}/retry`. Настройка значений через портал
+требует отдельного OAuth scope `integrations:secrets:write`; PAT и сервисные
+токены его не получают. Встроенные `core.owner.notify`
 и `_outbox` этапа 005 остаются отдельными и продолжают работать как раньше.
 
 Не входят в этап: произвольные события, пользовательские адаптеры, шаблоны,
@@ -482,14 +499,15 @@ Access token живёт 1 час с audience `/mcp`; PAT/сервисные то
 
 stdio bridge: `hosting mcp serve --api http://localhost:8080` (OAuth access token в `HOSTING_API_TOKEN`).
 
-Tools (46): `get_capabilities`, `get_development_contract`, `create_site`,
+Tools (48): `get_capabilities`, `get_development_contract`, `create_site`,
 `list_sites`, `get_site`, `update_site`, `prepare_deployment`, `validate_deployment`,
 `get_deployment`, `list_deployments`, `publish_deployment`, `rollback_deployment`,
 `list_collections`, `get_collection_schema`, `plan_schema_change`, `apply_schema_change`,
 `list_records`, `get_record`, `upsert_records`, `delete_records`, `prepare_media_upload`,
 `list_media`, `delete_media`, а также инструменты Forms, Commerce, домены, backup,
 SEO, аналитики, операций и `integrations_list`, `integrations_test`,
-`integration_deliveries_list`, `integration_delivery_retry`.
+`integration_deliveries_list`, `integration_delivery_retry`, `integrations_secret_prepare`
+и `integrations_secret_status`.
 
 База знаний агента (ADR-0031): `get_development_contract` принимает
 `profile`, `topics`, `response_mode`, `known_knowledge_digest`, `locale` и возвращает

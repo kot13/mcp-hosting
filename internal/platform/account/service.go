@@ -223,6 +223,9 @@ func (s *Service) IssueToken(ctx context.Context, actor security.Principal, in I
 	if len(scopeSet) == 0 {
 		return IssuedToken{}, fmt.Errorf("%w: at least one scope is required", security.ErrForbidden)
 	}
+	if scopeSet.Granted(security.ScopeIntegrationSecretsWrite) {
+		return IssuedToken{}, fmt.Errorf("%w: integrations:secrets:write requires MCP OAuth", security.ErrForbidden)
+	}
 	if err := security.ValidateCollectionToken("service", strings.TrimSpace(in.SiteID), scopeSet); err != nil {
 		return IssuedToken{}, err
 	}

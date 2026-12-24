@@ -124,7 +124,7 @@ func Default() Catalog {
 				Version:         "1.0.0",
 				Status:          StatusAvailable,
 				Description:     "Declarative event delivery: transactional outbox for order.created and form.submitted, bounded retries, delivery journal and Email, Telegram and Webhook adapters.",
-				Actions:         []string{"core.integrations.deliver", "core.integrations.test", "core.integrations.retry"},
+				Actions:         []string{"core.integrations.deliver", "core.integrations.test", "core.integrations.retry", "core.integrations.secret_setup"},
 				Events:          []string{"core.integrations.order_created", "core.integrations.form_submitted"},
 				ConfigSchemaRef: "platform://schema/integrations/v1",
 			},

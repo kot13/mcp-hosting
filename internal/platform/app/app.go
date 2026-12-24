@@ -556,12 +556,27 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Now:     now,
 		SiteURL: func(site model.Site) string { return "http://" + site.Slug + ".localhost:8080" },
 	})
+	operatorSecrets := integrations.NewFileSecretStore(filepath.Join(cfg.DataDir, "integration-secrets.json"))
+	var integrationResolver integrations.SecretResolver = operatorSecrets
+	var integrationSecretSetup *integrations.SecretSetup
+	if migrationErr == nil {
+		key, keyErr := integrationSecretsKey(ctx, store.DB(), cfg.DataDir, logger)
+		if keyErr == nil {
+			integrationSecretSetup, keyErr = integrations.NewSecretSetup(store.DB(), key, operatorSecrets, now)
+		}
+		if keyErr != nil {
+			_ = siteDatabases.Close()
+			_ = store.Close()
+			return nil, fmt.Errorf("app: open integration secret store: %w", keyErr)
+		}
+		integrationResolver = integrationSecretSetup
+	}
 	integrationCfg := integrations.ServiceConfig{
 		Manager:            siteDatabases,
 		Sites:              store,
 		ConfirmationKey:    confirmKey,
 		ConfirmationTTL:    cfg.MCPConfirmTTL,
-		Secrets:            integrations.NewFileSecretStore(filepath.Join(cfg.DataDir, "integration-secrets.json")),
+		Secrets:            integrationResolver,
 		Mailer:             mailer,
 		Logger:             logger,
 		Now:                now,
@@ -625,6 +640,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Forms:        formsService,
 		Commerce:     commerceService,
 		Integrations: integrationService,
+		SecretSetup:  integrationSecretSetup,
 		Domains:      domainService,
 		Backup:       backupService,
 		Analytics:    analyticsService,
@@ -660,6 +676,7 @@ func Open(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		Forms:                        formsService,
 		Commerce:                     commerceService,
 		Integrations:                 integrationService,
+		SecretSetup:                  integrationSecretSetup,
 		Domains:                      domainService,
 		Analytics:                    analyticsService,
 		Backup:                       backupService,

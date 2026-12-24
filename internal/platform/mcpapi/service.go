@@ -48,6 +48,7 @@ type Deps struct {
 	Forms        *formsapi.Service
 	Commerce     *commerce.Service
 	Integrations *integrations.Service
+	SecretSetup  *integrations.SecretSetup
 	Domains      *domain.Service
 	Backup       *backup.Service
 	Analytics    *analytics.Service
@@ -145,6 +146,7 @@ func (s *Service) ServerFor(principal security.Principal) *mcp.Server {
 	s.registerFormTools(server, principal)
 	s.registerCommerceTools(server, principal)
 	s.registerIntegrationTools(server, principal)
+	s.registerIntegrationSecretTools(server, principal)
 	s.registerDomainTools(server, principal)
 	s.registerBackupTools(server, principal)
 	s.registerSEOTools(server, principal)

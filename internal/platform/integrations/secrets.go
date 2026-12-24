@@ -19,7 +19,7 @@ var ErrSecretUnavailable = errors.New("integrations: secret is unavailable")
 // SecretResolver resolves a site-scoped secret reference at delivery time.
 // Implementations must never log or persist the returned value.
 type SecretResolver interface {
-	Resolve(ctx context.Context, siteID, name string) (string, error)
+	Resolve(ctx context.Context, siteID, name, kind string) (string, error)
 }
 
 // SecretFile is the operator-owned, site-scoped secret store format. It lives
@@ -50,7 +50,7 @@ var secretSitePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // Resolve returns the value bound to (siteID, name). A missing or malformed
 // file is reported as an unavailable secret without exposing file contents.
-func (s *FileSecretStore) Resolve(ctx context.Context, siteID, name string) (string, error) {
+func (s *FileSecretStore) Resolve(ctx context.Context, siteID, name, _ string) (string, error) {
 	if s == nil || s.Path == "" || siteID == "" || name == "" || !secretNameReg.MatchString(name) {
 		return "", ErrSecretUnavailable
 	}

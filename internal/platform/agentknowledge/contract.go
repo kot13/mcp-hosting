@@ -91,6 +91,7 @@ func (p *Package) ErrorCatalog() []ErrorCode {
 		{"confirmation_required", false, "review the impact and repeat with the confirmation_token"},
 		{"confirmation_invalid", false, "state changed or the token expired; run the dry-run again"},
 		{"unavailable", true, "retry shortly"},
+		{"capability_unavailable", false, "check whether the installation enables the capability"},
 		{"rate_limit", true, "back off and retry"},
 		{"idempotency_conflict", false, "reuse the key only for the identical request body"},
 		{"cart_empty", false, "add at least one available product before checkout"},

@@ -16,24 +16,26 @@
 Если в systemd unit задан `RENDER_WORKER_PATH`, удалите его и выполните
 `sudo systemctl daemon-reload` перед перезапуском.
 
-## Обновление до 0.4.0 под systemd
+## Обновление до 0.4.1 под systemd
 
 Актуально для запуска двумя бинарниками (`hosting-server` + `hosting`) под
 systemd (ADR-0030). См. [bare-metal.md](bare-metal.md).
 
-При обновлении с 0.3.0 версия схемы `platform.sqlite` остаётся `8`.
-Events & Integrations не добавляет миграцию платформы: системные таблицы
-`_release_integrations` и `_integration_deliveries` создаются в базе каждого
-сайта автоматически при первом обращении. Чтобы включить доставку, добавьте
-`backend/integrations.json` и `backend.integrations` в manifest, затем
-опубликуйте новый релиз обычным pipeline. Значения секретов храните отдельно
-от bundle в `<DATA_DIR>/integration-secrets.json` с правами `0600`.
+При обновлении с 0.4.0 применяется миграция `0009`: `platform.sqlite`
+получает таблицу `integration_secrets`, `schema_version` становится `9`.
+Чтобы настраивать Telegram-токен и Webhook-ключ через портал, владелец или
+администратор выдаёт OAuth-клиенту scope `integrations:secrets:write` и
+подтверждает его в браузере. PAT и сервисные токены этот scope не получают.
+Новые MCP tools — `integrations_secret_prepare` и
+`integrations_secret_status`.
 
-Интеграции используют новые scope `integrations:read` и `integrations:write`.
-Ранее выданные credentials их не получат, пока scope не добавлен явно.
-MCP tools `integrations_list`, `integrations_test`,
-`integration_deliveries_list` и `integration_delivery_retry` появляются в
-контракте после обновления.
+Значения, сохранённые через портал, шифруются и находятся в `platform.sqlite`;
+их ключ — отдельный `<DATA_DIR>/integration-secrets.key` с правами `0600`.
+Если такие значения уже есть, сохраните отдельную защищённую копию ключа до
+обновления или переноса: без неё их придётся ввести заново. Существующий
+операторский `<DATA_DIR>/integration-secrets.json` продолжает работать и
+имеет приоритет. Если обновляетесь с версии ниже 0.4.0, для интеграций также
+нужны ранее введённые scope `integrations:read` и `integrations:write`.
 
 Для прямого обновления с версии до 0.1.2 выполните
 [проверку активных доменов](#обновление-с-версий-до-012) до перезапуска.
@@ -52,7 +54,7 @@ MCP tools `integrations_list`, `integrations_test`,
 2. Скачать release bundle нужной версии и проверить контрольную сумму:
 
    ```bash
-   VERSION=0.4.0
+   VERSION=0.4.1
    ARCH=amd64   # или arm64
    cd "$(mktemp -d)"
    curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
@@ -94,11 +96,11 @@ MCP tools `integrations_list`, `integrations_test`,
    sudo systemctl status mcp-hosting --no-pager
    ```
 
-   Ожидается версия `0.4.0`, в `doctor` — `ready=true`,
-   `bootstrapped=true` и `schema_version=8`. В MCP-контракте должна быть
+   Ожидается версия `0.4.1`, в `doctor` — `ready=true`,
+   `bootstrapped=true` и `schema_version=9`. В MCP-контракте должна быть
    capability `core.integrations`. При переносе каталога данных
-   сохраните `account-invite.key`, чтобы ранее выданные ссылки-приглашения
-   продолжали действовать.
+   сохраните `account-invite.key` и `integration-secrets.key`, чтобы ранее
+   выданные ссылки-приглашения и секреты интеграций продолжали действовать.
 
 6. Проверить публичный сайт, форму и `get_capabilities` через OAuth-подключение.
    Для динамического каталога откройте листинг и карточку товара. Затем
@@ -118,6 +120,10 @@ MCP tools `integrations_list`, `integrations_test`,
    `/_platform/commerce/v1.js`. Для этапа 012 проверьте наличие capability
    `core.integrations`, tools `integrations_list`/`integration_deliveries_list`
    и при необходимости выполните подтверждённую пробу `integrations_test`.
+   В `get_development_contract` поле `integrations.secret_setup.available`
+   должно быть `true`, а tools `integrations_secret_prepare` и
+   `integrations_secret_status` — доступны при выданном scope
+   `integrations:secrets:write`.
 
 ## Обновление с версий до 0.1.2
 

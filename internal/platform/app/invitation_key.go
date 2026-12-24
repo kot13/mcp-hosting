@@ -14,7 +14,7 @@ func invitationSigningKey(dataDir string) ([]byte, error) {
 	path := filepath.Join(dataDir, "account-invite.key")
 	key, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		if err := installInvitationKey(dataDir, path); err != nil {
+		if err := installKeyFile(path); err != nil {
 			return nil, err
 		}
 		key, err = os.ReadFile(path)
@@ -28,8 +28,8 @@ func invitationSigningKey(dataDir string) ([]byte, error) {
 	return key, nil
 }
 
-func installInvitationKey(dataDir, path string) error {
-	file, err := os.CreateTemp(dataDir, ".account-invite-*")
+func installKeyFile(path string) error {
+	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
 	}

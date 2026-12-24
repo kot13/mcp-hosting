@@ -2790,6 +2790,103 @@
         }
       }
     },
+    "/portal/integrations/secret-setup": {
+      "get": {
+        "operationId": "portalIntegrationSecretSetupForm",
+        "summary": "Show the Telegram or Webhook secret setup form.",
+        "description": "Opens a one-time setup request for the signed-in user and the OAuth grant that created it. The request identifier alone grants no access.",
+        "security": [
+          {
+            "portalSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTML setup form.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "Redirect to login."
+          },
+          "404": {
+            "description": "The request is unknown, expired or belongs to another user or grant."
+          }
+        }
+      },
+      "post": {
+        "operationId": "portalIntegrationSecretSetupSubmit",
+        "summary": "Save a Telegram bot token or Webhook signing key from the Account Portal.",
+        "description": "Requires the portal session and CSRF token. Rechecks the user, site, role, OAuth grant and scope in the write transaction. The value is encrypted at rest and is never returned.",
+        "security": [
+          {
+            "portalSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "csrf",
+                  "value"
+                ],
+                "properties": {
+                  "csrf": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string",
+                    "maxLength": 4096
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "303": {
+            "description": "The secret was saved; redirect to the completed setup page."
+          },
+          "400": {
+            "description": "The CSRF token or secret value is invalid."
+          },
+          "404": {
+            "description": "The request is unknown, expired or belongs to another user or grant."
+          },
+          "409": {
+            "description": "The request was already completed or the secret name is bound to another integration type."
+          }
+        }
+      }
+    },
     "/_forms/v1/{name}": {
       "post": {
         "operationId": "submitForm",
@@ -4097,7 +4194,8 @@
               "commerce:orders:write": "Change Commerce order statuses.",
               "commerce:pii:read": "Read customer contact data in Commerce orders.",
               "integrations:read": "Read integration declarations and delivery journal metadata.",
-              "integrations:write": "Validate/test integrations and retry failed deliveries."
+              "integrations:write": "Validate/test integrations and retry failed deliveries.",
+              "integrations:secrets:write": "Set Telegram bot tokens and Webhook signing keys through the Account Portal."
             }
           }
         }

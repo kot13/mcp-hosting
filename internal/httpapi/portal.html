@@ -55,6 +55,24 @@
 </html>
 {{end}}
 
+{{define "integration-secret-setup"}}
+  <p>Сайт <strong>{{.SiteName}}</strong> <code>{{.Request.SiteID}}</code></p>
+  <p>Ссылка <code>{{.Request.Reference}}</code></p>
+  {{if .Request.Configured}}
+    <p role="status">Секрет сохранён. Можно вернуться к агенту.</p>
+  {{else}}
+    <p>Сохранение заменит предыдущее значение, если секрет уже настроен.</p>
+    {{if .Message}}<p class="error" role="alert">{{.Message}}</p>{{end}}
+    <form class="stack" method="post" action="{{.Path}}" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label class="field">{{.Label}}
+        <input type="password" name="value" required maxlength="{{.MaxBytes}}" autocomplete="off" spellcheck="false">
+      </label>
+      <button>Сохранить секрет</button>
+    </form>
+  {{end}}
+{{end}}
+
 {{define "login"}}
   {{if .Message}}<p class="error" role="alert">{{.Message}}</p>{{end}}
   <form class="stack" method="post" action="/portal/login?next={{.Next}}">

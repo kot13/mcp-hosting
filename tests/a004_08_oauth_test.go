@@ -84,7 +84,7 @@ func pkcePair(verifier string) string {
 }
 
 // oauthSetup creates a user with an account and registers a public client.
-func (h *harness) oauthSetup() (identity.User, identity.Account, string, identity.Client) {
+func (h *harness) oauthSetup(scopes ...string) (identity.User, identity.Account, string, identity.Client) {
 	h.t.Helper()
 	user, err := h.app.Identity.CreateUser(context.Background(), "agent@example.com", "Agent User", "correct horse battery")
 	if err != nil {
@@ -97,6 +97,7 @@ func (h *harness) oauthSetup() (identity.User, identity.Account, string, identit
 	client, err := h.app.OAuth.RegisterClient(context.Background(), identity.RegisterClientParams{
 		Name:         "Test MCP Client",
 		RedirectURIs: []string{"http://127.0.0.1:7777/callback"},
+		Scopes:       scopes,
 	})
 	if err != nil {
 		h.t.Fatalf("register client: %v", err)

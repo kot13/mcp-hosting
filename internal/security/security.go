@@ -36,8 +36,9 @@ const (
 	ScopeCommercePIIErase    Scope = "commerce:pii:erase"
 	// Integration management has its own read/write scopes: an order reader
 	// must not automatically see recipients or retry external delivery.
-	ScopeIntegrationsRead  Scope = "integrations:read"
-	ScopeIntegrationsWrite Scope = "integrations:write"
+	ScopeIntegrationsRead        Scope = "integrations:read"
+	ScopeIntegrationsWrite       Scope = "integrations:write"
+	ScopeIntegrationSecretsWrite Scope = "integrations:secrets:write"
 	// ScopeTokensWrite allows issuing and revoking credentials (admin only).
 	ScopeTokensWrite Scope = "tokens:write"
 	// ScopeAccountsWrite allows creating accounts (admin only).
@@ -58,6 +59,7 @@ var AllScopes = []Scope{
 	ScopeCommercePIIErase,
 	ScopeIntegrationsRead,
 	ScopeIntegrationsWrite,
+	ScopeIntegrationSecretsWrite,
 	ScopeTokensWrite,
 	ScopeAccountsWrite,
 }
@@ -208,7 +210,7 @@ func (r Role) Allows(scope Scope) bool {
 		required = RoleMember
 	case ScopeCommercePIIErase:
 		required = RoleAdmin
-	case ScopeTokensWrite, ScopeAccountsWrite:
+	case ScopeTokensWrite, ScopeAccountsWrite, ScopeIntegrationSecretsWrite:
 		required = RoleAdmin
 	case ScopeAdmin:
 		required = RoleOwner

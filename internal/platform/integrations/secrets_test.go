@@ -14,17 +14,17 @@ func TestSecretStoreRequiresPrivateRegularFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(fixture), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if value, err := store.Resolve(t.Context(), "site_a", "fixture"); err != nil || value != "synthetic" {
+	if value, err := store.Resolve(t.Context(), "site_a", "fixture", TypeTelegram); err != nil || value != "synthetic" {
 		t.Fatalf("private store rejected: %v", err)
 	}
 	if err := os.Chmod(path, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	if value, err := store.Resolve(t.Context(), "site_a", "fixture"); value != "" || !errors.Is(err, ErrSecretUnavailable) {
+	if value, err := store.Resolve(t.Context(), "site_a", "fixture", TypeTelegram); value != "" || !errors.Is(err, ErrSecretUnavailable) {
 		t.Fatal("group-readable secret store was accepted")
 	}
 	store.Path = filepath.Dir(path)
-	if value, err := store.Resolve(t.Context(), "site_a", "fixture"); value != "" || !errors.Is(err, ErrSecretUnavailable) {
+	if value, err := store.Resolve(t.Context(), "site_a", "fixture", TypeTelegram); value != "" || !errors.Is(err, ErrSecretUnavailable) {
 		t.Fatal("non-regular secret store was accepted")
 	}
 }

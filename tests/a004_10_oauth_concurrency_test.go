@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 
@@ -13,12 +14,15 @@ import (
 )
 
 // oauthCode obtains a fresh authorization code through the browser flow.
-func oauthCode(t *testing.T, h *harness, portal *portalClient, clientID, redirectURI, verifier string) string {
+func oauthCode(t *testing.T, h *harness, portal *portalClient, clientID, redirectURI, verifier string, scopes ...string) string {
 	t.Helper()
+	if len(scopes) == 0 {
+		scopes = []string{"sites:read"}
+	}
 	query := url.Values{
 		"client_id": {clientID}, "redirect_uri": {redirectURI}, "response_type": {"code"},
 		"code_challenge": {pkcePair(verifier)}, "code_challenge_method": {"S256"},
-		"scope": {"sites:read"}, "state": {"s"},
+		"scope": {strings.Join(scopes, " ")}, "state": {"s"},
 	}
 	response, page := portal.do(http.MethodGet, "/oauth/authorize?"+query.Encode(), nil)
 	if response.StatusCode != http.StatusOK {

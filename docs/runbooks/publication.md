@@ -29,11 +29,11 @@ TLS терминирует сам сервис: CertMagic внутри `hosting-
 
 ## 1. Скачать и установить бинарники
 
-Скачайте архив [релиза 0.4.0](https://github.com/kot13/mcp-hosting/releases/tag/v0.4.0)
+Скачайте архив [релиза 0.4.1](https://github.com/kot13/mcp-hosting/releases/tag/v0.4.1)
 для вашей архитектуры и проверьте контрольную сумму.
 
 ```bash
-VERSION=0.4.0
+VERSION=0.4.1
 ARCH=amd64   # или arm64
 curl -fL -o "mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz" \
   "https://github.com/kot13/mcp-hosting/releases/download/v${VERSION}/mcp-hosting-${VERSION}-linux-${ARCH}.tar.gz"

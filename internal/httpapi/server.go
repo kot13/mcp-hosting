@@ -48,6 +48,7 @@ type Deps struct {
 	Forms        *formsapi.Service
 	Commerce     *commerce.Service
 	Integrations *integrations.Service
+	SecretSetup  *integrations.SecretSetup
 	// RenderPool runs dynamic pages in supervised child processes.
 	RenderPool                   *renderworker.Pool
 	AllowInProcessRenderForTests bool
@@ -218,6 +219,8 @@ func New(deps Deps) (*Server, error) {
 		{Method: http.MethodPost, Pattern: "/portal/accounts", Description: "Create an account."},
 		{Method: http.MethodPost, Pattern: "/portal/accounts/status", Description: "Block or unblock account management access."},
 		{Method: http.MethodGet, Pattern: "/portal/invitations", Description: "Show a pending account invitation link."},
+		{Method: http.MethodGet, Pattern: mcpapi.SecretSetupPortalPath, Description: "Show a pending integration secret setup form."},
+		{Method: http.MethodPost, Pattern: mcpapi.SecretSetupPortalPath, Description: "Save an integration secret from the Account Portal."},
 		{Method: http.MethodPost, Pattern: "/portal/orders/status", Description: "Account Portal order status update with CSRF and role check."},
 	}
 	return s, nil
@@ -325,6 +328,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /portal/accounts/status", s.managementPublic(s.handlePortalAccountStatus))
 	mux.Handle("GET /portal/invitations", s.managementPublic(s.handlePortalInvitation))
 	mux.Handle("POST /portal/orders/status", s.managementPublic(s.handlePortalOrderStatus))
+	mux.Handle("GET "+mcpapi.SecretSetupPortalPath, s.managementPublic(s.handlePortalSecretSetup))
+	mux.Handle("POST "+mcpapi.SecretSetupPortalPath, s.managementPublic(s.handlePortalSecretSetup))
 	mux.Handle(deploy.PreviewPathPrefix, s.previewHandler())
 	mux.Handle("/", http.HandlerFunc(s.handleFallback))
 

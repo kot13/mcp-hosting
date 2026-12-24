@@ -16,6 +16,7 @@ import (
 	"mcp-hosting/internal/platform/capabilities"
 	"mcp-hosting/internal/platform/dynamic/render"
 	"mcp-hosting/internal/platform/dynamic/routes"
+	"mcp-hosting/internal/platform/integrations"
 	"mcp-hosting/internal/platform/mcpapi/assets"
 	"mcp-hosting/internal/platform/model"
 	"mcp-hosting/internal/platform/site"
@@ -139,6 +140,7 @@ const mcpProtocolVersion = "2026-07-28"
 
 func (s *Service) developmentContract() map[string]any {
 	kg := s.deps.Knowledge
+	_, secureSetupOrigin := secretSetupPortal(s.deps.Config.OAuthIssuer)
 	body := map[string]any{
 		"platform": map[string]any{
 			"version":      s.deps.Version,
@@ -192,6 +194,16 @@ func (s *Service) developmentContract() map[string]any {
 			"types":         []string{"email", "telegram", "webhook"},
 			"delivery":      "at-least-once; consumers deduplicate by the stable event_id; no ordering guarantee",
 			"secrets":       "only secret:<name> references are allowed in the bundle; values are resolved from the installation store for the site",
+			"secret_setup": map[string]any{
+				"available":    s.deps.SecretSetup != nil && secureSetupOrigin,
+				"prepare_tool": "integrations_secret_prepare",
+				"status_tool":  "integrations_secret_status",
+				"scope":        string(security.ScopeIntegrationSecretsWrite),
+				"portal":       "send setup_url to the user; they enter the secret on the hosting management origin",
+				"ttl_seconds":  int64(integrations.SecretSetupTTL.Seconds()),
+				"max_bytes":    integrations.MaxSecretBytes,
+				"max_per_site": integrations.MaxSecretsPerSite,
+			},
 		},
 		"resources": map[string]string{
 			"instructions":              "platform://instructions",
